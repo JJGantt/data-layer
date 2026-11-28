@@ -599,6 +599,8 @@ sudo (a LaunchDaemon that opens `/dev/bpf*` to `admin` at every boot). The Pi ru
 back (interface `wlan0`, `PRESENCE_IFACE` to override). The hub acts on the rows (status-hub
 docs/DOOR.md § Arrival): which MAC is the phone or the watch is `app_settings.presence_devices`.
 
+**Door PINs by text** (`presence/textpin.py`, launchd `com.jaredgantt.textpin`, Mac only): every incoming text that is only 4-12 digits goes to the hub's `POST /api/door/pin`, which decides (status-hub docs/DOOR.md § PIN by text or email).
+
 **Phone and watch over Bluetooth** (`presence/ble.py`, table `presence_events`, 00217): both advertise
 every second or so behind rotating private addresses. On the Mac, which shares his iCloud account,
 CoreBluetooth resolves those itself, so a scan with bleak's `use_bdaddr` reports them under their real

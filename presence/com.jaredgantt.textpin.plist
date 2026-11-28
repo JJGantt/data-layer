@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.jaredgantt.textpin</string>
+  <!-- messages-mcp's fda-launch holds the Full Disk Access grant that opens chat.db; its venv has chatdb. -->
+  <key>ProgramArguments</key><array>
+    <string>/Users/jaredgantt/repos/messages-mcp/bin/fda-launch</string>
+    <string>/Users/jaredgantt/repos/messages-mcp/.venv/bin/python</string>
+    <string>/Users/jaredgantt/repos/data-layer/presence/textpin.py</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Users/jaredgantt/Library/Logs/textpin.log</string>
+  <key>StandardErrorPath</key><string>/Users/jaredgantt/Library/Logs/textpin.log</string>
+</dict></plist>
