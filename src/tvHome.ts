@@ -25,6 +25,10 @@
 //       app's sound actually reaching the output, because a media session reports only what its app
 //       claims. These are bounded waits for an outcome (each gives up
 //       after 15-20 s), not a standing poll: none of these states raises an event the Pi can hear.
+//   - `link`: the hub's probe when it has just answered a command "not connected" (status-hub
+//     routes/tv.js probeLink), since only adb here can tell a TV that is off from one that is on with
+//     its app dead. Off: answered so. On: the app gets LINK_WAIT_MS to connect, which the hub marks on
+//     the row; still unanswered after that is reported as an error (google-tv docs/VOICE.md).
 //   - `check`: the same Apple TV and playing reads on demand, answered here; the hub leaves these rows
 //     alone. bedroomTv.ts sends it after `now` and `media`, whose own answers come from the app's media
 //     session. With `play` it presses Play on an Apple TV title page that sells nothing.
@@ -45,6 +49,8 @@ const WAKE_OPS = new Set(['open', 'launch', 'input']);
 // An open or launch that lands in Prime Video: its package, or a catalog link to watch.amazon.com.
 const PRIME = /com\.amazon\.amazonvideo\.livingroom|watch\.amazon\.com|primevideo\.com/;
 const APPLE = /com\.apple\.atve\.androidtv\.appletv|tv\.apple\.com/;
+// Longer than the app's reconnect after a hub deploy (~13 s) or after the screen comes on.
+const LINK_WAIT_MS = Number(process.env.TV_LINK_WAIT_MS) || 45_000;
 
 async function answer(id: string, result: Record<string, unknown>): Promise<void> {
   // Only a row nobody has answered: when the wake worked the app may already have done the command.
@@ -152,6 +158,7 @@ async function handle(row: any): Promise<void> {
     }
     return answer(row.id, result);
   }
+  if (row.op === 'link') return link(row);
   if (row.op === 'check') {
     let result: Record<string, unknown>;
     try {
@@ -196,6 +203,24 @@ async function handle(row: any): Promise<void> {
     console.error('[tv] power', state, result.error);
   }
   await answer(row.id, result);
+}
+
+async function link(row: any): Promise<void> {
+  let power: string;
+  try {
+    power = (await run(TV, ['power'], { timeout: 20_000 })).stdout.trim().split('\n').pop() || '';
+  } catch (e: any) {
+    const error = String(e.stderr || e.message).trim();
+    console.error('[tv] link probe: reading the power failed', error);
+    return answer(row.id, { ok: false, error });
+  }
+  if (power !== 'on') return answer(row.id, { ok: true, power });
+  await new Promise((r) => setTimeout(r, LINK_WAIT_MS));
+  const { data, error } = await getClient().from('tv_commands').select('done_at').eq('id', row.id).single();
+  if (error) { console.error('[tv] link probe: re-reading the row failed', error.message); return; }
+  if (data?.done_at) return;   // the app connected: the hub answered it
+  console.error(`[tv] the TV is on but its app has not connected to the hub in ${LINK_WAIT_MS / 1000}s`);
+  return answer(row.id, { ok: false, power, error: 'the TV is on and its app is not connected' });
 }
 
 export const start = (deferMs = 0) => onInserts('tv_commands', handle, deferMs);
