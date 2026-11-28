@@ -676,7 +676,9 @@ a closed local port, so nothing it does reaches either.
 `bin/test-db` starts Supabase's own Postgres image (`public.ecr.aws/supabase/postgres`, the version
 the project runs, about 1.7GB once pulled), applies every migration in order, runs `test/db/`, and
 removes the container. Each test runs inside a transaction that is rolled back. `TEST_DATABASE_URL`
-points it at an existing fresh database instead (CI's service container); `test/db/db.mjs` refuses
+points it at an existing fresh database instead (CI's service container, the same image pulled from
+Docker Hub as `supabase/postgres`: GitHub's runners exhaust public.ecr.aws's anonymous data limit and
+the job then fails before any test runs); `test/db/db.mjs` refuses
 anything that is not local, because the tests empty whole tables inside their transactions.
 
 Every migration must apply on a fresh database, or the run fails. The only thing provided first is a
