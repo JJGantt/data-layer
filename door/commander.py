@@ -106,7 +106,7 @@ class Commander:
 
     async def backstop(self, session):
         url, h = _rest()
-        since = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() - RECENT_S))
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - RECENT_S))   # "Z": a "+" in a query string reads as a space
         async with session.get(f"{url}/rest/v1/door_commands?claimed_by=is.null&at=gte.{since}&select=*", headers=h) as r:
             r.raise_for_status()
             rows = await r.json()
