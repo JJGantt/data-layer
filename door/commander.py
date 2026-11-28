@@ -29,8 +29,6 @@ KEY_FILE = pathlib.Path.home() / ".config/switchbot/lock-key.json"
 FRESH_S = 30          # an advertisement older than this means the lock is out of range of this machine
 COMMAND_TIMEOUT_S = 12
 BACKSTOP_S = 60
-PRESENCE_S = 5       # how often a ready listener says so in worker_presence (door-<machine>); the hub
-                     # sends straight through the cloud when no listener has said so in the last 12 s
 RECENT_S = 10         # the backstop only takes rows this young: older ones the hub has already sent by cloud
 
 
@@ -106,13 +104,6 @@ class Commander:
             except Exception as e2:  # noqa: BLE001
                 log.error("recording a failed door command failed: %s", e2)
 
-    async def present(self, session):
-        url, h = _rest()
-        body = {"worker": f"door-{self.machine}", "last_seen": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "info": {}}
-        async with session.post(f"{url}/rest/v1/worker_presence?on_conflict=worker",
-                                headers={**h, "Prefer": "resolution=merge-duplicates,return=minimal"}, json=body) as r:
-            r.raise_for_status()
-
     async def backstop(self, session):
         url, h = _rest()
         since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - RECENT_S))   # "Z": a "+" in a query string reads as a space
@@ -140,10 +131,10 @@ class Commander:
                         await ws.send_json({"topic": "realtime:door-commands", "event": "phx_join", "ref": "1", "payload": {
                             "config": {"postgres_changes": [{"event": "INSERT", "schema": "public", "table": "door_commands"}]}}})
                         log.info("listening for door commands as %s", self.machine)
-                        delay, ref, next_beat, next_back, next_here = 2, 1, time.monotonic() + 25, time.monotonic() + BACKSTOP_S, 0
+                        delay, ref, next_beat, next_back = 2, 1, time.monotonic() + 25, time.monotonic() + BACKSTOP_S
                         while True:
                             try:
-                                msg = await asyncio.wait_for(ws.receive(), 1)
+                                msg = await asyncio.wait_for(ws.receive(), 5)
                             except asyncio.TimeoutError:
                                 msg = None
                             now = time.monotonic()
@@ -151,12 +142,6 @@ class Commander:
                                 ref += 1
                                 await ws.send_json({"topic": "phoenix", "event": "heartbeat", "payload": {}, "ref": str(ref)})
                                 next_beat = now + 25
-                            if now >= next_here and self.ready():
-                                next_here = now + PRESENCE_S
-                                try:
-                                    await self.present(session)
-                                except Exception as e:  # noqa: BLE001
-                                    log.warning("writing door listener presence failed: %s", e)
                             if now >= next_back:
                                 next_back = now + BACKSTOP_S
                                 try:
