@@ -17,11 +17,16 @@ import json
 import logging
 import os
 import socket
+import sys
 import time
 import urllib.request
 
 import ops_report as ops
 from bleak import BleakScanner
+
+# Run with -I (the plist), which leaves this directory off sys.path.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from commander import Commander  # noqa: E402
 
 LOCK_MAC = os.environ.get("DOOR_LOCK_MAC", "b0:e9:fe:e7:2f:47").lower()
 MACHINE = os.environ.get("OPS_MACHINE") or ("mac" if os.uname().sysname == "Darwin" else "pi")
@@ -74,11 +79,12 @@ def report(s, raw_hex):
 
 async def listen(q, last):
     """Scan until the scanner fails; adverts go on `q`. Returns only by raising."""
-    def cb(_device, adv):
+    def cb(device, adv):
         m = adv.manufacturer_data.get(2409)
         if not m or m[:6].hex(":") != LOCK_MAC:
             return
         last["heard"] = time.monotonic()
+        last["dev"], last["adv"] = device, adv   # what commander.py connects with
         key = m[6:10]
         if key != last["key"]:
             last["key"] = key
@@ -121,6 +127,9 @@ async def main():
     ops.install(machine=MACHINE, service="door-listener")
     q: asyncio.Queue = asyncio.Queue()
     last = {"key": None, "heard": time.monotonic()}
+    # Bluetooth lock / unlock commands from the hub, sharing this scanner's view of the lock.
+    commander = asyncio.create_task(Commander(MACHINE, last).run())
+    commander.add_done_callback(lambda t: t.cancelled() or (t.exception() and log.error("door commander stopped: %s", t.exception())))
     # Bluetooth off, or not granted to this process ("Bluetooth device is turned off" is also what
     # CoreBluetooth answers when the grant is missing): reported once per outage, retried with backoff
     # up to ten minutes, never a crash loop.

@@ -589,6 +589,8 @@ webhook's own `timeOfSample`. The backstop's 5-minute read is kept only when it 
 after the recorded row (`heard_by`); a source missing from a change is a change it never reported.
 `door_events` stays the only thing anything acts on.
 
+**Commands to the lock** (`door/commander.py`, run inside the door listener): claims the hub's `door_commands` rows (00226) and locks or unlocks over Bluetooth with pySwitchbot, using the key in `~/.config/switchbot/lock-key.json` that `door/fetch-lock-key.py` fetches once with the SwitchBot account login. No key, no commands from that machine (status-hub docs/DOOR.md § Bluetooth commands).
+
 **Presence on the home network** (`presence/listener.py`, table `lan_joins`, 00214): a phone or watch
 joining the Wi-Fi sends a DHCP Discover or Request, broadcast to the whole LAN. The listener runs
 tcpdump on that traffic and writes every message, an event rather than a poll; it reports to the
