@@ -561,7 +561,8 @@ a write 50.
 ## Apple Music
 
 `apple_music` (`src/appleMusic.ts`) reads and adds to his Apple Music library through the Apple Music API.
-The API itself cannot delete or rename anything in a library, so the tool only adds. It cannot play
+The API refuses (401) every delete, removal from a playlist and rename in a library; the one removal it
+allows is a rating, so `unfavorite` works and nothing else is taken away. It cannot play
 anything; playback is the `homepods` tool (§ The HomePods).
 
 | variable | value |

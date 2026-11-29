@@ -3,8 +3,8 @@ import { gunzipSync } from 'node:zlib';
 import './client.js';   // loads .env for scripts that import only this module
 
 // Jared's Apple Music account (`apple_music`): read his library, playlists and recent plays, search the
-// catalog, and ADD — songs and albums to the library, favorites, new playlists, songs onto a playlist.
-// The Apple Music API cannot delete or rename anything in a library, so nothing here can either.
+// catalog, and ADD — songs and albums to the library, favorites, new playlists, songs onto a playlist —
+// plus unfavorite. The Apple Music API refuses (401) every other delete, removal or rename in a library.
 //
 // Two tokens: a developer token, an ES256 JWT signed here with the "Jared Music" MusicKit key, and his
 // Music-User-Token, which only MusicKit JS in a browser can mint (~/repos/music/bin/apple-music-login) and
@@ -16,7 +16,7 @@ import './client.js';   // loads .env for scripts that import only this module
 // songs, `l.…` albums, `p.…` playlists) are what the library returns, each with its catalog id beside it.
 
 const API = 'https://api.music.apple.com';
-export const OPS = ['library', 'playlist', 'recent', 'search', 'add', 'favorite', 'create_playlist', 'add_to_playlist'] as const;
+export const OPS = ['library', 'playlist', 'recent', 'search', 'add', 'favorite', 'unfavorite', 'create_playlist', 'add_to_playlist'] as const;
 export type Op = typeof OPS[number];
 const KINDS = ['songs', 'albums', 'artists', 'playlists'] as const;
 type Kind = typeof KINDS[number];
@@ -175,6 +175,16 @@ export async function run(op: Op, a: Record<string, any>): Promise<string> {
       catch { failed.push(id); }
     }
     return `Favorited ${songs.length - failed.length}/${songs.length} (they go into his Favorite Songs playlist)` + (failed.length ? `; failed: ${failed.join(', ')}` : '.');
+  }
+  if (op === 'unfavorite') {
+    const songs = ids(a.song_ids);
+    if (!songs.length) return 'unfavorite needs `song_ids` (catalog ids).';
+    const failed: string[] = [];
+    for (const id of songs) {
+      try { await call('DELETE', `/v1/me/ratings/songs/${encodeURIComponent(id)}`); }
+      catch { failed.push(id); }
+    }
+    return `Unfavorited ${songs.length - failed.length}/${songs.length} (they leave his Favorite Songs playlist)` + (failed.length ? `; failed: ${failed.join(', ')}` : '.');
   }
   if (op === 'create_playlist') {
     const name = String(a.name || '').trim();
