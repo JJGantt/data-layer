@@ -32,9 +32,10 @@ const NORMAL = new Set(['bye', 'stopped', 'disconnected', 'closed']);
  * and ends the share `failed`. The page measures that freeze itself and, once it thaws, posts it in
  * `phone_stats.frozen_ms` and counts it (status-hub public/screen.js). A failure the phone has accounted
  * for is counted here too rather than raised a second time; one the phone has not reported by then, or
- * reported with no freeze, is an error.
+ * reported with no freeze, is an error. The report can only come once the page thaws, so the wait has to
+ * outlast the freeze itself: a 60 s freeze posted its report 69 s after the Mac ended the share.
  */
-export const PHONE_REPORT_WAIT_MS = 45_000;
+export const PHONE_REPORT_WAIT_MS = 180_000;
 /** The freeze the phone reported for a share, in ms, or 0 when it reported none. */
 export function phoneFrozeMs(stats: unknown): number {
   const f = Number((stats as { frozen_ms?: unknown } | null)?.frozen_ms);
