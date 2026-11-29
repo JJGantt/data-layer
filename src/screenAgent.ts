@@ -51,6 +51,7 @@ async function reportFailedEnd(id: string, end: string): Promise<void> {
 
 const live = new Map<string, ChildProcess>();
 const liveSource = new Map<string, string>();   // share id -> the device that asked (its user agent)
+const replaced = new Set<string>();            // shares ended for a newer one from the same device
 
 async function update(id: string, fields: Record<string, unknown>): Promise<void> {
   const { error } = await getClient().from('screen_shares').update({ ...fields, updated_at: new Date().toISOString() }).eq('id', id);
@@ -64,7 +65,7 @@ async function share(row: any): Promise<void> {
   // that one is ended here as `stopped` rather than left running beside the new one, where its teardown
   // would stop the new capture and its dead connection would end it as `failed`.
   for (const [old, src] of liveSource) {
-    if (row.source && src === row.source) { console.log(`[screen] ${old.slice(0, 8)} replaced by ${id.slice(0, 8)} from the same device`); live.get(old)?.stdin?.end(); }
+    if (row.source && src === row.source) { console.log(`[screen] ${old.slice(0, 8)} replaced by ${id.slice(0, 8)} from the same device`); replaced.add(old); live.get(old)?.stdin?.end(); }
   }
   if (live.size >= MAX_LIVE) {
     console.error(`[screen] ${id}: refused, ${live.size} shares already live`);
@@ -83,7 +84,10 @@ async function share(row: any): Promise<void> {
   createInterface({ input: child.stdout! }).on('line', (l) => {
     let m: any;
     try { m = JSON.parse(l); } catch { return; }
-    if (m.answer) {
+    // A replaced share's answer is not posted: the phone would connect to a helper that is already ending,
+    // and see its end as a failed connection instead of as `stopped`.
+    if (m.answer && replaced.has(id)) console.log(`[screen] ${id.slice(0, 8)} answer dropped: already replaced`);
+    else if (m.answer) {
       console.log(`[screen] ${id.slice(0, 8)} answered ${Date.now() - t0} ms after it was asked`);
       update(id, { status: 'answered', answer: m.answer });
     }
@@ -100,7 +104,7 @@ async function share(row: any): Promise<void> {
     }
   });
   child.on('exit', (code, sig) => {
-    live.delete(id); liveSource.delete(id);
+    live.delete(id); liveSource.delete(id); replaced.delete(id);
     if (ended) return;
     console.error(`[screen] ${id}: screenshare exited without saying why (code ${code}, signal ${sig})`);
     update(id, { status: 'failed', error: `screenshare exited ${code ?? sig}` });
