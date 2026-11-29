@@ -251,6 +251,9 @@ down and rejoined.
   `~/Library/Logs/home-agent.log`; it reports to the ops responder as `mac/home-agent`.
   `pull-repos` restarts it after a data-layer rebuild.
 
+Requests for the Music app (`kind` `music_app`, § Apple Music) are the exception: only the Mac has it,
+so the Pi never claims them and the Mac's home agent answers them at once.
+
 Every TV job works the same from the Mac (`bin/tv` reaches the TV over wireless adb from either
 machine) except `sleep`, whose timer is a systemd unit: the Mac answers that one with an error.
 
@@ -564,8 +567,8 @@ a write 50.
 
 `apple_music` (`src/appleMusic.ts`) reads and adds to his Apple Music library through the Apple Music API.
 The API refuses (401) every delete, removal from a playlist and rename in a library; the one removal it
-allows is a rating, so `unfavorite` works and nothing else is taken away. It cannot play
-anything; playback is the `homepods` tool (§ The HomePods).
+allows is a rating, so `unfavorite` works there. The rest of the removals go through the Mac's Music app
+(below). It cannot play anything; playback is the `homepods` tool (§ The HomePods).
 
 | variable | value |
 |---|---|
@@ -574,9 +577,7 @@ anything; playback is the `homepods` tool (§ The HomePods).
 | `APPLE_MUSIC_PRIVATE_KEY` | that key's `.p8` (`~/.appstoreconnect/private_keys/` on the Mac) on one line, newlines as `\n`, unquoted |
 | `APPLE_MUSIC_USER_TOKEN` | his Music-User-Token, `~/.config/music/apple-music-user-token` on the Mac |
 
-They live in `.env` on the Mac and as Fly secrets on `jared-voice-worker`. **The Pi's `.env` does not have
-them yet** (the Pi was off the network when the tool was added); until it does, `apple_music` on the Pi
-answers that it is not configured and logs an error.
+They live in `.env` on the Mac and the Pi and as Fly secrets on `jared-voice-worker`.
 
 The user token can only be minted by MusicKit JS in a browser (`~/repos/music/bin/apple-music-login`,
 which opens a page on the Mac) and lasts about six months. When it expires every call fails 401/403
@@ -588,6 +589,17 @@ treated as an expired token at once. Some responses arrive gzipped without a `Co
 Catalog ids (numbers) are what adding, favoriting and playlists take; library ids (`i.`, `l.`, `p.`)
 name what is already in the library, and library songs print their catalog id beside them. `recent`
 is Apple's last ~90 tracks with no times; there is no fuller history in the API.
+
+**Taking things away is the Music app on the Mac** (`src/musicApp.ts`): removing songs from a playlist,
+deleting or renaming a playlist, removing songs from the library. It runs JavaScript for Automation
+against Music.app and iCloud Music Library carries the change to every device. These are the one home
+request only the Mac answers (`home_requests` kind `music_app`, `MAC_ONLY` in `homeRequests.ts`): the
+Pi leaves them unclaimed, the Mac's home agent takes them at once, and while the Mac is asleep or away
+they fail after 55 s rather than wait. The app has no idea of the API's ids, so these ops name
+playlists and tracks by the app's persistent ids, listed by `app_playlists` and `app_playlist`. The
+home agent's `node` (`/usr/local/bin/node`) holds the macOS Automation grant for Music; if it is ever
+revoked, the first request leaves a "node wants access to control Music" prompt on the Mac's screen
+and fails on the timeout.
 
 ## The front door
 
