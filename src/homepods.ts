@@ -6,6 +6,7 @@ import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import * as appleMusic from './appleMusic.js';
 import * as homeRequests from './homeRequests.js';
+import { getClient } from './client.js';
 
 export const OPS = ['status', 'play', 'pause', 'resume', 'next', 'previous', 'volume', 'shuffle', 'repeat', 'seek', 'group', 'ungroup'] as const;
 export type Op = typeof OPS[number];
@@ -21,12 +22,15 @@ const list = (v: unknown): string[] => (Array.isArray(v) ? v : typeof v === 'str
 export async function homepods(op: Op, a: Record<string, any>): Promise<string> {
   const args: Record<string, unknown> = { op, speakers: list(a.speakers) };
   let note = '';
+  const sources: string[] = [];
   if (op === 'play') {
     let ids = list(a.song_ids);
+    if (ids.length) sources.push('songs');
     for (const [kind, id] of [['album', a.album_id], ['playlist', a.playlist_id]] as const) {
       if (!id) continue;
       const r = await appleMusic.trackIds(kind, String(id));
       ids = ids.concat(r.ids);
+      sources.push(kind);
       if (r.skipped) note += `\n(${r.skipped} track(s) of ${kind} ${id} have no Apple Music catalog id and were left out.)`;
     }
     if (!ids.length) return 'play needs `song_ids`, `album_id` or `playlist_id`.';
@@ -35,7 +39,23 @@ export async function homepods(op: Op, a: Record<string, any>): Promise<string> 
   if (op === 'volume' || op === 'seek') args.value = a.value;
   if (op === 'shuffle') args.on = a.on;
   if (op === 'repeat') args.mode = a.mode;
-  return (await homeRequests.ask('homepods', args)) + note;
+  const answer = await homeRequests.ask('homepods', args);
+  if (op === 'play' && !answer.startsWith('Failed:')) await logPlay(args, sources, a.album_id || a.playlist_id);
+  return answer + note;
+}
+
+/** The play log (music_plays) that keeps a pick from repeating what was played lately. A failure to
+ *  write it does not undo the music already playing, so it is reported rather than thrown. */
+async function logPlay(args: Record<string, unknown>, sources: string[], sourceId?: string): Promise<void> {
+  try {
+    const songs = await appleMusic.songInfo(args.song_ids as string[]);
+    const { error } = await getClient().from('music_plays').insert({
+      speakers: args.speakers, source: sources.length === 1 ? sources[0] : 'mixed', source_id: sourceId || null,
+      shuffle: !!args.shuffle, songs });
+    if (error) throw new Error(error.message);
+  } catch (e: any) {
+    console.error(`[homepods] logging the play failed: ${e?.message || e}`);
+  }
 }
 
 /** The answering side, on the machine at home. Throws what the script reported, so homeRequests

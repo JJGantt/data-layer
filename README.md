@@ -54,7 +54,7 @@ both call, which is why the MCP and the API can never disagree about what a writ
 | `ytParse.ts` | YouTube's renderer JSON, old and new shapes, flattened to rows; shared by the two above |
 | `tvGuide.ts` | the bedroom TV's TV Guide (`tv_guide`, tables `tv_shelves` and `tv_shelf_items`): titled shelves of items, read by the TV through the hub's `/api/tv/guide`; google-tv `docs/GUIDE.md` |
 | `catalog.ts` | what is streaming where (`catalog`), from JustWatch, with Android TV deep links |
-| `appleMusic.ts` | his Apple Music account (`apple_music`): library, playlists, recent plays, catalog search, and adding songs, albums, favorites and playlists; needs the `APPLE_MUSIC_*` variables (§ Apple Music) |
+| `appleMusic.ts` | his Apple Music account (`apple_music`): library, playlists, recent plays, the HomePod play log, catalog search, artists' top songs and albums, recommendations, and adding songs, albums, favorites and playlists; needs the `APPLE_MUSIC_*` variables (§ Apple Music) |
 | `homeRequests.ts` | reads only a machine at home can answer (table `home_requests`): any machine asks, the Pi answers, the Mac if the Pi does not |
 | `tvHome.ts` | the bedroom TV's home-network end (the Pi, the Mac as fallback): power over Wake-on-LAN and adb, remote keys over adb, and a wake before `open` / `launch` / `input` |
 | `realtime.ts` | `onInserts`, the reconnecting INSERT subscription the home jobs run on, with the fallback's deferred claim |
@@ -288,6 +288,18 @@ songs playing, paused, the next track) and fails with what it shows instead.
 A speaker playing along with another reports no group of its own, so commands for it go to the HomePod
 whose group includes it. A shuffled queue always starts on the same track on the HomePod, so
 `homepods.py` draws the order itself and sets shuffle on as well.
+
+**The play log.** Every `play` that starts writes one `music_plays` row (migration 00229): when, which
+speakers, whether it was songs, an album or a playlist, and every queued song's id, name, artist and
+album (looked up with `appleMusic.songInfo`). apple_music `played` reads it. It exists so a pick does not
+repeat what was played for him lately; Apple's `recent` cannot serve that, because it is mostly Siri's
+own repeats and has no times. A failed write is logged as an error and does not fail the play, since
+the music is already on.
+
+**How a pick is chosen** lives in the `homepods` tool description (PICKING MUSIC in `mcp.ts`): recent
+plays only as what to avoid, never an artist's top songs (apple_music `artist` lists them), artists
+beyond his library, and nothing from `played` in the last few weeks. Those words are the whole
+mechanism; change them there.
 
 **Addresses** are cached in `~/.cache/homepods.json`: probing known addresses takes about 0.1 s, a
 multicast scan 3 s. A scan runs when the cache is empty, a cached speaker does not answer, or a speaker
@@ -568,6 +580,11 @@ a write 50.
 The API refuses (401) every delete, removal from a playlist and rename in a library; the one removal it
 allows is a rating, so `unfavorite` works there. The rest of the removals go through the Mac's Music app
 (below). It cannot play anything; playback is the `homepods` tool (§ The HomePods).
+
+Besides the library, it reads three catalog views for choosing music: `artist` (an artist's top songs,
+full albums and similar artists, `/v1/catalog/{sf}/artists/{id}/view/…`), `album` (an album's tracks)
+and `for_you` (`/v1/me/recommendations`). The API has no play counts; the Music app on the Mac does, but
+nothing reads them yet.
 
 | variable | value |
 |---|---|

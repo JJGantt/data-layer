@@ -1,6 +1,6 @@
 import { createSign } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
-import './client.js';   // loads .env for scripts that import only this module
+import { getClient } from './client.js';   // also loads .env for scripts that import only this module
 
 // Jared's Apple Music account (`apple_music`): read his library, playlists and recent plays, search the
 // catalog, and ADD — songs and albums to the library, favorites, new playlists, songs onto a playlist —
@@ -16,7 +16,7 @@ import './client.js';   // loads .env for scripts that import only this module
 // songs, `l.…` albums, `p.…` playlists) are what the library returns, each with its catalog id beside it.
 
 const API = 'https://api.music.apple.com';
-export const OPS = ['library', 'playlist', 'recent', 'search', 'add', 'favorite', 'unfavorite', 'create_playlist', 'add_to_playlist'] as const;
+export const OPS = ['library', 'playlist', 'recent', 'played', 'search', 'artist', 'album', 'for_you', 'add', 'favorite', 'unfavorite', 'create_playlist', 'add_to_playlist'] as const;
 export type Op = typeof OPS[number];
 const KINDS = ['songs', 'albums', 'artists', 'playlists'] as const;
 type Kind = typeof KINDS[number];
@@ -126,6 +126,33 @@ export async function trackIds(kind: 'album' | 'playlist', id: string): Promise<
   return { ids: out, skipped };
 }
 
+/** Name, artist and album of catalog songs, in the order given; an id the catalog does not know is
+ *  returned with only its id. */
+export async function songInfo(songIds: string[]): Promise<{ id: string; name?: string; artist?: string; album?: string }[]> {
+  const found = new Map<string, any>();
+  for (let i = 0; i < songIds.length; i += 300) {
+    const r = await call('GET', `/v1/catalog/${await storefront()}/songs`, { ids: songIds.slice(i, i + 300).join(',') });
+    for (const x of r.data || []) found.set(String(x.id), x.attributes || {});
+  }
+  return songIds.map((id) => {
+    const a = found.get(id);
+    return a ? { id, name: a.name, artist: a.artistName, album: a.albumName } : { id };
+  });
+}
+
+/** What the assistant put on the HomePods (music_plays, written by homepods.ts), newest first. */
+async function played(limit: number): Promise<string> {
+  const { data, error } = await getClient().from('music_plays')
+    .select('played_at,speakers,source,source_id,shuffle,songs').order('played_at', { ascending: false }).limit(limit);
+  if (error) throw new Error(error.message);
+  if (!data?.length) return 'Nothing has been logged as played on the HomePods yet.';
+  const when = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return data.map((p: any) => {
+    const head = `${when.format(new Date(p.played_at))} · ${p.source}${p.source_id ? ` ${p.source_id}` : ''}${p.shuffle ? ', shuffled' : ''}${p.speakers?.length ? ` · ${p.speakers.join(', ')}` : ''} · ${p.songs.length} song(s)`;
+    return [head, ...p.songs.map((x: any) => `  ${x.id}: ${x.name ?? '?'}${x.artist ? ` — ${x.artist}` : ''}${x.album ? ` [${x.album}]` : ''}`)].join('\n');
+  }).join('\n');
+}
+
 export async function run(op: Op, a: Record<string, any>): Promise<string> {
   const limit = Math.max(1, Math.min(Number(a.limit) || 50, 500));
   const offset = Math.max(0, Number(a.offset) || 0);
@@ -149,6 +176,28 @@ export async function run(op: Op, a: Record<string, any>): Promise<string> {
     // Apple keeps only the last ~90 tracks here, with no times on them.
     const { items, more } = await pages('/v1/me/recent/played/tracks', Math.min(limit, 100), offset, 30);
     return list('Recently played, newest first', items, more, offset);
+  }
+  if (op === 'played') return played(limit);
+  if (op === 'artist') {
+    if (!a.id) return 'artist needs `id`, a catalog artist id from search.';
+    const base = `/v1/catalog/${await storefront()}/artists/${encodeURIComponent(a.id)}/view`;
+    const [top, albums, similar] = await Promise.all([
+      pages(`${base}/top-songs`, 20, 0, 20), pages(`${base}/full-albums`, 100, 0, 25), pages(`${base}/similar-artists`, 20, 0, 20)]);
+    return [list('Top songs (its most played: the hits)', top.items, top.more, 0),
+      list('Albums', albums.items, albums.more, 0),
+      list('Similar artists', similar.items, similar.more, 0)].join('\n\n');
+  }
+  if (op === 'album') {
+    if (!a.id) return 'album needs `id`, a catalog album id.';
+    const { items, more } = await pages(`/v1/catalog/${await storefront()}/albums/${encodeURIComponent(a.id)}/tracks`, limit, offset, 100);
+    return list(`Album ${a.id} tracks`, items, more, offset);
+  }
+  if (op === 'for_you') {
+    const r = await call('GET', '/v1/me/recommendations', { limit: 30 });
+    return (r.data || []).map((g: any) => {
+      const title = g.attributes?.title?.stringForDisplay || g.attributes?.kind || 'Recommendations';
+      return list(title, g.relationships?.contents?.data || [], false, 0);
+    }).join('\n\n') || 'Apple has no recommendations for him right now.';
   }
   if (op === 'search') {
     if (!a.query) return 'search needs `query`.';
