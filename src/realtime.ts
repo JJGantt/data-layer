@@ -17,7 +17,9 @@ async function claim(table: string, row: any): Promise<boolean> {
  *
  *  `deferMs` makes this machine the fallback: it waits that long before claiming, so a primary that is
  *  up has always claimed the row first and this one finds it taken. A row it does win is one the
- *  primary never took, which is reported as an error, since it means the primary is down.
+ *  primary never took, which is reported as an error, since it means the primary is down. A function
+ *  sets it per row, for a table where this machine is the fallback for some rows and the only answer
+ *  for others.
  *
  *  Behind the subscription, a slow backstop (`sweepMissed`, every MISSED_SWEEP_MS) finds rows nobody
  *  claimed — every row is claimed by whichever machine answers it, so an unclaimed one means no machine
@@ -26,7 +28,7 @@ async function claim(table: string, row: any): Promise<boolean> {
  *
  *  `accept` leaves a row alone, unclaimed, when this machine is not the one that can answer it (a
  *  handoff for the Pi's browser, heard by the Mac). */
-export function onInserts(table: string, handle: (row: any) => Promise<void>, deferMs = 0,
+export function onInserts(table: string, handle: (row: any) => Promise<void>, deferMs: number | ((row: any) => number) = 0,
   accept: (row: any) => boolean = () => true): void {
   // Ids this process received, by when, so the sweep can tell a deaf channel from a quiet table.
   const heard = new Map<string, number>();
@@ -35,9 +37,10 @@ export function onInserts(table: string, handle: (row: any) => Promise<void>, de
   const take = async (row: any) => {
     heard.set(row.id, Date.now());
     if (!accept(row)) return;
-    if (deferMs) await new Promise((r) => setTimeout(r, deferMs));
+    const defer = typeof deferMs === 'function' ? deferMs(row) : deferMs;
+    if (defer) await new Promise((r) => setTimeout(r, defer));
     if (!(await claim(table, row))) return;
-    if (deferMs) console.error(`[${table}] ${row.id} (${row.op || row.kind}) unclaimed after ${deferMs / 1000}s: answering it here, the primary is not`);
+    if (defer) console.error(`[${table}] ${row.id} (${row.op || row.kind}) unclaimed after ${defer / 1000}s: answering it here, the primary is not`);
     await handle(row);
   };
   // A row inserted while no channel was subscribed (the process starting, a reconnect) is never pushed

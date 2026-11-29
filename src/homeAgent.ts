@@ -23,7 +23,7 @@ ops.beat(60);
 
 const defer = Number(process.env.HOME_DEFER_MS || 4000);
 tvHome.start(defer);
-homeRequests.start(defer);
+homeRequests.start(defer, true);   // and the Music app requests, which only this Mac answers
 jaredbotSwitch.start();
 lobby.start();   // the lobby door's iMessage path, which only this Mac can send (lobby.ts)
 console.log(`[home-agent] fallback for the Pi, claiming after ${defer / 1000}s`);

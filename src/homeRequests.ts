@@ -7,11 +7,12 @@ import { onInserts } from './realtime.js';
 import * as youtubeAccount from './youtubeAccount.js';
 import * as roomba from './roomba.js';
 import * as homepods from './homepods.js';
+import * as musicApp from './musicApp.js';
 
 // A deep history or the full subscription list is several YouTube round trips from the Pi.
 const TIMEOUT_MS = 60_000;
 
-export async function ask(kind: string, args: Record<string, unknown>): Promise<string> {
+export async function ask(kind: string, args: Record<string, unknown>, timeoutMs = TIMEOUT_MS): Promise<string> {
   const sb = getClient();
   const id = randomUUID();
   return new Promise<string>((resolve) => {
@@ -28,7 +29,7 @@ export async function ask(kind: string, args: Record<string, unknown>): Promise<
         const { error } = await sb.from('home_requests').insert({ id, kind, args });
         if (error) { sb.removeChannel(ch); resolve(`Failed: ${error.message}`); }
       });
-    setTimeout(() => { sb.removeChannel(ch); resolve('Failed: nothing answered in 60s — neither the Pi (data-http) nor the Mac (home agent), or their browser hung.'); }, TIMEOUT_MS);
+    setTimeout(() => { sb.removeChannel(ch); resolve(`Failed: nothing answered in ${timeoutMs / 1000}s — ${MAC_ONLY.has(kind) ? 'the Mac (home agent) is asleep, away or not running' : 'neither the Pi (data-http) nor the Mac (home agent), or their browser hung'}.`); }, timeoutMs);
   });
 }
 
@@ -43,6 +44,9 @@ async function answer(row: any): Promise<void> {
     } else if (row.kind === 'roomba') {
       if (!roomba.OPS.includes(op as roomba.Op)) throw new Error(`unknown op ${op}`);
       result = { ok: true, text: await roomba.roomba(op as roomba.Op, row.args || {}) };
+    } else if (row.kind === 'music_app') {
+      if (!musicApp.OPS.includes(op as musicApp.Op)) throw new Error(`unknown op ${op}`);
+      result = { ok: true, text: await musicApp.local(op as musicApp.Op, row.args || {}) };
     } else if (row.kind === 'homepods') {
       if (!homepods.OPS.includes(op as homepods.Op)) throw new Error(`unknown op ${op}`);
       result = { ok: true, text: await homepods.local(row.args || {}) };
@@ -55,4 +59,12 @@ async function answer(row: any): Promise<void> {
   if (error) console.error('[home] answer failed', error.message);
 }
 
-export const start = (deferMs = 0) => onInserts('home_requests', answer, deferMs);
+/** Kinds only the Mac can answer: the Music app (musicApp.ts). The Pi leaves them unclaimed and the Mac
+ *  takes them at once, with no wait for a primary that will never claim them. */
+const MAC_ONLY = new Set(['music_app']);
+
+/** The Pi (`mac` false) answers everything but the Mac-only kinds; the Mac's home agent answers those
+ *  at once and the rest only after `deferMs`, as the Pi's fallback. */
+export const start = (deferMs = 0, mac = false) => mac
+  ? onInserts('home_requests', answer, (row) => (MAC_ONLY.has(row.kind) ? 0 : deferMs))
+  : onInserts('home_requests', answer, deferMs, (row) => !MAC_ONLY.has(row.kind));
