@@ -76,10 +76,9 @@ the right product; a name matcher has to reject "milk" as ambiguous against a mi
 
 ## Handoffs
 
-A session stuck on something only Jared can do (a sign-in, a 2FA code, a captcha, a macOS permission
-prompt) calls `request_handoff(target, note)`. It is the only way a session asks him to act on a screen: a
-reply telling him to go click something at the Mac leaves him walking to it for a tap his phone could
-have made. He gets the screenshot on his phone and watch (status-hub
+Whenever a session needs Jared to do something on a screen that it cannot do itself, it calls
+`request_handoff(target, note)`. It is the only way a session asks him to act on a screen, never a
+sentence in a reply. He gets the screenshot on his phone and watch (status-hub
 `docs/HANDOFFS.md`); where he taps is clicked on the real screen, what he types is typed there, and a new
 screenshot follows each action until he presses Done or Cancel.
 
