@@ -10,8 +10,11 @@ takes it. Every machine running the listener runs this; whichever claims first a
 The key is ~/.config/switchbot/lock-key.json ({mac, key_id, encryption_key}), written once by
 door/fetch-lock-key.py. Without it this does nothing and says so once.
 
-Realtime can go deaf while looking connected, so a slow backstop (BACKSTOP_S) reads unclaimed rows of
-the last few seconds and reports any it finds, since the hub only waits briefly before the cloud.
+Realtime can go deaf while looking connected, so a slow backstop (BACKSTOP_S) checks the outcome: every
+row inserted since its last pass that is older than GRACE_S and that realtime never delivered here is
+reported, whoever ended up claiming it. A row younger than GRACE_S is not judged, because realtime's
+normal delay can put the backstop's read ahead of the frame. Unclaimed rows of the last RECENT_S
+seconds are also acted on, since the hub only waits briefly (CLAIM_MS) before the cloud.
 """
 import asyncio
 import json
@@ -19,6 +22,7 @@ import logging
 import os
 import pathlib
 import time
+from datetime import datetime
 
 import aiohttp
 from switchbot import parse_advertisement_data
@@ -30,6 +34,7 @@ FRESH_S = 30          # an advertisement older than this means the lock is out o
 COMMAND_TIMEOUT_S = 12
 BACKSTOP_S = 60
 RECENT_S = 10         # the backstop only takes rows this young: older ones the hub has already sent by cloud
+GRACE_S = 3           # a row younger than this may still be on its way over realtime
 
 
 def _rest():
@@ -44,6 +49,9 @@ class Commander:
         self.last = last          # the listener's dict: "dev" and "adv" are the lock's latest advertisement
         self.key = None
         self.lock = asyncio.Lock()
+        self.delivered = {}       # row id -> time.time() realtime delivered it
+        self.reported = set()     # row ids already reported as missed
+        self.checked_to = time.time()   # rows inserted before this have been judged
 
     def load_key(self):
         try:
@@ -106,13 +114,24 @@ class Commander:
 
     async def backstop(self, session):
         url, h = _rest()
-        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - RECENT_S))   # "Z": a "+" in a query string reads as a space
-        async with session.get(f"{url}/rest/v1/door_commands?claimed_by=is.null&at=gte.{since}&select=*", headers=h) as r:
+        now = time.time()
+        since = min(self.checked_to - 1, now - RECENT_S)
+        q = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since))   # "Z": a "+" in a query string reads as a space
+        async with session.get(f"{url}/rest/v1/door_commands?at=gte.{q}&select=*", headers=h) as r:
             r.raise_for_status()
             rows = await r.json()
+        judged_to = now - GRACE_S
         for row in rows:
-            log.error("backstop found door command %s that realtime never delivered", row["id"])
-            await self.handle(session, row)
+            at = datetime.fromisoformat(row["at"]).timestamp()
+            if at <= judged_to and row["id"] not in self.delivered and row["id"] not in self.reported:
+                self.reported.add(row["id"])
+                log.error("backstop found door command %s that realtime never delivered", row["id"])
+            if not row.get("claimed_by") and now - at < RECENT_S:
+                await self.handle(session, row)
+        self.checked_to = judged_to
+        for i in [i for i, t in self.delivered.items() if t < now - 3600]:
+            del self.delivered[i]
+        self.reported = {i for i in self.reported if i in {r["id"] for r in rows}}
 
     async def run(self):
         """Never returns. Reconnects with backoff."""
@@ -156,6 +175,7 @@ class Commander:
                             if d.get("event") == "postgres_changes":
                                 rec = ((d.get("payload") or {}).get("data") or {}).get("record")
                                 if rec:
+                                    self.delivered[rec["id"]] = time.time()
                                     asyncio.create_task(self.handle(session, rec))
                 except Exception as e:  # noqa: BLE001
                     log.warning("door command socket dropped (%s); reconnecting in %ds", e, delay)
