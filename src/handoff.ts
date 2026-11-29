@@ -98,7 +98,8 @@ function until(id: string, done: (r: Row) => boolean, backstopMs = BACKSTOP_MS):
 }
 
 export interface Framing {
-  /** mac-screen: the app whose front window is shown (its owner name, as `hands windows` lists it). */
+  /** mac-screen: the app whose front window is shown (its owner name, as `hands windows` lists it). Optional
+   *  only for a system dialog (a permission prompt, a password sheet), which is found by itself. */
   app?: string;
   /** The part of the screen (Mac) or page (browser) that matters, as fractions: a sign-in dialog, not the whole screen. */
   region?: { x: number; y: number; w: number; h: number };
@@ -113,7 +114,6 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
   if (!(TARGETS as readonly string[]).includes(target)) {
     throw new ValidationError(`target must be one of ${TARGETS.join(', ')}`);
   }
-  if (target === 'mac-screen' && !f.app) throw new ValidationError('mac-screen needs `app`: the app whose window to show');
   const reg = f.region;
   if (reg && ![reg.x, reg.y, reg.w, reg.h].every((v) => typeof v === 'number' && v >= 0 && v <= 1)) {
     throw new ValidationError('region is {x, y, w, h}, each a fraction 0-1 of the screen (Mac) or page (browser)');

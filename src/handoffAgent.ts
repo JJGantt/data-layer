@@ -139,13 +139,14 @@ async function raisePid(pid: number): Promise<void> { await hands(['activate', S
 function macWindow(fixedApp?: string): Screen {
   const front = async (h: Ask) => {
     const app = fixedApp || h.app;
-    if (!app) throw new Error('mac-screen needs the app whose window to show');
-    // A SYSTEM AUTHENTICATION DIALOG ON SCREEN WINS. It floats above every app, so it is what he sees and
+    // A SYSTEM DIALOG ON SCREEN WINS (an authentication sheet, or a privacy prompt like "node wants access
+    // to control Music"), with or without an app named. It floats above every app, so it is what he sees and
     // taps on whatever the handoff named, and raising that app beneath it moves the keyboard focus to the
     // app: his tap on the dialog's field would land, and his typing then go into the window behind it.
     // So nothing is raised while one is up, and the screen it is on is the one shown.
     const dialog = (await hands(['dialog']).catch(() => '')).trim();
     if (dialog) return { ...JSON.parse(dialog), dialog: true } as Rect & { dialog?: boolean };
+    if (!app) throw new Error('mac-screen needs the app whose window to show (no system dialog is on screen)');
     if (h.target === 'mac-chrome') {
       const pid = await mainChromePid();
       if (!pid) throw new Error('his Chrome is not running');

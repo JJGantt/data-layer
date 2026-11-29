@@ -76,8 +76,10 @@ the right product; a name matcher has to reject "milk" as ambiguous against a mi
 
 ## Handoffs
 
-A session stuck on something only Jared can do (a sign-in, a 2FA code, a captcha) calls
-`request_handoff(target, note)`. He gets the screenshot on his phone and watch (status-hub
+A session stuck on something only Jared can do (a sign-in, a 2FA code, a captcha, a macOS permission
+prompt) calls `request_handoff(target, note)`. It is the only way a session asks him to act on a screen: a
+reply telling him to go click something at the Mac leaves him walking to it for a tap his phone could
+have made. He gets the screenshot on his phone and watch (status-hub
 `docs/HANDOFFS.md`); where he taps is clicked on the real screen, what he types is typed there, and a new
 screenshot follows each action until he presses Done or Cancel.
 
@@ -90,7 +92,7 @@ caller with no `HUB_SESSION_ID` (no session to wake) still waits for the end.
 
 | target | the screen | answered by |
 |---|---|---|
-| `mac-screen` | the screen, cropped to the session's `region`, with `app` (its owner name as `hands windows` lists it) brought to the front first; the display captured is the one that app is on. A handoff is a view of the screen, not of a window: no window is chosen or raised. A system authentication dialog on screen (SecurityAgent's "wants to make changes", the Touch ID sheet; `hands dialog`) overrides this: nothing is brought forward while one is up, because that moves the keyboard focus out of the dialog and his typing lands in the window behind it, and the picture is framed on the dialog. An app with no window at all (Keychain Access between its prompts) shows the main display. `handoffs.window_id` (00216) is inert: nothing writes or reads it | `handoffMain.js` on the Mac (launchd `com.jaredgantt.handoff-agent`) |
+| `mac-screen` | the screen, cropped to the session's `region`, with `app` (its owner name as `hands windows` lists it) brought to the front first; the display captured is the one that app is on. A handoff is a view of the screen, not of a window: no window is chosen or raised. A system dialog on screen (SecurityAgent's "wants to make changes", the Touch ID sheet, UserNotificationCenter's privacy prompts such as "node wants access to control Music"; `hands dialog`) overrides this on both Mac targets, and makes `app` optional (`hands windows` lists only layer-0 windows, so these never appear there): nothing is brought forward while one is up, because that moves the keyboard focus out of the dialog and his typing lands in the window behind it, and the picture is framed on the dialog. An app with no window at all (Keychain Access between its prompts) shows the main display. `handoffs.window_id` (00216) is inert: nothing writes or reads it | `handoffMain.js` on the Mac (launchd `com.jaredgantt.handoff-agent`) |
 | `mac-chrome` | his Chrome, found by pid (the main `Google Chrome` process with no `--user-data-dir`, since an on-demand second Chrome can be running and AppleScript's "Google Chrome" may mean either) and raised with `hands activate`, on the tab the requesting session's Chrome tools touched last (selected in that Chrome by pid, `hands chrome-tab`) (claude-config `chrome-tabs` record); with no record, its front window | the same |
 | `pi-browser` | the Pi's automation browser, over CDP on :9223 | data-http on the Pi (`HOME_AGENT=1` turns it on; `HANDOFF_TARGETS` overrides) |
 
