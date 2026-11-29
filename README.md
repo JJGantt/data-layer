@@ -45,6 +45,7 @@ both call, which is why the MCP and the API can never disagree about what a writ
 | `images.ts` | `share_image`: an image put in the `shared-images` bucket and shown inline in a reply (the hub serves `/img/<name>`) |
 | `bedroomTv.ts` | the bedroom TV (`bedroom_tv`, table `tv_commands`): inserts a command and awaits the TV's answer. The hub relays it to the TV's app; google-tv `docs/VOICE.md`. Also `played`, the play log (table `tv_plays`, written by the hub from the TV app; google-tv `docs/WATCHING.md` § The play log) |
 | `switchbot.ts` | the front door (`front_door`): a SwitchBot Lock Ultra + Keypad Touch on a Hub Mini, through SwitchBot's cloud Open API v1.1 — status, lock, unlock, history. Runs on any machine; history is table `door_events`, written by the Bluetooth listener (`door/`) through `door_report()`. § The front door |
+| `homepods.ts` | the two HomePods (`homepods`): play songs, an album or a playlist on either or both, grouped; pause, resume, skip, seek, volume, shuffle, repeat, group and ungroup. The HomePod streams the music itself. A home-network job (`home_requests` kind `homepods`, below) run by `homepods/homepods.py`. § The HomePods |
 | `roomba.ts` | the Roomba i7+ (`roomba`): status, whole-house and room/zone cleans with per-clean passes and edge clean, the saved cleaning preferences, pause/resume/stop/dock/empty, over the robot's LOCAL MQTT (no iRobot cloud). A home-network job (`home_requests` kind `roomba`, below); home-map rooms and zones in table `roomba_rooms`. § The Roomba |
 | `feeder.ts` | the cat feeder (`feed_cats`, table `feeder_commands`): inserts a feed and awaits the Pi's `petlibro-collector` marking it done or failed. The feeder is LAN-only, so this relay is how a worker off the LAN (Fly) feeds; petlibro-mcp `CLAUDE.md` |
 | `youtube.ts` | public YouTube (`youtube` search / video / related / channel), parsed from the JSON YouTube embeds in its pages |
@@ -263,6 +264,35 @@ headless Chrome and open the profile with a window:
 
 Only one Chrome can hold the profile at a time, so while that window is open the agent uses it rather
 than starting its own.
+
+## The HomePods
+
+`homepods.ts` resolves what to play into Apple Music catalog song ids where the Apple Music tokens are
+(an album or a playlist through `appleMusic.trackIds`), then hands the request to the machine at home,
+which runs `homepods/homepods.py` once per request. The script speaks Apple's Media Remote protocol
+through pyatv to every HomePod on the network: no pairing, no stored credentials.
+
+**Nothing streams from the machine.** `play` sends the group's leading HomePod `SetPlaybackQueue` with a
+`systemAppPlaybackQueueData` blob: a binary plist describing an `iTunesStoreTracklist` queue
+(`PQty` 3, `PQst` the store ids, `PQip` play now, `PQts` shuffle), the format MediaRemote's
+`MRSystemAppPlaybackQueueCreateExternalRepresentation` writes, aimed at the `com.apple.Music` player.
+The HomePod fetches the songs from Apple Music itself, so playback survives the Mac sleeping or the
+Pi restarting. Every command waits for the HomePod's own now-playing to show the outcome (one of the
+songs playing, paused, the next track) and fails with what it shows instead.
+
+**Grouping** is the leader's output devices (`set_output_devices`, by each HomePod's output device id).
+A speaker playing along with another reports no group of its own, so commands for it go to the HomePod
+whose group includes it. A shuffled queue always starts on the same track on the HomePod, so
+`homepods.py` draws the order itself and sets shuffle on as well.
+
+**Addresses** are cached in `~/.cache/homepods.json`: probing known addresses takes about 0.1 s, a
+multicast scan 3 s. A scan runs when the cache is empty, a cached speaker does not answer, or a speaker
+is named that the cache does not know. A request takes about 2-5 s, most of it connecting.
+
+**Setup on each answering machine**: `homepods/setup.sh` makes `homepods/.venv` from
+`requirements.txt`. The versions there are pinned because pyatv 0.17.0 with newer dependencies fails
+every HomePod connection with `Failed to set up remote control channel`. Each run is a short-lived
+Python process of about 50MB, nothing resident.
 
 ## The Roomba
 
@@ -532,7 +562,7 @@ a write 50.
 
 `apple_music` (`src/appleMusic.ts`) reads and adds to his Apple Music library through the Apple Music API.
 The API itself cannot delete or rename anything in a library, so the tool only adds. It cannot play
-anything either; playback on the HomePods is Siri's.
+anything; playback is the `homepods` tool (§ The HomePods).
 
 | variable | value |
 |---|---|

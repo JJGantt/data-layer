@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""The HomePods, over Apple's Media Remote protocol (pyatv). One request per run.
+
+    homepods.py '<json args>'   ->  prints {"ok": true, "text": ...} or {"ok": false, "error": ...}
+
+Playing music never streams from this machine: `play` sends the HomePod the same "play these Apple Music
+tracks" command an iPhone sends when it hands music over (SetPlaybackQueue with an iTunesStoreTracklist
+queue), and the HomePod fetches and plays them itself. README § The HomePods.
+"""
+import asyncio
+import json
+import os
+import plistlib
+import random
+import sys
+
+import pyatv
+from pyatv.const import DeviceState, RepeatState, ShuffleState
+from pyatv.protocols.mrp import messages, protobuf as pb
+
+CACHE = os.path.expanduser('~/.cache/homepods.json')
+SCAN_S = 3
+# MRSystemAppPlaybackQueue type 3 is iTunesStoreTracklist; the keys are what MediaRemote's
+# MRSystemAppPlaybackQueueCreateExternalRepresentation writes for one (PQst the store ids, PQip "play now").
+QUEUE_TYPE_STORE_TRACKLIST = 3
+VERIFY_S = 15
+
+
+def queue_blob(ids, shuffle=False):
+    # PQts is the shuffle mode (MRP ShuffleMode: 0 unknown, 1 off, 3 songs).
+    return plistlib.dumps({'PQty': QUEUE_TYPE_STORE_TRACKLIST, 'PQst': [str(i) for i in ids], 'PQip': True,
+                           'PQts': 3 if shuffle else 0, 'PQtr': 0, 'PQri': 0}, fmt=plistlib.FMT_BINARY)
+
+
+def is_homepod(conf):
+    return conf.device_info.model.name.startswith('HomePod')
+
+
+async def discover(loop, full):
+    """Every HomePod on the network. The addresses are cached, because a unicast probe of known
+    addresses takes about 0.1 s and a multicast scan takes the whole SCAN_S; a full scan runs when the
+    cache is empty, misses a speaker it knew, or `full` asks for one (a speaker named that the cache
+    does not know), which is how a new HomePod is found."""
+    cached = {}
+    try:
+        with open(CACHE) as f:
+            cached = json.load(f)
+    except (OSError, ValueError):
+        pass
+    if cached and not full:
+        confs = [c for c in await pyatv.scan(loop, hosts=list(cached.values()), timeout=SCAN_S) if is_homepod(c)]
+        if {c.name for c in confs} >= set(cached):
+            return confs
+    confs = [c for c in await pyatv.scan(loop, timeout=SCAN_S) if is_homepod(c)]
+    if not confs:
+        raise RuntimeError('no HomePod answered on the network')
+    os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+    with open(CACHE, 'w') as f:
+        json.dump({c.name: str(c.address) for c in confs}, f)
+    return confs
+
+
+class Speakers:
+    """Open connections to every HomePod, so group membership can be read from all sides."""
+
+    def __init__(self, loop, confs):
+        self.loop, self.confs, self.atvs = loop, {c.name: c for c in confs}, {}
+
+    async def open(self):
+        async def one(name, conf):
+            self.atvs[name] = await pyatv.connect(conf, self.loop)
+        await asyncio.gather(*(one(n, c) for n, c in self.confs.items()))
+        await asyncio.sleep(1.0)  # the device pushes its now-playing and group state just after connecting
+
+    def close(self):
+        for a in self.atvs.values():
+            a.close()
+
+    def uid(self, name):
+        return self.confs[name].device_info.output_device_id
+
+    def names(self, wanted):
+        if not wanted:
+            return sorted(self.confs)
+        out = []
+        for w in wanted:
+            if w not in self.confs:
+                raise RuntimeError(f'no HomePod named {w!r}; there are: {", ".join(sorted(self.confs))}')
+            out.append(w)
+        return out
+
+    def outputs(self, name):
+        return [d.identifier for d in self.atvs[name].audio.output_devices]
+
+    def leader_of(self, name):
+        """The HomePod whose playback this one is part of: itself, or the one whose group includes it."""
+        uid = self.uid(name)
+        for other in self.atvs:
+            if other != name and uid in self.outputs(other) and len(self.outputs(other)) > 1:
+                return other
+        return name
+
+    def members(self, leader):
+        by_uid = {self.uid(n): n for n in self.confs}
+        got = [by_uid[u] for u in self.outputs(leader) if u in by_uid]
+        return got or [leader]
+
+    async def describe(self, name):
+        atv = self.atvs[name]
+        leader = self.leader_of(name)
+        vol = atv.audio.volume
+        line = f'{name}: volume {round(vol) if vol is not None else "?"}'
+        if leader != name:
+            return line + f', playing along with {leader}'
+        p = await atv.metadata.playing()
+        state = p.device_state.name.lower() if p.device_state else 'idle'
+        line += f', {state}'
+        if p.title:
+            line += f': {p.title}' + (f' — {p.artist}' if p.artist else '') + (f' [{p.album}]' if p.album else '')
+            if p.position is not None and p.total_time:
+                line += f' ({p.position}/{p.total_time}s)'
+            if p.shuffle not in (None, ShuffleState.Off):
+                line += ', shuffle on'
+            if p.repeat not in (None, RepeatState.Off):
+                line += ', repeat ' + ('one' if p.repeat == RepeatState.Track else 'all')
+        app = atv.metadata.app
+        if app and app.identifier and app.identifier != 'com.apple.Music':
+            line += f' (from {app.identifier})'
+        group = self.members(name)
+        if len(group) > 1:
+            line += f'; grouped with {", ".join(g for g in group if g != name)}'
+        return line
+
+
+async def set_group(sp, names):
+    """Make names[0] lead a group of exactly `names`, taking each out of any other group first."""
+    leader = names[0]
+    for other in sp.atvs:
+        if other in names:
+            continue
+        stolen = [sp.uid(n) for n in names if sp.uid(n) in sp.outputs(other)]
+        if stolen and len(sp.outputs(other)) > 1:
+            await sp.atvs[other].audio.remove_output_devices(*stolen)
+    if set(sp.outputs(leader)) != {sp.uid(n) for n in names}:
+        await sp.atvs[leader].audio.set_output_devices(*[sp.uid(n) for n in names])
+
+
+def mrp(atv):
+    """pyatv's MRP remote-control object, which owns the protocol connection the queue is sent on."""
+    stack, seen = [atv], set()
+    while stack:
+        o = stack.pop()
+        if id(o) in seen:
+            continue
+        seen.add(id(o))
+        if type(o).__name__ == 'MrpRemoteControl':
+            return o
+        vals = o if isinstance(o, (list, tuple)) else list(o.values()) if isinstance(o, dict) else \
+            list(vars(o).values()) if hasattr(o, '__dict__') else []
+        stack.extend(v for v in vals if isinstance(v, (list, tuple, dict)) or hasattr(v, '__dict__'))
+    raise RuntimeError('this pyatv has no MRP remote control for the HomePod')
+
+
+async def play(sp, names, ids, shuffle, repeat):
+    if not ids:
+        raise RuntimeError('play needs song_ids (catalog ids)')
+    leader = names[0]
+    if shuffle:
+        # The HomePod starts a shuffled queue on the same track every time, so the order is drawn here.
+        ids = random.sample(list(ids), len(ids))
+    await set_group(sp, names)
+    rc = mrp(sp.atvs[leader])
+    msg = messages.command(pb.CommandInfo_pb2.SetPlaybackQueue, systemAppPlaybackQueueData=queue_blob(ids, bool(shuffle)))
+    msg.inner().playerPath.client.bundleIdentifier = 'com.apple.Music'
+    resp = (await rc.protocol.send_and_receive(msg)).inner()
+    if resp.sendError != pb.SendError.NoError:
+        raise RuntimeError(f'the HomePod refused the queue: {pb.SendError.Enum.Name(resp.sendError)}')
+    # The command's answer only says the HomePod accepted it. Playing is the outcome: wait for its
+    # now-playing (pushed to this connection) to show one of these tracks actually playing.
+    want = {str(i) for i in ids}
+    playing = None
+    for _ in range(VERIFY_S * 4):
+        p = await sp.atvs[leader].metadata.playing()
+        if p.device_state == DeviceState.Playing and str(p.itunes_store_identifier) in want:
+            playing = p
+            break
+        await asyncio.sleep(0.25)
+    if not playing:
+        p = await sp.atvs[leader].metadata.playing()
+        raise RuntimeError(f'{leader} accepted the queue but did not start it within {VERIFY_S}s '
+                           f'(now {p.device_state.name if p.device_state else "idle"}: {p.title or "nothing"})')
+    rc_iface = sp.atvs[leader].remote_control
+    if shuffle is not None:
+        await rc_iface.set_shuffle(ShuffleState.Songs if shuffle else ShuffleState.Off)
+    if repeat is not None:
+        await rc_iface.set_repeat(REPEAT[repeat])
+    await asyncio.sleep(0.5)
+    return '\n'.join([await sp.describe(n) for n in names])
+
+
+REPEAT = {'off': RepeatState.Off, 'one': RepeatState.Track, 'all': RepeatState.All}
+SETTLE_S = 6
+
+
+async def transport(atv, op, args):
+    rc = atv.remote_control
+    before = await atv.metadata.playing()
+    if op == 'pause':
+        await rc.pause()
+        done = lambda p: p.device_state in (DeviceState.Paused, DeviceState.Idle, DeviceState.Stopped)
+    elif op == 'resume':
+        await rc.play()
+        done = lambda p: p.device_state == DeviceState.Playing
+    elif op in ('next', 'previous'):
+        await (rc.next() if op == 'next' else rc.previous())
+        # previous restarts the song when it is a few seconds in, so either a new song or a rewind counts.
+        done = lambda p: p.itunes_store_identifier != before.itunes_store_identifier or \
+            (op == 'previous' and (p.position or 0) < (before.position or 0))
+    elif op == 'shuffle':
+        want = ShuffleState.Songs if args.get('on') else ShuffleState.Off
+        await rc.set_shuffle(want)
+        done = lambda p: (p.shuffle != ShuffleState.Off) == bool(args.get('on'))
+    elif op == 'repeat':
+        mode = REPEAT[args.get('mode', 'off')]
+        await rc.set_repeat(mode)
+        done = lambda p: p.repeat == mode
+    elif op == 'seek':
+        target = int(args.get('value') or 0)
+        await rc.set_position(target)
+        done = lambda p: p.position is not None and abs(p.position - target) <= 5
+    else:
+        raise RuntimeError(f'unknown op {op}')
+    for _ in range(SETTLE_S * 4):
+        if done(await atv.metadata.playing()):
+            return
+        await asyncio.sleep(0.25)
+    p = await atv.metadata.playing()
+    raise RuntimeError(f'{op} was sent but did not take effect within {SETTLE_S}s '
+                       f'(now {p.device_state.name if p.device_state else "idle"}: {p.title or "nothing"})')
+
+
+async def run(args):
+    op = args.get('op')
+    loop = asyncio.get_event_loop()
+    confs = await discover(loop, full=False)
+    if not {c.name for c in confs} >= set(args.get('speakers') or []):
+        confs = await discover(loop, full=True)  # a speaker asked for by name that the cache does not know
+    sp = Speakers(loop, confs)
+    await sp.open()
+    try:
+        names = sp.names(args.get('speakers') or [])
+        if op == 'status':
+            return '\n'.join([await sp.describe(n) for n in names])
+        if op == 'play':
+            return await play(sp, names, args.get('song_ids') or [], args.get('shuffle'), args.get('repeat'))
+        if op == 'group':
+            await set_group(sp, names)
+            await asyncio.sleep(1.0)
+            return '\n'.join([await sp.describe(n) for n in names])
+        if op == 'ungroup':
+            for n in names:
+                lead = sp.leader_of(n)
+                if lead != n:
+                    await sp.atvs[lead].audio.remove_output_devices(sp.uid(n))
+                elif len(sp.members(n)) > 1:
+                    await sp.atvs[n].audio.set_output_devices(sp.uid(n))
+            await asyncio.sleep(1.0)
+            return '\n'.join([await sp.describe(n) for n in sorted(sp.confs)])
+        if op == 'volume':
+            value = args.get('value')
+            if value is not None:
+                for n in names:
+                    await sp.atvs[n].audio.set_volume(max(0.0, min(100.0, float(value))))
+                await asyncio.sleep(0.5)
+            return '\n'.join([await sp.describe(n) for n in names])
+        # Transport commands go to the HomePod leading each named speaker's group, once per group, and
+        # answer only once that HomePod's own state shows the change.
+        leaders = list(dict.fromkeys(sp.leader_of(n) for n in names))
+        for lead in leaders:
+            await transport(sp.atvs[lead], op, args)
+        return '\n'.join([await sp.describe(n) for n in leaders])
+    finally:
+        sp.close()
+
+
+def main():
+    args = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {'op': 'status'}
+    try:
+        out = {'ok': True, 'text': asyncio.run(run(args))}
+    except Exception as e:  # the caller reports it; this process only says what failed
+        out = {'ok': False, 'error': f'{type(e).__name__}: {e}' if str(e) else f'{type(e).__name__} (the HomePod did not answer in time)'}
+    print(json.dumps(out))
+
+
+if __name__ == '__main__':
+    main()

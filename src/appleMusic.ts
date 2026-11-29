@@ -109,6 +109,23 @@ function list(title: string, items: any[], more: boolean, offset: number): strin
   return `${title} (${offset + 1}-${offset + items.length}${more ? ', more after' : ''}):\n` + items.map(row).join('\n');
 }
 
+/** The catalog song ids of an album (catalog id), a catalog playlist (pl.…) or a library playlist (p.…),
+ *  in order: what a HomePod is handed to play. A library track with no catalog id (an upload, or one
+ *  pulled from Apple Music) cannot be streamed by a HomePod, so it is counted rather than sent. */
+export async function trackIds(kind: 'album' | 'playlist', id: string): Promise<{ ids: string[]; skipped: number }> {
+  const path = kind === 'album' ? `/v1/catalog/${await storefront()}/albums/${encodeURIComponent(id)}/tracks`
+    : id.startsWith('p.') ? `/v1/me/library/playlists/${encodeURIComponent(id)}/tracks`
+    : `/v1/catalog/${await storefront()}/playlists/${encodeURIComponent(id)}/tracks`;
+  const { items } = await pages(path, 100_000, 0, 100);
+  const out: string[] = [];
+  let skipped = 0;
+  for (const t of items) {
+    const cat = t.attributes?.playParams?.catalogId ?? (/^\d+$/.test(String(t.id)) ? String(t.id) : undefined);
+    if (cat) out.push(String(cat)); else skipped++;
+  }
+  return { ids: out, skipped };
+}
+
 export async function run(op: Op, a: Record<string, any>): Promise<string> {
   const limit = Math.max(1, Math.min(Number(a.limit) || 50, 500));
   const offset = Math.max(0, Number(a.offset) || 0);
