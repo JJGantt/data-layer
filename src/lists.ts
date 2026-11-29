@@ -1,5 +1,6 @@
 import { getClient } from './client.js';
 import { now, toEastern, uuid, ValidationError } from './helpers.js';
+import { hubBase } from './images.js';
 
 // Lists hold every kind of item, dated or not. There is no separate reminders table any more (see
 // migration 00056): a "reminder" is just an item with a `due`, and the scheduler fires anything dated
@@ -60,7 +61,17 @@ export interface ListItem {
   completed_at: string | null;
   deleted: boolean; created: string; updated: string;
   // Audio saved onto the item (00186), oldest first; the hub writes and plays them (recordings.ts).
-  recordings?: { path: string; dur: number | null; at: string }[];
+  recordings?: Recording[];
+  // Recordings taken off the item (00228), each with `removed_at`; restorable until the hub's purge
+  // deletes them seven days after removal.
+  removed_recordings?: (Recording & { removed_at: string })[];
+}
+
+export interface Recording { path: string; dur: number | null; at: string }
+
+/** The id a recording is named by: the first 8 of its object's uuid file name. */
+export function recordingId(r: { path: string }): string {
+  return String(r.path).split('/').pop()!.slice(0, 8);
 }
 
 /** Outstanding: not done, not deleted. What every active surface means by "on the list". */
@@ -708,12 +719,24 @@ function line(i: ListItem, withList = false): string {
   const n = (i.recordings || []).length;
   const recs = n ? ` [${n} recording${n > 1 ? 's' : ''}]` : '';
   const head = `- ${itemLabel(i)}${where}${due}${flag}${rings}${done}${series}${recs}  [id: ${i.id.slice(0, 8)}]`;
+  // Each recording on its own line with the id remove_recording / restore_recording take, so a caller
+  // can tell takes apart by when they were saved and how long they are.
+  const dur = (r: Recording) => r.dur != null ? `, ${Math.round(r.dur)}s` : '';
+  const when = (t: string) => String(t || '').slice(0, 16).replace('T', ' ');
+  // The link is what a reply carries to give him the recording: the hub app draws it as a player.
+  const label = itemLabel(i).replace(/[\[\]\n\r]+/g, ' ').trim();
+  const link = (r: Recording) => `[${label}, ${when(r.at).slice(11)}](${hubBase()}/api/list-recordings/${r.path})`;
+  const recLines = [
+    ...(i.recordings || []).map(r => `    [recording ${recordingId(r)}: saved ${when(r.at)}${dur(r)}] ${link(r)}`),
+    ...(i.removed_recordings || []).map(r => `    [removed recording ${recordingId(r)}: saved ${when(r.at)}${dur(r)}, removed ${when(r.removed_at)}, restorable for 7 days after] ${link(r)}`),
+  ];
+  const withRecs = recLines.length ? `${head}\n${recLines.join('\n')}` : head;
   // An item whose `text` is longer than its label is carrying a BODY, and the label alone does not
   // contain it — a note (migration 00092) is exactly that, and reading one back has to return what
   // was written. Indented so the item stays one visual row when the body is empty, which is most of
   // them. `itemLabel` falls back to `text`, so this is silent for every item without a title.
   const body = String(i.text ?? '').trim();
-  return body && body !== itemLabel(i) ? `${head}\n${body.split('\n').map(l => '    ' + l).join('\n')}` : head;
+  return body && body !== itemLabel(i) ? `${withRecs}\n${body.split('\n').map(l => '    ' + l).join('\n')}` : withRecs;
 }
 
 export function formatListItems(items: ListItem[], list: List, path: List[] = []): string {

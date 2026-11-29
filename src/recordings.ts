@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { ValidationError } from './helpers.js';
+import { getClient } from './client.js';
+import { now, ValidationError } from './helpers.js';
 import * as lists from './lists.js';
 
 // Saving the audio of the command being answered onto a list item: a song idea played into the phone
@@ -44,4 +45,43 @@ export async function saveRecording(itemPrefix: string, listId: string | null, o
   const len = rec.dur ? `${Math.round(rec.dur)}s` : 'a';
   const starts = out.starts_with ? ` It starts: "${out.starts_with}…"` : '';
   return `Saved ${len} recording (cut at ${rec.start_s}s) — the item now holds ${out.count}.${starts}`;
+}
+
+// Taking a recording off an item is reversible (00228): the entry moves to `removed_recordings` and its
+// audio stays in storage until the hub's purge (status-hub lib/jobs.js) deletes it seven days later.
+// A recording is named by `recordingId` — the 8 characters get_lists prints beside it.
+
+async function findRecording(itemPrefix: string, listId: string | null, recId: string, field: 'recordings' | 'removed_recordings') {
+  const id = await lists.resolveListItemId(listId, itemPrefix);
+  if (!id) return { error: `No item matched id '${itemPrefix}'${listId ? ` on '${listId}'` : ''}.` };
+  const { data, error } = await getClient().from('list_items').select('id,title,text,recordings,removed_recordings').eq('id', id).single();
+  if (error) throw new Error(`reading item ${id}: ${error.message}`);
+  const all = ((data as any)[field] || []) as { path: string }[];
+  const hits = all.filter(r => lists.recordingId(r) === String(recId).trim().toLowerCase());
+  if (hits.length !== 1) {
+    const have = all.map(lists.recordingId).join(', ') || 'none';
+    throw new ValidationError(`no ${field === 'recordings' ? '' : 'removed '}recording '${recId}' on that item (it has: ${have}) — pass an id exactly as get_lists prints it`);
+  }
+  return { id, item: data as any, path: hits[0].path };
+}
+
+export async function removeRecording(itemPrefix: string, listId: string | null, recId: string): Promise<string> {
+  const f = await findRecording(itemPrefix, listId, recId, 'recordings');
+  if ('error' in f) return f.error!;
+  const { data, error } = await getClient().rpc('detach_list_recording',
+    { p_item: f.id, p_path: f.path, p_removed_at: now(), p_updated: now() });
+  if (error) throw new Error(`detach_list_recording: ${error.message}`);
+  if (!data) throw new Error(`recording ${recId} was on item ${f.id} but the detach found nothing to move`);
+  const left = (f.item.recordings || []).length - 1;
+  return `Removed recording ${recId} from **${f.item.title || f.item.text}** — it now holds ${left}. `
+    + `The audio is kept for 7 days; restore_recording with the same id puts it back.`;
+}
+
+export async function restoreRecording(itemPrefix: string, listId: string | null, recId: string): Promise<string> {
+  const f = await findRecording(itemPrefix, listId, recId, 'removed_recordings');
+  if ('error' in f) return f.error!;
+  const { data, error } = await getClient().rpc('restore_list_recording', { p_item: f.id, p_path: f.path, p_updated: now() });
+  if (error) throw new Error(`restore_list_recording: ${error.message}`);
+  if (!Array.isArray(data)) throw new Error(`recording ${recId} was removed from item ${f.id} but the restore found nothing to move`);
+  return `Restored recording ${recId} to **${f.item.title || f.item.text}** — it now holds ${data.length}.`;
 }
