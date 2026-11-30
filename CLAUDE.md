@@ -134,7 +134,8 @@ to `supabase/functions/workset`, which accepts a token whose SHA-256 hex is in t
 `WORKSET_DEVICE_SHA256` (comma-separated, one per device) and then files or amends the report, reads
 `workset_watcher()`, or stores a capture with the service role. Anon has no grant on any of these
 (00160), so the function is the only way in and its rules are the access rules: a report takes only
-`reps, occurred_at, session, algorithm`; an amendment only `corrected_reps` / `deleted`, on a report
+`reps, occurred_at, session, algorithm`, and one with the same `occurred_at` and `reps` as a stored
+report is answered with that row instead of stored again (the app resends what it never heard back about); an amendment only `corrected_reps` / `deleted`, on a report
 from the last two hours; a capture never overwrites.
 
 - **Failures reach the ops responder through it.** The app posts its failure lines to `POST log`

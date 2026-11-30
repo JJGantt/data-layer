@@ -4,7 +4,8 @@
 // the work is done with the service role.
 //
 //   POST  /functions/v1/workset/report          {reps, occurred_at, session, algorithm}
-//         -> 201 [row], the inserted report (what PostgREST's return=representation gives)
+//         -> 201 [row], the inserted report (what PostgREST's return=representation gives), or 200 [row]
+//            when a report with the same occurred_at and reps is already stored (a resend)
 //   PATCH /functions/v1/workset/report?id=<id>  {corrected_reps} and/or {deleted}
 //         -> 204, or 404 when no report with that id occurred in the last two hours
 //   POST  /functions/v1/workset/watcher         -> 200 [{exercise, weight_lbs}], nulls when unarmed
@@ -55,6 +56,12 @@ async function fileReport(req: Request): Promise<Response> {
       || !Number.isFinite(Date.parse(b.occurred_at)) || !optText(b.session) || !optText(b.algorithm)) {
     return json({ error: "bad report" }, 400);
   }
+  // The app resends a report whose answer it never got (its queue), so one already stored for the same
+  // moment and count is answered with that row rather than stored twice.
+  const prior = await db.from("workset_reports").select()
+    .eq("occurred_at", b.occurred_at).eq("reps", b.reps).limit(1);
+  if (prior.error) throw new Error(`lookup: ${prior.error.message}`);
+  if (prior.data.length) return json(prior.data, 200);
   const { data, error } = await db.from("workset_reports")
     .insert({ reps: b.reps, occurred_at: b.occurred_at, session: b.session ?? null, algorithm: b.algorithm ?? null })
     .select();
