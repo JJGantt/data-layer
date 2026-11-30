@@ -59,6 +59,14 @@ export function draw<T>(items: T[], weight: (t: T) => number, rand: () => number
 
 const key = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[’']/g, "'").trim();
 /** A song's identity across album versions: its title without bracketed suffixes ("(Remastered)"). */
+/** A live recording, by its title ("Song (Live)", "Song - Live at …") or its album ("Audience (Live)",
+ *  "Live at Leeds"). */
+export const isLive = (name: string, album = '') =>
+  /[([]\s*live\b|\s-\s*live\b|\blive\s+(at|in|from|on)\b/i.test(name) || /[([]\s*live\b|^live\b|\blive\s+(at|in|from|on)\b/i.test(album);
+/** He wants a live version only of a song he already knows: kept when a song of that title by that artist
+ *  is in his library, dropped otherwise. */
+export const keepVersion = (s: { name: string; album?: string }, libraryTitles: Set<string>) =>
+  !isLive(s.name, s.album) || libraryTitles.has(titleKey(s.name));
 export const titleKey = (s: string) => key(s).replace(/\s*[([].*?[)\]]\s*/g, ' ').replace(/\s+-\s+.*$/, '').replace(/\s+/g, ' ').trim();
 
 /** Fill `length` slots: each slot picks a source by share, an artist in it by weight, then a song of that
@@ -167,14 +175,14 @@ async function appleArtistId(name: string): Promise<string | undefined> {
 
 /** An artist's songs in Apple's popularity order, one entry per title, cached for 30 days. [] when Apple
  *  has no artist by that exact name. */
-export async function ranking(name: string, appleId?: string): Promise<{ id: string; name: string }[]> {
+export async function ranking(name: string, appleId?: string): Promise<{ id: string; name: string; album?: string }[]> {
   const row = await artistRow(name);
   if (row?.ranking && row.ranking_at && Date.now() - Date.parse(row.ranking_at) < STALE_MS) return row.ranking;
   // A credit naming several artists ("Danger Mouse & Sparklehorse") is no catalog artist of its own: its
   // songs are ranked within the first artist named, when no artist has the whole credit as its name.
   const primary = name.split(/\s*(?:,|&|\band\b|\bfeaturing\b|\bfeat\.?|\bwith\b)\s*/i)[0].trim();
   const id = appleId || row?.apple_id || await appleArtistId(name) || (primary && primary !== name ? await appleArtistId(primary) : undefined);
-  let list: { id: string; name: string }[] = [];
+  let list: { id: string; name: string; album?: string }[] = [];
   if (id) {
     const sf = await appleMusic.storefront();
     let page = await appleMusic.call('GET', `/v1/catalog/${sf}/artists/${id}/view/top-songs`, { limit: 100 });
@@ -182,7 +190,7 @@ export async function ranking(name: string, appleId?: string): Promise<{ id: str
     for (;;) {
       for (const s of page.data || []) {
         const t = titleKey(s.attributes?.name || '');
-        if (s.attributes?.playParams && !titles.has(t)) { titles.add(t); list.push({ id: String(s.id), name: s.attributes.name }); }
+        if (s.attributes?.playParams && !titles.has(t)) { titles.add(t); list.push({ id: String(s.id), name: s.attributes.name, album: s.attributes.albumName }); }
       }
       if (!page.next) break;
       page = await appleMusic.call('GET', page.next);
@@ -240,7 +248,9 @@ export async function build(req: Request, rand: () => number = Math.random): Pro
   /** An artist's whole catalog in popularity order, plus any of his library songs of theirs it lacks. */
   const catalogGroup = (name: string, weight: number, appleId?: string): Group => ({ artist: name, weight, load: async () => {
     const order = await ranking(name, appleId);
-    const songs = order.map((s, i) => toSong(s.id, s.name, name, i));
+    const mine = new Set((byArtist.get(key(name))?.rows || []).map((r) => titleKey(r.name)));
+    // Ranks stay the catalog's own; a live version of a song he does not have is left out of the draw.
+    const songs = order.map((s, i) => [s, i] as const).filter(([s]) => keepVersion(s, mine)).map(([s, i]) => toSong(s.id, s.name, name, i));
     const have = new Set(order.map((s) => titleKey(s.name)));
     for (const r of byArtist.get(key(name))?.rows || []) if (!have.has(titleKey(r.name))) songs.push(toSong(r.catalog_id, r.name, r.artist, order.length));
     return songs;

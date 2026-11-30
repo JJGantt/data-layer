@@ -2,7 +2,7 @@
 // and how a queue is filled from sources by share without repeating a song.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { rankWeight, skipFactor, songWeight, representation, draw, assemble, titleKey } from '../dist/musicQueue.js';
+import { rankWeight, skipFactor, songWeight, representation, draw, assemble, titleKey, isLive, keepVersion } from '../dist/musicQueue.js';
 
 const P = { length: 50, artist_share: 0.2, artist_similar_share: 0.5, library_share: 0.7, rank_scale: 10, rank_exponent: 0.7,
   favorite_multiplier: 2, skip_scale: 5, similarity_floor: 0, discover_seed_artists: 40 };
@@ -39,6 +39,22 @@ describe('weights', () => {
     assert.equal(representation(100, 0, P), 10);
     assert.equal(representation(4, 0, P), 2);
     assert.equal(representation(96, 4, P), 10);
+  });
+});
+
+describe('live versions', () => {
+  test('a live recording is recognised by its title or its album', () => {
+    assert.ok(isLive('Can We Hang On ? (Live)'));
+    assert.ok(isLive('Song - Live at the Fillmore'));
+    assert.ok(isLive('Song', 'Audience (Live)'));
+    assert.ok(isLive('Song', 'Live at Leeds'));
+    assert.ok(!isLive('Live Forever'));
+    assert.ok(!isLive('Alive', 'Lively Up Yourself'));
+  });
+  test('a live version is kept only when he has the song in his library', () => {
+    assert.ok(!keepVersion({ name: 'Can We Hang On ? (Live)' }, new Set()));
+    assert.ok(keepVersion({ name: 'Can We Hang On ? (Live)' }, new Set([titleKey('Can We Hang On ?')])));
+    assert.ok(keepVersion({ name: 'Hang Me Up to Dry' }, new Set()));
   });
 });
 

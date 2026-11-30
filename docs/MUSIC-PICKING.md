@@ -28,6 +28,8 @@ the database.
   rest 70% is from his library and 30% is not, all weighted by similarity to that artist.
 - **An artist asked for**: only that artist. **"X and stuff like it"**: half X.
 - **Favorites count double.**
+- **Live versions** only of songs he has in his library; a live recording of a song he does not know is
+  left out (title or album marks it live). His own library songs are always eligible.
 - **Representation**: an artist's weight in library draws is the square root of its song count, with
   favorites counted `favorite_multiplier` times.
 - **Command shapes** (his phrasing, to be refined):

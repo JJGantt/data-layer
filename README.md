@@ -734,6 +734,9 @@ The library copy is kept current three ways (`src/musicLibrary.ts`):
   Sundays at 10:00 with `--fallback`, which does nothing when a sync ran in the last 6.5 days and
   otherwise runs it and reports that the Pi missed it. Both under `ops-job`.
 
+A live recording (by title or album) is drawn from the catalog only when a song of that title by that
+artist is in his library (`keepVersion`); his library songs are always eligible.
+
 A Last.fm name becomes an Apple artist only on an exact name match (case and accents aside); an artist
 with no such match drops out of the draw. Modes that need similarity (song, artist_similar, discover, mix)
 fail without a Last.fm key (`src/lastfm.ts`: `LASTFM_API_KEY`, else `~/.config/music/lastfm.json`).
