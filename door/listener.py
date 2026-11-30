@@ -90,7 +90,10 @@ async def listen(q, last):
             last["key"] = key
             q.put_nowait(bytes(m))
 
-    async with BleakScanner(cb):
+    # BlueZ only: without a Pattern every BLE device in range becomes a D-Bus object whose RSSI changes are
+    # broadcast system-wide, which kept bluetoothd, dbus, wireplumber and upowerd busy enough to heat the
+    # fanless Pi past 80°C. The lock is the one device this needs. CoreBluetooth ignores the argument.
+    async with BleakScanner(cb, bluez={"filters": {"Pattern": LOCK_MAC.upper()}}):
         log.info("listening for %s", LOCK_MAC)
         silent_reported = False
         while True:
