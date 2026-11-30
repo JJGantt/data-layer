@@ -108,7 +108,7 @@ async function libraryRows(): Promise<LibRow[]> {
   if (e) throw new Error(`music_library: ${e.message}`);
   const stamp = last?.[0]?.synced_at;
   if (!stamp) throw new Error('music_library is empty: run the library sync (musicLibrary.sync) first');
-  if (libCache?.stamp === stamp) return libCache.rows;
+  if (libCache && libCache.stamp === stamp) return libCache.rows;
   const out: LibRow[] = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await sb.from('music_library').select('catalog_id,name,artist,favorite').range(from, from + 999);
