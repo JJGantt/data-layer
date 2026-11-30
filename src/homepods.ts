@@ -41,15 +41,16 @@ export async function homepods(op: Op, a: Record<string, any>): Promise<string> 
   if (op === 'shuffle') args.on = a.on;
   if (op === 'repeat') args.mode = a.mode;
   const answer = await homeRequests.ask('homepods', args);
-  if (op === 'play' && !answer.startsWith('Failed:')) await logPlay(args, sources, a.album_id || a.playlist_id);
+  if (op === 'play' && !answer.startsWith('Failed:')) await logPlay(args, sources, a.album_id || a.playlist_id, a.why);
   return answer + note;
 }
 
 /** The play log (music_plays) that keeps a pick from repeating what was played lately. A failure to
  *  write it does not undo the music already playing, so it is reported rather than thrown. */
-async function logPlay(args: Record<string, unknown>, sources: string[], sourceId?: string): Promise<void> {
+async function logPlay(args: Record<string, unknown>, sources: string[], sourceId?: string, why?: Record<string, unknown>[]): Promise<void> {
   try {
-    const songs = await appleMusic.songInfo(args.song_ids as string[]);
+    // `why`, from play_music, says why each song was drawn (musicQueue.Why), aligned with song_ids.
+    const songs = (await appleMusic.songInfo(args.song_ids as string[])).map((s, i) => (why?.[i] ? { ...s, why: why[i] } : s));
     const { error } = await getClient().from('music_plays').insert({
       speakers: args.speakers, source: sources.length === 1 ? sources[0] : 'mixed', source_id: sourceId || null,
       shuffle: !!args.shuffle, songs });

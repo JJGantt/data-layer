@@ -78,6 +78,14 @@ describe('assemble', () => {
     assert.ok(Math.abs(share - 0.2) < 0.04, `seed share ${share}`);
   });
 
+  test('every song carries the source that drew it, and the requested song says so', async () => {
+    const q = await assemble([{ label: 'library', share: 1, groups: [group('X', 2, [song('a', 'X', 3)])] }], P, 2, rng(1), song('r', 'R'));
+    assert.deepEqual(q[0].why, { source: 'requested' });
+    assert.equal(q[1].why.source, 'library');
+    assert.equal(q[1].why.artist_weight, 2);
+    assert.equal(q[1].why.song_weight, +rankWeight(3, P).toFixed(3));
+  });
+
   test('the same title on two albums counts as one song', async () => {
     const songs = [{ ...song('a', 'X'), name: 'Song (Remastered)' }, { ...song('b', 'X'), name: 'Song' }, song('c', 'X')];
     const q = await assemble([{ share: 1, groups: [group('X', 1, songs)] }], P, 3, rng(2));

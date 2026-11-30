@@ -196,6 +196,12 @@ class Listener:
                     n = self.db.rpc('music_skip', {'song': ended['song_id']})
                     print(f'{utc()} skipped {ended["artist"]} - {ended["title"]} at {ended["heard"]}/{ended["duration"]}s ({n} skips)', flush=True)
             if started:
+                # A restart mid-song finds the song it already opened a row for: carry on with that row.
+                prior = self.db.get('music_listens', machine=f'eq.{self.machine}', speaker=f'eq.{name}', ended_at='is.null',
+                                    catalog_id=f'eq.{started["song_id"]}', select='id', order='id.desc', limit='1') if started['song_id'] else []
+                if prior:
+                    self.open_rows[name] = prior[0]['id']
+                    return
                 row = self.db.insert('music_listens', {'machine': self.machine, 'speaker': name, 'catalog_id': started['song_id'],
                                      'title': started['title'], 'artist': started['artist'], 'album': started['album'],
                                      'started_at': utc(started['started']), 'duration_s': started['duration']})

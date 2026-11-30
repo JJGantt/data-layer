@@ -29,10 +29,13 @@ export interface Params {
 const DEFAULTS: Params = { length: 50, artist_share: 0.2, artist_similar_share: 0.5, library_share: 0.7, rank_scale: 10,
   rank_exponent: 0.7, favorite_multiplier: 2, skip_scale: 5, similarity_floor: 0, discover_seed_artists: 40 };
 
-export interface Song { id: string; name: string; artist: string; rank: number; favorite: boolean; skips: number }
+export interface Song { id: string; name: string; artist: string; rank: number; favorite: boolean; skips: number; why?: Why }
+/** Why a song is in a queue, kept on the play log (music_plays.songs) so a queue can be audited: which
+ *  source drew it, the artist's weight in that source, and the song's own weight. */
+export interface Why { source: string; artist_weight?: number; song_weight?: number }
 /** One artist the draw can land on: its weight, and its songs, loaded only once it is drawn. */
 export interface Group { artist: string; weight: number; load: () => Promise<Song[]> }
-export interface Source { share: number; groups: Group[]; uniform?: boolean }
+export interface Source { label: string; share: number; groups: Group[]; uniform?: boolean }
 
 // ---- weights (pure) ----
 
@@ -61,7 +64,7 @@ export const titleKey = (s: string) => key(s).replace(/\s*[([].*?[)\]]\s*/g, ' '
 /** Fill `length` slots: each slot picks a source by share, an artist in it by weight, then a song of that
  *  artist by weight. A song already in the queue is drawn again; a source that runs dry drops out. */
 export async function assemble(sources: Source[], p: Params, length: number, rand: () => number, first?: Song): Promise<Song[]> {
-  const queue: Song[] = first ? [first] : [];
+  const queue: Song[] = first ? [{ ...first, why: { source: 'requested' } }] : [];
   const seen = new Set(queue.flatMap((s) => [s.id, `${key(s.artist)}|${titleKey(s.name)}`]));
   const loaded = new Map<Group, Promise<Song[]>>();
   const songsOf = (g: Group) => { if (!loaded.has(g)) loaded.set(g, g.load()); return loaded.get(g)!; };
@@ -85,7 +88,8 @@ export async function assemble(sources: Source[], p: Params, length: number, ran
         if (!src.groups.length && live.includes(src)) live.splice(live.indexOf(src), 1);
         continue;
       }
-      queue.push(s);
+      queue.push({ ...s, why: { source: src.label, artist_weight: +g.weight.toFixed(3),
+        song_weight: +(src.uniform ? 1 : songWeight(s, p)).toFixed(3) } });
       seen.add(s.id).add(`${key(s.artist)}|${titleKey(s.name)}`);
     }
   }
@@ -166,7 +170,10 @@ async function appleArtistId(name: string): Promise<string | undefined> {
 export async function ranking(name: string, appleId?: string): Promise<{ id: string; name: string }[]> {
   const row = await artistRow(name);
   if (row?.ranking && row.ranking_at && Date.now() - Date.parse(row.ranking_at) < STALE_MS) return row.ranking;
-  const id = appleId || row?.apple_id || await appleArtistId(name);
+  // A credit naming several artists ("Danger Mouse & Sparklehorse") is no catalog artist of its own: its
+  // songs are ranked within the first artist named, when no artist has the whole credit as its name.
+  const primary = name.split(/\s*(?:,|&|\band\b|\bfeaturing\b|\bfeat\.?|\bwith\b)\s*/i)[0].trim();
+  const id = appleId || row?.apple_id || await appleArtistId(name) || (primary && primary !== name ? await appleArtistId(primary) : undefined);
   let list: { id: string; name: string }[] = [];
   if (id) {
     const sf = await appleMusic.storefront();
@@ -276,8 +283,8 @@ export async function build(req: Request, rand: () => number = Math.random): Pro
     first = toSong(String(s.id), s.attributes.name, artist, 0);
     const like = await likeSeed(artist);
     const a = p.artist_share;
-    sources = [{ share: a, groups: [catalogGroup(artist, 1, appleId)] },
-      { share: (1 - a) * ls, groups: like.lib }, { share: (1 - a) * (1 - ls), groups: like.out }];
+    sources = [{ label: 'requested artist', share: a, groups: [catalogGroup(artist, 1, appleId)] },
+      { label: 'library, similar', share: (1 - a) * ls, groups: like.lib }, { label: 'not in library, similar', share: (1 - a) * (1 - ls), groups: like.out }];
     note = `around "${s.attributes.name}" by ${artist}`;
   } else if (req.mode === 'artist' || req.mode === 'artist_similar') {
     if (!req.artist_id) throw new ValidationError(`mode ${req.mode} needs artist_id, a catalog artist id from apple_music search`);
@@ -285,23 +292,23 @@ export async function build(req: Request, rand: () => number = Math.random): Pro
     const a = (await appleMusic.call('GET', `/v1/catalog/${sf}/artists/${encodeURIComponent(req.artist_id)}`)).data?.[0];
     if (!a) throw new ValidationError(`no catalog artist ${req.artist_id}`);
     const name = a.attributes.name as string;
-    sources = [{ share: req.mode === 'artist' ? 1 : p.artist_similar_share, groups: [catalogGroup(name, 1, String(a.id))] }];
+    sources = [{ label: 'requested artist', share: req.mode === 'artist' ? 1 : p.artist_similar_share, groups: [catalogGroup(name, 1, String(a.id))] }];
     if (req.mode === 'artist_similar') {
       const like = await likeSeed(name), rest = 1 - p.artist_similar_share;
-      sources.push({ share: rest * ls, groups: like.lib }, { share: rest * (1 - ls), groups: like.out });
+      sources.push({ label: 'library, similar', share: rest * ls, groups: like.lib }, { label: 'not in library, similar', share: rest * (1 - ls), groups: like.out });
     }
     note = req.mode === 'artist' ? `all ${name}` : `${name} and artists like them`;
   } else if (req.mode === 'library') {
-    sources = [{ share: 1, groups: wholeLibrary() }];
+    sources = [{ label: 'library', share: 1, groups: wholeLibrary() }];
     note = 'from his library';
   } else if (req.mode === 'discover') {
-    sources = [{ share: 1, groups: await likeLibrary() }];
+    sources = [{ label: 'not in library, like his', share: 1, groups: await likeLibrary() }];
     note = 'artists like his, not in his library';
   } else if (req.mode === 'mix') {
-    sources = [{ share: ls, groups: wholeLibrary() }, { share: 1 - ls, groups: await likeLibrary() }];
+    sources = [{ label: 'library', share: ls, groups: wholeLibrary() }, { label: 'not in library, like his', share: 1 - ls, groups: await likeLibrary() }];
     note = 'his library mixed with artists like his';
   } else {
-    sources = [{ share: 1, uniform: true, groups: lib.map((r) => ({ artist: r.artist, weight: 1,
+    sources = [{ label: 'random', share: 1, uniform: true, groups: lib.map((r) => ({ artist: r.artist, weight: 1,
       load: async () => [toSong(r.catalog_id, r.name, r.artist, 0)] })) }];
     note = 'random from his library, unweighted';
   }
@@ -318,6 +325,7 @@ export async function play(a: Record<string, any>): Promise<string> {
   const list = songs.map((s, i) => `${i + 1}. ${s.artist} — ${s.name}`).join('\n');
   const head = `Queue (${songs.length} songs, ${note}), built in ${((Date.now() - t) / 1000).toFixed(1)}s:\n${list}`;
   if (a.dry_run) return head;
-  const state = await homepods.homepods('play', { song_ids: songs.map((s) => s.id), speakers: a.speakers, value: a.value });
+  const state = await homepods.homepods('play', { song_ids: songs.map((s) => s.id), speakers: a.speakers, value: a.value,
+    why: songs.map((s) => ({ mode: a.mode, ...s.why, rank: s.rank, favorite: s.favorite, skips: s.skips })) });
   return `${state}\n\n${head}`;
 }
