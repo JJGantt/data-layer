@@ -81,7 +81,9 @@ class Speakers:
 
     def names(self, wanted):
         if not wanted:
-            return sorted(self.confs)
+            # The full-size HomePod first, so it leads a group of every speaker: the leader fetches the
+            # stream and relays it to the rest, and alphabetical order would hand that to the mini.
+            return sorted(self.confs, key=lambda n: (self.confs[n].device_info.model.name != 'HomePod', n))
         out = []
         for w in wanted:
             if w not in self.confs:
@@ -105,15 +107,25 @@ class Speakers:
         got = [by_uid[u] for u in self.outputs(leader) if u in by_uid]
         return got or [leader]
 
+    def receiving(self, name):
+        """Whether this HomePod says it is taking an AirPlay stream, as of connecting."""
+        return bool(mrp(self.atvs[name]).protocol.device_info.inner().isAirplayActive)
+
     async def describe(self, name):
         atv = self.atvs[name]
         leader = self.leader_of(name)
         vol = atv.audio.volume
         line = f'{name}: volume {round(vol) if vol is not None else "?"}'
-        if leader != name:
-            return line + f', playing along with {leader}'
         p = await atv.metadata.playing()
         state = p.device_state.name.lower() if p.device_state else 'idle'
+        if leader != name:
+            # A follower is described by its OWN now-playing, not the leader's claim that it is grouped:
+            # a speaker can stay in the leader's group list while playing nothing.
+            lp = await self.atvs[leader].metadata.playing()
+            if lp.device_state == DeviceState.Playing and not following(p, lp):
+                return line + (f', NOT PLAYING although grouped with {leader} ({state}'
+                               f'{", no AirPlay stream" if not self.receiving(name) else ""})')
+            return line + f', {state} along with {leader}'
         line += f', {state}'
         if p.title:
             line += f': {p.title}' + (f' — {p.artist}' if p.artist else '') + (f' [{p.album}]' if p.album else '')
@@ -130,6 +142,11 @@ class Speakers:
         if len(group) > 1:
             line += f'; grouped with {", ".join(g for g in group if g != name)}'
         return line
+
+
+def following(p, lp):
+    """Whether a follower's own now-playing shows it playing the leader's song."""
+    return p.device_state == DeviceState.Playing and p.itunes_store_identifier == lp.itunes_store_identifier
 
 
 async def set_group(sp, names):
@@ -161,13 +178,49 @@ def mrp(atv):
     raise RuntimeError('this pyatv has no MRP remote control for the HomePod')
 
 
-async def play(sp, names, ids, shuffle, repeat):
+async def set_volume(sp, names, value):
+    """Each speaker's own volume, through its own connection (in a group, the leader's volume is its
+    own speaker's, not the group's)."""
+    for n in names:
+        await sp.atvs[n].audio.set_volume(max(0.0, min(100.0, float(value))))
+
+
+async def wait_following(sp, name, leader):
+    lp = await sp.atvs[leader].metadata.playing()
+    for _ in range(VERIFY_S * 4):
+        if following(await sp.atvs[name].metadata.playing(), lp):
+            return True
+        await asyncio.sleep(0.25)
+    return False
+
+
+async def check_members(sp, names, leader):
+    """Every speaker in the group is playing the leader's song by its OWN now-playing. One that is not
+    is taken out of the group and added back once; still silent after that is a failure."""
+    missing = []
+    for n in names:
+        if n == leader or await wait_following(sp, n, leader):
+            continue
+        await sp.atvs[leader].audio.remove_output_devices(sp.uid(n))
+        await sp.atvs[leader].audio.add_output_devices(sp.uid(n))
+        if not await wait_following(sp, n, leader):
+            p = await sp.atvs[n].metadata.playing()
+            missing.append(f'{n} ({p.device_state.name.lower() if p.device_state else "idle"})')
+    if missing:
+        raise RuntimeError(f'{leader} is playing but {", ".join(missing)} did not play along, '
+                           f'even after being re-added to the group')
+
+
+async def play(sp, names, ids, shuffle, repeat, volume):
     if not ids:
         raise RuntimeError('play needs song_ids (catalog ids)')
     leader = names[0]
     if shuffle:
         # The HomePod starts a shuffled queue on the same track every time, so the order is drawn here.
         ids = random.sample(list(ids), len(ids))
+    if volume is not None:
+        # Before the queue, so the music starts at that level instead of jumping from the last one.
+        await set_volume(sp, names, volume)
     await set_group(sp, names)
     rc = mrp(sp.atvs[leader])
     msg = messages.command(pb.CommandInfo_pb2.SetPlaybackQueue, systemAppPlaybackQueueData=queue_blob(ids, bool(shuffle)))
@@ -194,7 +247,7 @@ async def play(sp, names, ids, shuffle, repeat):
         await rc_iface.set_shuffle(ShuffleState.Songs if shuffle else ShuffleState.Off)
     if repeat is not None:
         await rc_iface.set_repeat(REPEAT[repeat])
-    await asyncio.sleep(0.5)
+    await check_members(sp, names, leader)
     return '\n'.join([await sp.describe(n) for n in names])
 
 
@@ -252,7 +305,8 @@ async def run(args):
         if op == 'status':
             return '\n'.join([await sp.describe(n) for n in names])
         if op == 'play':
-            return await play(sp, names, args.get('song_ids') or [], args.get('shuffle'), args.get('repeat'))
+            return await play(sp, names, args.get('song_ids') or [], args.get('shuffle'), args.get('repeat'),
+                              args.get('value'))
         if op == 'group':
             await set_group(sp, names)
             await asyncio.sleep(1.0)
@@ -269,8 +323,7 @@ async def run(args):
         if op == 'volume':
             value = args.get('value')
             if value is not None:
-                for n in names:
-                    await sp.atvs[n].audio.set_volume(max(0.0, min(100.0, float(value))))
+                await set_volume(sp, names, value)
                 await asyncio.sleep(0.5)
             return '\n'.join([await sp.describe(n) for n in names])
         # Transport commands go to the HomePod leading each named speaker's group, once per group, and

@@ -36,7 +36,7 @@ export async function homepods(op: Op, a: Record<string, any>): Promise<string> 
     if (!ids.length) return 'play needs `song_ids`, `album_id` or `playlist_id`.';
     Object.assign(args, { song_ids: ids, shuffle: a.shuffle, repeat: a.repeat });
   }
-  if (op === 'volume' || op === 'seek') args.value = a.value;
+  if (op === 'volume' || op === 'seek' || op === 'play') args.value = a.value;
   if (op === 'shuffle') args.on = a.on;
   if (op === 'repeat') args.mode = a.mode;
   const answer = await homeRequests.ask('homepods', args);

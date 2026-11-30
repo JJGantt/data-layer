@@ -286,7 +286,17 @@ songs playing, paused, the next track) and fails with what it shows instead.
 
 **Grouping** is the leader's output devices (`set_output_devices`, by each HomePod's output device id).
 A speaker playing along with another reports no group of its own, so commands for it go to the HomePod
-whose group includes it. A shuffled queue always starts on the same track on the HomePod, so
+whose group includes it. With no speakers named, the full-size HomePod leads: the leader fetches the
+stream and relays it, and alphabetical order would give that to the mini.
+
+**Every speaker is checked by its own now-playing.** The leader's group list keeps a speaker that has
+stopped playing, so being listed proves nothing. A follower's own connection shows the leader's song
+and `Playing` while it really plays along; `play` waits for that on every member, removes and re-adds
+one that does not show it, and fails naming it if it still does not. `status` marks such a speaker
+`NOT PLAYING although grouped`. Volume is per speaker (each speaker's own connection; a leader's volume
+is its own speaker's, not the group's). pyatv's `output_devices` volumes are not readings: the leader's
+own entry is always 0.0. `play` takes `value` and sets every speaker's volume before the queue starts,
+so the music does not start at the last level used and then jump. A shuffled queue always starts on the same track on the HomePod, so
 `homepods.py` draws the order itself and sets shuffle on as well.
 
 **The play log.** Every `play` that starts writes one `music_plays` row (migration 00229): when, which
