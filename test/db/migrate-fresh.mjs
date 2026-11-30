@@ -43,6 +43,17 @@ await client.query(`
     file_size_limit bigint, allowed_mime_types text[]);
   create table if not exists storage.objects (
     id uuid primary key default gen_random_uuid(), bucket_id text references storage.buckets(id), name text);
+  -- Supabase's auth.jwt(), which policies read the caller's claims through; tests set the claims
+  -- with set_config('request.jwt.claims', ...).
+  create schema if not exists auth;
+  do $$ begin
+    if to_regprocedure('auth.jwt()') is null then
+      create function auth.jwt() returns jsonb language sql stable as
+        'select coalesce(nullif(current_setting(''request.jwt.claims'', true), ''''), ''{}'')::jsonb';
+      grant usage on schema auth to anon, authenticated, service_role;
+      grant execute on function auth.jwt() to anon, authenticated, service_role;
+    end if;
+  end $$;
 `);
 const failed = [];
 for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
