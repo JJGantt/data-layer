@@ -248,6 +248,9 @@ final class Peer: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate {
         channel = dc
     }
     func dataChannelDidChangeState(_ dc: RTCDataChannel) {
+        // Each change is logged: his taps arrive only while this is open, and a share whose picture
+        // works while its input goes nowhere is otherwise told apart only by the input counts.
+        log("input channel \(["connecting", "open", "closing", "closed"][min(Int(dc.readyState.rawValue), 3)]) after \(inputsReceived) inputs")
         if dc.readyState == .open {
             let d = try! JSONSerialization.data(withJSONObject: ["t": "display", "w": bounds.width, "h": bounds.height])
             dc.sendData(RTCDataBuffer(data: d, isBinary: false))
