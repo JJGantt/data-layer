@@ -1,0 +1,20 @@
+# The Pi's front-door listener: hears the lock's broadcasts and takes the hub's Bluetooth commands
+# (data-layer README, the front door). Needs ~/data-layer/door/.venv (pip install -r requirements.txt) and
+# ~/.config/switchbot/lock-key.json. Install: sudo cp door/systemd/door-listener.service /etc/systemd/system/
+# && sudo systemctl daemon-reload && sudo systemctl enable --now door-listener
+[Unit]
+Description=Front door listener and Bluetooth commander (SwitchBot Lock Ultra)
+After=network-online.target bluetooth.target
+Wants=network-online.target bluetooth.target
+
+[Service]
+Type=simple
+User=jaredgantt
+WorkingDirectory=/home/jaredgantt/data-layer/door
+Environment=OPS_MACHINE=pi
+ExecStart=/home/jaredgantt/data-layer/door/.venv/bin/python -I /home/jaredgantt/data-layer/door/listener.py
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target
