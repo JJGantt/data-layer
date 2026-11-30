@@ -661,12 +661,16 @@ Without the hub online, every call fails.
 
 **Events come from the lock's own Bluetooth advertisements.** The Lock Ultra advertises its state
 every second or two, in the clear (no key): `door/listener.py` scans passively on each machine near the
-door (the Mac now, `com.jaredgantt.door-listener`; the Pi joins as an equal peer when it is back) and,
+door (the Mac, `com.jaredgantt.door-listener`, and the Pi, `door-listener.service`, as equal peers) and,
 on each changed advert, calls Supabase's `door_report()` (migrations 00208, 00209). A change lands as a
 row about two seconds after it happens. Manufacturer data (company 2409), as pySwitchbot's
 `process_lock2` reads the Lock Ultra, verified live for the lock bits: `[6]` sequence (bumps on a
 change), `[7]` bit 7 calibrated and bits 6-3 status (0 locked, 1 unlocked, 2/3 moving, 4/5 jammed),
 `[8]` bit 4 door open, `[9]` bits 6-0 battery. The moving states are not recorded.
+
+On the Pi (BlueZ) the scan carries a discovery `Pattern` of the lock's address. Without it every BLE
+device in range is a D-Bus object whose every RSSI change is broadcast system-wide, which holds
+bluetoothd, dbus, wireplumber and upowerd at ~30% of a core and keeps the fanless Pi above 80°C.
 
 `door_report(source, lock, door, …)` is the ONE writer of `door_events`, for every source: `ble` (the
 listeners), `command` (the hub's `POST /api/door`, the watch's toggle), `webhook` and `backstop` (the
