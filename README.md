@@ -20,7 +20,7 @@ is answered, not reported; any other failure is `console.error`, which is what r
 
 ## Modules
 
-`mcp.ts` and `http.ts` are transports; neither holds logic. The domain modules underneath are what
+`mcpServer.ts` and `http.ts` are transports; neither holds logic. The domain modules underneath are what
 both call, which is why the MCP and the API can never disagree about what a write means.
 
 | module | owns |
@@ -502,7 +502,7 @@ fork a list. Two verbs keep the two requests apart:
 | `create_list` | the only thing that mints a list, and the only place a name is chosen. |
 
 With creation out of the way, `list_id` has a closed set, so `tools/list` ships it as an **`enum`**
-(`listRoster` / `listIdProp` in `mcp.ts`). A validating client rejects a bad value before the call is
+(`listRoster` / `listIdProp` in `mcpServer.ts`). A validating client rejects a bad value before the call is
 sent; `requireList` rejects it again server-side, because not every client validates.
 
 The ids are readable on purpose. They go in an enum a model picks from, and an opaque key would make
@@ -594,7 +594,7 @@ else now): the last location fix at or before it (`location.fixAt`), home within
 `app_settings.home_location` row ("lat,lon", set directly and never committed, since this repo is public;
 change it when he moves). Away, its text tells the model to log a generic estimate unless he named the
 brand. No fix at all counts as home, and the reply says the brand was assumed. Every food tool's
-description leads with `PANTRY_NOTE` (mcp.ts), which is what makes the logger call `get_pantry` at all.
+description leads with `PANTRY_NOTE` (mcpServer.ts), which is what makes the logger call `get_pantry` at all.
 
 Rows are added at CART time by the Walmart/Amazon sessions (the `shopping` skill), since checkout is done
 by hand. There is one row per KIND of food, named generically ("bagels", not "everything bagels"), so he

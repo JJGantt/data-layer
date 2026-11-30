@@ -1,0 +1,114 @@
+// The data MCP supervisor (src/mcpSupervisor.ts): a session's lines reach the server, and a new build is
+// loaded into a running session without the session seeing anything but list_changed.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
+import { copyFileSync, mkdtempSync, utimesSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { supervise, REPLAY_ID } from '../dist/mcpSupervisor.js';
+
+const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/fakeMcpServer.mjs');
+
+function harness(opts = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'mcpsup-'));
+  const server = path.join(dir, 'mcpServer.mjs');
+  copyFileSync(fixture, server);
+  const input = new PassThrough(), output = new PassThrough();
+  const seen = [], waiters = [];
+  let buf = '';
+  output.setEncoding('utf8');
+  output.on('data', (c) => {
+    buf += c;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
+      seen.push(m);
+      for (const w of [...waiters]) if (w.match(m)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(m); }
+    }
+  });
+  const logs = [];
+  const s = supervise({ server, input, output, settleMs: 100, log: (level, msg) => logs.push([level, msg]), ...opts });
+  const send = (m) => input.write(JSON.stringify(m) + '\n');
+  const next = (match) => new Promise((resolve) => {
+    const hit = seen.find(match);
+    if (hit) { seen.splice(seen.indexOf(hit), 1); return resolve(hit); }
+    waiters.push({ match, resolve });
+  });
+  const call = (id, method) => { send({ jsonrpc: '2.0', id, method }); return next((m) => m.id === id); };
+  const init = async () => {
+    send({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } });
+    await next((m) => m.id === 0);
+    send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  };
+  return { s, server, send, call, next, init, seen, logs, close: () => { s.close(); input.end(); } };
+}
+
+test('passes calls through and answers with the server', async () => {
+  const h = harness();
+  await h.init();
+  const r = await h.call(1, 'who');
+  assert.equal(r.result.inits, 1);
+  assert.equal(r.result.initialized, 1);
+  h.close();
+});
+
+test('a reload replays initialize to a new server, hides its answer and announces list_changed', async () => {
+  const h = harness();
+  await h.init();
+  const before = (await h.call(1, 'who')).result.pid;
+  h.s.reload();
+  await h.next((m) => m.method === 'notifications/tools/list_changed');
+  const after = (await h.call(2, 'who')).result;
+  assert.notEqual(after.pid, before);
+  assert.equal(after.inits, 1, 'the new server was initialised once, by the replay');
+  assert.equal(after.initialized, 1, 'and told initialized');
+  assert.ok(!h.seen.some((m) => m.id === REPLAY_ID), 'the replayed answer never reaches the session');
+  h.close();
+});
+
+test('a line sent during the swap is held and answered by the new server', async () => {
+  const h = harness();
+  await h.init();
+  const before = (await h.call(1, 'who')).result.pid;
+  h.s.reload();
+  const r = await h.call(2, 'who');
+  assert.notEqual(r.result.pid, before);
+  h.close();
+});
+
+test('a reload waits for the call in flight, which the old server answers', async () => {
+  const h = harness();
+  await h.init();
+  const before = (await h.call(1, 'who')).result.pid;
+  const slow = h.call(2, 'slow');
+  h.s.reload();
+  assert.equal((await slow).result.pid, before);
+  await h.next((m) => m.method === 'notifications/tools/list_changed');
+  assert.notEqual((await h.call(3, 'who')).result.pid, before);
+  h.close();
+});
+
+test('a new build on disk is loaded by itself', async () => {
+  const h = harness();
+  await h.init();
+  const before = (await h.call(1, 'who')).result.pid;
+  copyFileSync(fixture, h.server);
+  const t = new Date(); utimesSync(h.server, t, t);
+  await h.next((m) => m.method === 'notifications/tools/list_changed');
+  assert.notEqual((await h.call(2, 'who')).result.pid, before);
+  h.close();
+});
+
+test('a server that dies is restarted, its unanswered call answered with an error and reported', async () => {
+  const h = harness();
+  await h.init();
+  const before = (await h.call(1, 'who')).result.pid;
+  const r = await h.call(2, 'die');
+  assert.match(r.error.message, /restarted/);
+  assert.ok(h.logs.some(([l]) => l === 'error'));
+  await h.next((m) => m.method === 'notifications/tools/list_changed');
+  assert.notEqual((await h.call(3, 'who')).result.pid, before);
+  h.close();
+});

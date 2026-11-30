@@ -4,7 +4,7 @@ Things that will bite you, none of them visible from the code you are about to e
 
 ## It runs from `dist/`, not `src/`
 
-Every consumer loads the build: sessions run `dist/mcp.js`, the Pi's `data-http.service` runs
+Every consumer loads the build: sessions run `dist/mcp.js` (which runs `dist/mcpServer.js`), the Pi's `data-http.service` runs
 `dist/http.js`. A source change does nothing until `npm run build`. If a change appears to have no
 effect, check that first.
 
@@ -76,23 +76,27 @@ targets (table `muscle_volume_targets`) are one SQL function (00156). `get_weekl
 muscle gauges (status-hub `server/lib/volume.js`) both read it, so a rule changes there and nowhere
 else.
 
-## The voice worker holds this MCP warm — a rebuild alone does nothing
+## A running session picks up a rebuild by itself
 
-The worker's fast path (`SdkRunner`) is one long-lived process holding the
-data MCP as a **warm stdio session**, started once per worker lifetime. So `npm run build` gives voice
-nothing: new tools stay invisible and changed schemas stay stale until the worker reconnects. Restart
-it — `launchctl kickstart -k gui/$(id -u)/com.jaredgantt.voice-worker` on the Mac, `sudo systemctl
-restart voice-worker` on the Pi. Both machines' `pull-repos` do this on a data-layer change; a
-build you run by hand still needs it.
+Sessions and the voice worker start `dist/mcp.js` once and keep it for days. That file is only a
+supervisor (`mcpSupervisor.ts`): it runs the real server, `dist/mcpServer.js`, as a child, and when a
+build rewrites that file it swaps in a fresh child between calls, replaying the session's `initialize`
+and sending `notifications/tools/list_changed`. So `npm run build` reaches every running session on
+that machine within seconds, new tool descriptions included. The supervisor itself is the one piece a
+running session never reloads: keep it small, and expect a change to it to reach a session only when
+that session restarts.
+
+A process started before this existed (any session older than the commit that added it) runs the old
+single-process server and gets nothing until it restarts.
 
 The same process lifetime is why nothing per-command may live in that subprocess's **environment** —
 it freezes there. See `helpers.now()`, which reads its timestamp from a file for exactly this reason.
 
 It also pins DATA, not just code. `tools/list` builds the `list_id` **enum** from the lists that exist
-at connect time (`listRoster` in `mcp.ts`), so a list made after the worker started is not a legal
-value in the schema that worker is holding — voice cannot add to it until the session reconnects. The
-server sends `notifications/tools/list_changed` on `create_list` and `delete_list`, but whether a
-client re-fetches on it is the client's business, so treat a restart as the reliable path.
+at connect time (`listRoster` in `mcpServer.ts`), so a list made after the worker started is not a legal
+value in the schema that worker is holding until its client re-fetches the tools. The server sends
+`notifications/tools/list_changed` on `create_list` and `delete_list`, but whether a client re-fetches
+on it is the client's business.
 
 ## A new tool reaches voice only after the worker is redeployed
 
@@ -160,12 +164,12 @@ from the last two hours; a capture never overwrites.
   right default (service_role bypasses RLS). Add policies only for a table a client genuinely reaches
   with a publishable key, and grant only the verbs that client uses.
 - Apply them with `./migrate.sh`, from whichever machine wrote them.
-- Transport files (`mcp.ts`, `http.ts`) hold no logic — put it in the domain module so the MCP and the
+- Transport files (`mcpServer.ts`, `http.ts`) hold no logic — put it in the domain module so the MCP and the
   HTTP API cannot disagree about what a write means.
 
 ## A tool that throws is reported
 
-`mcp.ts` installs the ops reporter (service `data-mcp`). Any tool that throws, for any reason, is answered
+`mcpServer.ts` installs the ops reporter (service `data-mcp`). Any tool that throws, for any reason, is answered
 with `isError: true` and reported to the responder. A `ValidationError` (a bad argument whose message
 says how to fix the call, which the model then does) is reported as an occurrence, counted against its
 watch; anything else is an error. Throw `ValidationError` only for input the caller can correct, never
