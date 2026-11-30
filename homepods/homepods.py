@@ -20,6 +20,7 @@ from pyatv.protocols.mrp import messages, protobuf as pb
 
 CACHE = os.path.expanduser('~/.cache/homepods.json')
 SCAN_S = 3
+RETRY_S = (2, 4, 8)
 # MRSystemAppPlaybackQueue type 3 is iTunesStoreTracklist; the keys are what MediaRemote's
 # MRSystemAppPlaybackQueueCreateExternalRepresentation writes for one (PQst the store ids, PQip "play now").
 QUEUE_TYPE_STORE_TRACKLIST = 3
@@ -53,6 +54,13 @@ async def discover(loop, full):
         if {c.name for c in probed} >= set(cached):
             return probed
     confs = combined(probed, [c for c in await pyatv.scan(loop, timeout=SCAN_S) if is_homepod(c)])
+    # A HomePod's own reconnect takes several seconds, so before giving up re-probe the known addresses
+    # (unicast, which crosses a router that drops multicast) a few times over about 14 s.
+    for wait in RETRY_S if cached and not confs else ():
+        await asyncio.sleep(wait)
+        confs = [c for c in await pyatv.scan(loop, hosts=list(cached.values()), timeout=SCAN_S) if is_homepod(c)]
+        if confs:
+            break
     if not confs:
         raise RuntimeError('no HomePod answered on the network')
     # Merged, never replaced: a speaker that missed one scan (a HomePod's own reconnect takes a few
