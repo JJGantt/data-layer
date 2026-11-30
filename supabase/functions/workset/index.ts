@@ -10,15 +10,22 @@
 //   POST  /functions/v1/workset/watcher         -> 200 [{exercise, weight_lbs}], nulls when unarmed
 //   POST  /functions/v1/workset/capture?session=<session>   body: text/csv
 //         -> storage's status: 200 stored, 409 already stored
+//   POST  /functions/v1/workset/log             {lines: [{ev, level, t, build, error, ...}]}
+//         -> 204 when every failure among them reached the ops responder, 502 when not (the app keeps
+//            them and sends them again), 400 for a body that is not a batch (ops.mjs)
 //
 // A report becomes a logged set by the workset_report_to_set() trigger and an amendment edits that set
 // by workset_report_amend() (00045/00046), so the function writes only the report columns. Only
 // corrected_reps and deleted are amendable, and only on a report from the last two hours. set_id is
 // never client-writable: workset_report_amend() acts on whatever set it names.
 //
+// Every failure here (a thrown error, storage answering 5xx) is reported to the ops responder as
+// supabase/workset-function, with the OPS_TOKEN / OPS_URLS function secrets (ops.mjs).
+//
 // No JWT check (config.toml): the watch holds no Supabase JWT.
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import { deviceAuthorised } from "./auth.mjs";
+import { batchFailures, forward, ownFailure, responderUrls } from "./ops.mjs";
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
 const SB_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -27,6 +34,14 @@ const db = createClient(SB_URL, SB_KEY, { auth: { persistSession: false } });
 const AMEND_WINDOW_MS = 2 * 60 * 60 * 1000;
 const BUCKET = "workset-captures";
 const SESSION_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+const OPS = { urls: responderUrls(Deno.env.get("OPS_URLS")), token: Deno.env.get("OPS_TOKEN") || "" };
+
+// Logged first, so the function's own log has it whether or not the responder takes it.
+async function fail(message: string, context?: Record<string, unknown>) {
+  console.error(`[workset] ${message}`);
+  if (!(await forward([ownFailure(message, context)], OPS))) console.error("[workset] the ops responder did not take that");
+}
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -65,6 +80,14 @@ async function amendReport(req: Request, q: URLSearchParams): Promise<Response> 
   return data && data.length ? new Response(null, { status: 204 }) : json({ error: "no recent report" }, 404);
 }
 
+async function log(req: Request): Promise<Response> {
+  const failures = batchFailures(await req.json().catch(() => null));
+  if (!failures) return json({ error: "bad batch" }, 400);
+  if (await forward(failures, OPS)) return new Response(null, { status: 204 });
+  console.error(`[workset] ${failures.length} app failure(s) not taken by the ops responder; the app keeps them`);
+  return json({ error: "responder unreachable" }, 502);
+}
+
 async function watcher(): Promise<Response> {
   const { data, error } = await db.rpc("workset_watcher");
   if (error) throw new Error(`workset_watcher: ${error.message}`);
@@ -86,7 +109,12 @@ async function capture(req: Request, q: URLSearchParams): Promise<Response> {
   // Storage reports an existing object either as HTTP 409 or as a 400 whose body says 409.
   let status = r.status;
   try { if (JSON.parse(text).statusCode === "409") status = 409; } catch { /* not JSON */ }
-  if (status >= 500) console.error(`[workset] capture ${session}: storage ${r.status} ${text.slice(0, 200)}`);
+  // Storage's own failure is reported here and answered as this function's 500, which the app does not
+  // report again (ops.mjs).
+  if (status >= 500) {
+    await fail(`capture ${session}: storage ${r.status} ${text.slice(0, 200)}`);
+    status = 500;
+  }
   return new Response(text, { status, headers: { "Content-Type": "application/json" } });
 }
 
@@ -102,9 +130,10 @@ Deno.serve(async (req) => {
     if (route === "report" && req.method === "PATCH") return await amendReport(req, q);
     if (route === "watcher" && req.method === "POST") return await watcher();
     if (route === "capture" && req.method === "POST") return await capture(req, q);
+    if (route === "log" && req.method === "POST") return await log(req);
     return json({ error: "not found" }, 404);
   } catch (e) {
-    console.error(`[workset] failed: ${e instanceof Error ? e.message : e}`);
+    await fail(`failed: ${e instanceof Error ? e.message : e}`, { path: new URL(req.url).pathname, method: req.method });
     return json({ error: "server error" }, 500);
   }
 });

@@ -137,6 +137,13 @@ to `supabase/functions/workset`, which accepts a token whose SHA-256 hex is in t
 `reps, occurred_at, session, algorithm`; an amendment only `corrected_reps` / `deleted`, on a report
 from the last two hours; a capture never overwrites.
 
+- **Failures reach the ops responder through it.** The app posts its failure lines to `POST log`
+  (`ops.mjs` decides which are failures and forwards them as `client/workset`, as occurrences when
+  `level: 'warn'`); the function reports its own thrown errors and storage 5xx as
+  `supabase/workset-function`. Both use the function secrets `OPS_TOKEN` (the responder's token, the
+  one in `~/.config/ops/env`) and `OPS_URLS` (`https://ops-responder.fly.dev`; the home standbys are
+  not reachable from Supabase). `log` answers 502 when the responder did not take a batch, and the
+  app keeps it to send again. Tests: `test/workset-ops.test.mjs`.
 - Deploy: `supabase functions deploy workset`.
 - A device's token lives in Workset's gitignored `Config/Secrets.xcconfig` (on the Mac that builds
   it). To add or rotate one, put the new token there and set the secret to the list of digests that
