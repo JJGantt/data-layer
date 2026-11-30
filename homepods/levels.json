@@ -1,0 +1,5 @@
+{
+  "ratio": {"Living Room": 1.0, "Bathroom": 1.5},
+  "presets": {"low": 25, "medium": 40, "high": 60},
+  "default": "medium"
+}

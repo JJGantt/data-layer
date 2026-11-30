@@ -178,11 +178,34 @@ def mrp(atv):
     raise RuntimeError('this pyatv has no MRP remote control for the HomePod')
 
 
-async def set_volume(sp, names, value):
+LEVELS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'levels.json')
+
+
+def levels():
+    with open(LEVELS) as f:
+        return json.load(f)
+
+
+def targets(names, value=None, level=None, exact=False):
+    """The volume each speaker is set to. `level` (a preset) or `value` is the overall level, which
+    each speaker scales by its ratio in levels.json, since the rooms need different settings to sound
+    balanced; `exact` sets `value` on each named speaker as it is. None when nothing was asked for."""
+    cfg = levels()
+    if level is not None:
+        if level not in cfg['presets']:
+            raise RuntimeError(f'no volume level {level!r}; there are: {", ".join(cfg["presets"])}')
+        value = cfg['presets'][level]
+    if value is None:
+        return None
+    ratio = {} if exact else cfg['ratio']
+    return {n: round(max(0.0, min(100.0, float(value) * ratio.get(n, 1.0)))) for n in names}
+
+
+async def set_volume(sp, volumes):
     """Each speaker's own volume, through its own connection (in a group, the leader's volume is its
     own speaker's, not the group's)."""
-    for n in names:
-        await sp.atvs[n].audio.set_volume(max(0.0, min(100.0, float(value))))
+    for n, v in volumes.items():
+        await sp.atvs[n].audio.set_volume(float(v))
 
 
 async def wait_following(sp, name, leader):
@@ -211,16 +234,22 @@ async def check_members(sp, names, leader):
                            f'even after being re-added to the group')
 
 
-async def play(sp, names, ids, shuffle, repeat, volume):
+async def play(sp, names, ids, shuffle, repeat, volumes):
     if not ids:
         raise RuntimeError('play needs song_ids (catalog ids)')
     leader = names[0]
     if shuffle:
         # The HomePod starts a shuffled queue on the same track every time, so the order is drawn here.
         ids = random.sample(list(ids), len(ids))
-    if volume is not None:
+    if volumes is None:
+        # Nothing asked for: music already playing on these speakers keeps its volume, and music
+        # starting from silence starts at the default level rather than wherever it was last left.
+        states = [(await sp.atvs[sp.leader_of(n)].metadata.playing()).device_state for n in names]
+        if DeviceState.Playing not in states:
+            volumes = targets(names, level=levels()['default'])
+    if volumes:
         # Before the queue, so the music starts at that level instead of jumping from the last one.
-        await set_volume(sp, names, volume)
+        await set_volume(sp, volumes)
     await set_group(sp, names)
     rc = mrp(sp.atvs[leader])
     msg = messages.command(pb.CommandInfo_pb2.SetPlaybackQueue, systemAppPlaybackQueueData=queue_blob(ids, bool(shuffle)))
@@ -306,7 +335,7 @@ async def run(args):
             return '\n'.join([await sp.describe(n) for n in names])
         if op == 'play':
             return await play(sp, names, args.get('song_ids') or [], args.get('shuffle'), args.get('repeat'),
-                              args.get('value'))
+                              targets(names, args.get('value'), args.get('level'), args.get('exact')))
         if op == 'group':
             await set_group(sp, names)
             await asyncio.sleep(1.0)
@@ -321,9 +350,9 @@ async def run(args):
             await asyncio.sleep(1.0)
             return '\n'.join([await sp.describe(n) for n in sorted(sp.confs)])
         if op == 'volume':
-            value = args.get('value')
-            if value is not None:
-                await set_volume(sp, names, value)
+            volumes = targets(names, args.get('value'), args.get('level'), args.get('exact'))
+            if volumes:
+                await set_volume(sp, volumes)
                 await asyncio.sleep(0.5)
             return '\n'.join([await sp.describe(n) for n in names])
         # Transport commands go to the HomePod leading each named speaker's group, once per group, and

@@ -295,8 +295,15 @@ and `Playing` while it really plays along; `play` waits for that on every member
 one that does not show it, and fails naming it if it still does not. `status` marks such a speaker
 `NOT PLAYING although grouped`. Volume is per speaker (each speaker's own connection; a leader's volume
 is its own speaker's, not the group's). pyatv's `output_devices` volumes are not readings: the leader's
-own entry is always 0.0. `play` takes `value` and sets every speaker's volume before the queue starts,
-so the music does not start at the last level used and then jump. A shuffled queue always starts on the same track on the HomePod, so
+own entry is always 0.0.
+
+**Volume levels.** The rooms need different settings to sound even, so a volume asked for is a level
+that each speaker scales by its ratio in `homepods/levels.json` (the Living Room 1.0, the Bathroom
+1.5: level 40 is 40 and 60), capped at 100. The presets `low`, `medium` and `high` name levels there,
+and `default` is the preset music starting from silence uses when no volume is asked for; music
+already playing keeps its volume. `exact` sets a number on the named speakers unscaled, for tuning.
+`play` sets the volumes before the queue starts, so the music does not start at the last level used and
+then jump. Tuning the balance or a preset is an edit to `levels.json`, read on every request. A shuffled queue always starts on the same track on the HomePod, so
 `homepods.py` draws the order itself and sets shuffle on as well.
 
 **The play log.** Every `play` that starts writes one `music_plays` row (migration 00229): when, which
