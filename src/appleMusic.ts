@@ -51,7 +51,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** One API call. A burst of requests is sometimes answered 401 or 403 "Invalid authentication" with both
  *  tokens valid, clearing within a minute, so those are retried with backoff like a 429 or a 5xx. One that
  *  never clears is almost always the six-month user token having expired. */
-async function call(method: string, path: string, params?: Record<string, string | number>, body?: unknown): Promise<any> {
+export async function call(method: string, path: string, params?: Record<string, string | number>, body?: unknown): Promise<any> {
   config();
   const url = new URL(path.startsWith('http') ? path : API + path);
   for (const [k, v] of Object.entries(params || {})) url.searchParams.set(k, String(v));
@@ -75,7 +75,7 @@ async function call(method: string, path: string, params?: Record<string, string
   throw new Error(msg);
 }
 
-async function storefront(): Promise<string> {
+export async function storefront(): Promise<string> {
   if (!sf) sf = (await call('GET', '/v1/me/storefront')).data[0].id as string;
   return sf!;
 }
