@@ -1,27 +1,18 @@
-import { readFileSync } from 'node:fs';
 import { getClient } from './client.js';
-import { now, ValidationError } from './helpers.js';
+import { now, ValidationError, currentVoiceRequest } from './helpers.js';
 import * as lists from './lists.js';
 
 // Saving the audio of the command being answered onto a list item: a song idea played into the phone
 // or the watch. The cut, the storage and the playback are the hub's (status-hub /api/list-recordings);
 // this only says which command and which item.
 //
-// Which command: the voice worker writes the in-flight request's id to the file DATA_REQ_FILE names,
-// re-read on every call, for the same reason DATA_TS_FILE is a file (helpers.ts now()): this server runs
-// warm for the worker's whole life, so a value in its environment would be the first command's for ever.
-
-function currentRequest(): string | null {
-  const f = process.env.DATA_REQ_FILE;
-  if (!f) return null;
-  try { return readFileSync(f, 'utf8').trim() || null; } catch { return null; }
-}
+// Which command: helpers.ts currentVoiceRequest().
 
 export interface SaveOpts { after?: string; start_s?: number }
 
 /** → a line for the model saying what was saved, or what to do instead. */
 export async function saveRecording(itemPrefix: string, listId: string | null, opts: SaveOpts): Promise<string> {
-  const requestId = currentRequest();
+  const requestId = currentVoiceRequest();
   if (!requestId) throw new ValidationError('there is no voice command in flight to take a recording from — this only works on a spoken command from the phone or the watch');
   const hub = process.env.HUB_URL || 'https://jared-status-hub.fly.dev';
   const token = process.env.HUB_TOKEN;

@@ -160,3 +160,13 @@ export function repeatShare(earlier: string, later: string): number {
   for (const r of small) if (big.has(r)) shared++;
   return shared / small.size;
 }
+
+/** The voice command this server is answering: the voice worker writes the in-flight request's id to the
+ *  file DATA_REQ_FILE names, re-read on every call, for the same reason DATA_TS_FILE is a file (now()):
+ *  this server runs warm for the worker's whole life, so a value in its environment would be the first
+ *  command's for ever. Null outside a voice turn. */
+export function currentVoiceRequest(): string | null {
+  const f = process.env.DATA_REQ_FILE;
+  if (!f) return null;
+  try { return readFileSync(f, 'utf8').trim() || null; } catch { return null; }
+}

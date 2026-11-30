@@ -532,14 +532,19 @@ export type FollowUpResult =
   | { ok: true; id: string; repo: string; session: string | null; confirmed: boolean; moved?: Machine; note?: string; repeat?: string }
   | { ok: false; error: string; saved?: string | null };
 
+/** How the words were captured, kept on the command (`payload.via`) so whoever reads it later knows rather
+ *  than guesses: `how` (`orchestrator`, `dictated`, `typed`), and where from (`request`, the voice_requests
+ *  row the orchestrator was answering, whose `source` names the device; `device`). The hub's phone route writes the same field (status-hub routes/sessions.js). */
+export type Via = Record<string, string>;
+
 /** `checkRepeat`: the words are his, so a repeat of words already delivered is reported (`earlierCopy`).
  *  Off for messages a program writes, which repeat by design (handoff notices, a dead letter's retry). */
-export async function followUp(prompt: string, ref: string, relay = false, checkRepeat = false): Promise<FollowUpResult> {
+export async function followUp(prompt: string, ref: string, relay = false, checkRepeat = false, via?: Via): Promise<FollowUpResult> {
   const found = await resolveSession(ref);
   if (!found.ok) return { ok: false as const, error: found.error };
   const row = found.row;
   const repeat = checkRepeat ? await earlierCopy(row, prompt) : null;
-  const r = await followUpRow(row, prompt, relay);
+  const r = await followUpRow(row, prompt, relay, via);
   return repeat && r.ok ? { ...r, repeat } : r;
 }
 
@@ -580,24 +585,24 @@ async function earlierCopy(row: DeskSession, prompt: string): Promise<string | n
   return null;
 }
 
-async function followUpRow(row: DeskSession, prompt: string, relay: boolean): Promise<FollowUpResult> {
+async function followUpRow(row: DeskSession, prompt: string, relay: boolean, via?: Via): Promise<FollowUpResult> {
   // Parked: resumed with the words, on its own machine or, with that one down, wherever it can move to.
   if (row.status !== 'resident') {
-    const r = await sessionCommand('resume_session', row.id, prompt, relay);
+    const r = await sessionCommand('resume_session', row.id, prompt, relay, undefined, false, via);
     if (!r.ok) return r;
     return { ok: true, id: r.id, repo: row.repo, session: row.id, confirmed: r.confirmed === true,
              ...(r.moved ? { moved: r.moved } : {}), ...(r.note ? { note: r.note } : {}) };
   }
-  return deliverFollowUp(row, prompt, relay);
+  return deliverFollowUp(row, prompt, relay, via);
 }
 
-async function deliverFollowUp(s: DeskSession, prompt: string, relay: boolean): Promise<FollowUpResult> {
+async function deliverFollowUp(s: DeskSession, prompt: string, relay: boolean, via?: Via): Promise<FollowUpResult> {
   const machine = machineOf(s.worker);
   if (!(await machineAwake(machine))) return followUpElsewhere(s, prompt, `the ${NAME[machine]} is not responding`, relay);
   const id0 = uuid();
   // A session handed on a moment before the words arrive forwards them there (pi-desk moved.js) and
   // answers in the handoff form; `settle` follows it, so the receiving machine's verdict is the one reported.
-  const r = await settle(id0, machine, await dispatchConfirmed(id0, 'follow_up', { session: s.id, prompt, target: machine }), liveDeps());
+  const r = await settle(id0, machine, await dispatchConfirmed(id0, 'follow_up', { session: s.id, prompt, target: machine, ...(via ? { via } : {}) }), liveDeps());
   if (r.ok) return { ok: true as const, id: r.id, repo: s.repo, session: s.id, confirmed: r.state === 'done' };
   // Silent: the command is taken back, and the session moves to a machine that answers.
   if (r.failed === 'silent') return followUpElsewhere(s, prompt, r.why, relay);
@@ -608,10 +613,10 @@ async function deliverFollowUp(s: DeskSession, prompt: string, relay: boolean): 
   if (now && now.status !== 'resident') {
     // Through its current row, without checking for a repeat again: the command just refused is the one it would find.
     const cur = await resolveSession(sessionHandle(s));
-    if (cur.ok) return followUpRow(cur.row, prompt, relay);
+    if (cur.ok) return followUpRow(cur.row, prompt, relay, via);
   }
   console.error(`[desk] follow_up for ${s.id}: ${r.why}`);
-  const saved = await deadLetter('follow_up', { session: s.id, prompt, target: machine }, machine, r.why);
+  const saved = await deadLetter('follow_up', { session: s.id, prompt, target: machine, ...(via ? { via } : {}) }, machine, r.why);
   return { ok: false as const, saved, error: `The ${s.repo} session did not get it (${r.why}). It is saved and can be retried.` };
 }
 
@@ -935,7 +940,7 @@ export async function selfConversation(): Promise<string | null> {
  * saw the command at all.
  */
 export async function sessionCommand(kind: 'resume_session' | 'end_session', session: string, prompt?: string, relay = false,
-                                     to?: Machine, show = false) {
+                                     to?: Machine, show = false, via?: Via) {
   // Takes whatever the user said — a number, a repo, an id — because these are spoken commands and the
   // id is the one form nobody says aloud.
   const found = await resolveSession(session);
@@ -978,7 +983,8 @@ export async function sessionCommand(kind: 'resume_session' | 'end_session', ses
     await unpinRow(session);
     return { ok: true as const, self: true as const, id: row.id, machine };
   }
-  const payload = { session, target: machine, ...(prompt ? { prompt } : {}), ...(show && kind === 'resume_session' ? { show: true } : {}) };
+  const payload = { session, target: machine, ...(prompt ? { prompt } : {}), ...(show && kind === 'resume_session' ? { show: true } : {}),
+                   ...(prompt && via ? { via } : {}) };
   let why = `the ${NAME[machine]} is not responding`;
   if (await machineAwake(machine)) {
     const sent = uuid();

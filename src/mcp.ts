@@ -10,6 +10,7 @@ import * as nutrition from './nutrition.js';
 import * as recipes from './recipes.js';
 import * as lists from './lists.js';
 import * as recordings from './recordings.js';
+import { currentVoiceRequest } from './helpers.js';
 import * as desk from './desk.js';
 import * as reports from './reports.js';
 import * as images from './images.js';
@@ -723,7 +724,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
     if (name === 'follow_up') {
       if (!a.session) return text('Which session? follow_up needs `session` — the one he means, from get_sessions.');
-      const r = await desk.followUp(String(a.prompt || ''), String(a.session), process.env.DATA_CALLER === 'hub', true);
+      const r = await desk.followUp(String(a.prompt || ''), String(a.session), process.env.DATA_CALLER === 'hub', true,
+        { how: 'orchestrator', ...(currentVoiceRequest() ? { request: currentVoiceRequest()! } : {}) });
       if (!r.ok) return text(r.error);
       const sent = r.note ? `Sent for the ${r.repo} session — ${r.note}.`
         : r.confirmed ? `Delivered to the ${r.repo} session.`
