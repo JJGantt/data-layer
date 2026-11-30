@@ -123,6 +123,14 @@ class CacheTest(unittest.TestCase):
         self.assertEqual(hp.merged({'Living Room': '10.0.0.2', 'Bathroom': '10.0.0.97'}, [self.conf('Bathroom', '10.0.0.97')]),
                          {'Living Room': '10.0.0.2', 'Bathroom': '10.0.0.97'})
 
+    def test_a_speaker_the_probe_found_survives_an_empty_scan(self):
+        found = hp.combined([self.conf('Living Room', '10.0.0.2')], [])
+        self.assertEqual([c.name for c in found], ['Living Room'])
+
+    def test_the_scan_answer_wins_for_a_speaker_both_found(self):
+        found = hp.combined([self.conf('Bathroom', '10.0.0.97')], [self.conf('Bathroom', '10.0.0.50'), self.conf('Living Room', '10.0.0.2')])
+        self.assertEqual({c.name: c.address for c in found}, {'Bathroom': '10.0.0.50', 'Living Room': '10.0.0.2'})
+
     def test_a_new_address_replaces_the_old_one(self):
         self.assertEqual(hp.merged({'Bathroom': '10.0.0.97'}, [self.conf('Bathroom', '10.0.0.50'), self.conf('Living Room', '10.0.0.2')]),
                          {'Bathroom': '10.0.0.50', 'Living Room': '10.0.0.2'})

@@ -320,7 +320,9 @@ play.
 
 **Addresses** are cached in `~/.cache/homepods.json`: probing known addresses takes about 0.1 s, a
 multicast scan 3 s. A scan runs when the cache is empty, a cached speaker does not answer, or a speaker
-is named that the cache does not know. A request takes about 2-5 s, most of it connecting.
+is named that the cache does not know. The speakers the probe reached are kept whatever the scan finds,
+because multicast does not cross a router that isolates its Wi-Fi clients: with one speaker
+mid-reconnect, the request runs on the rest rather than failing with `no HomePod answered`. A request takes about 2-5 s, most of it connecting.
 
 **Setup on each answering machine**: `homepods/setup.sh` makes `homepods/.venv` from
 `requirements.txt`. The versions there are pinned because pyatv 0.17.0 with newer dependencies fails

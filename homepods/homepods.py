@@ -47,11 +47,12 @@ async def discover(loop, full):
             cached = json.load(f)
     except (OSError, ValueError):
         pass
+    probed = []
     if cached and not full:
-        confs = [c for c in await pyatv.scan(loop, hosts=list(cached.values()), timeout=SCAN_S) if is_homepod(c)]
-        if {c.name for c in confs} >= set(cached):
-            return confs
-    confs = [c for c in await pyatv.scan(loop, timeout=SCAN_S) if is_homepod(c)]
+        probed = [c for c in await pyatv.scan(loop, hosts=list(cached.values()), timeout=SCAN_S) if is_homepod(c)]
+        if {c.name for c in probed} >= set(cached):
+            return probed
+    confs = combined(probed, [c for c in await pyatv.scan(loop, timeout=SCAN_S) if is_homepod(c)])
     if not confs:
         raise RuntimeError('no HomePod answered on the network')
     # Merged, never replaced: a speaker that missed one scan (a HomePod's own reconnect takes a few
@@ -60,6 +61,14 @@ async def discover(loop, full):
     with open(CACHE, 'w') as f:
         json.dump(merged(cached, confs), f)
     return confs
+
+
+def combined(probed, scanned):
+    """The speakers a probe of cached addresses found plus those a multicast scan found, the scan's
+    answer winning for a speaker both found. The probe's are kept because multicast does not cross every
+    network (a router that isolates its Wi-Fi clients drops it), so a scan can come back empty while a
+    speaker the probe reached is answering: one speaker mid-reconnect must not hide the other."""
+    return list({**{c.name: c for c in probed}, **{c.name: c for c in scanned}}.values())
 
 
 def merged(cached, confs):
