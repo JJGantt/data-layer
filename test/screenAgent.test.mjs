@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { phoneFrozeMs } from '../dist/screenAgent.js';
+import { phoneAccounted } from '../dist/screenAgent.js';
 
-test('a failed share is counted only when the phone reported its page frozen', () => {
-  assert.equal(phoneFrozeMs({ why: 'no picture', frozen_ms: 13000 }), 13000);
-  assert.equal(phoneFrozeMs({ why: 'no picture', frozen_ms: null }), 0);
-  assert.equal(phoneFrozeMs({ why: 'no picture' }), 0);
-  assert.equal(phoneFrozeMs(null), 0);
-  assert.equal(phoneFrozeMs(undefined), 0);
-  assert.equal(phoneFrozeMs({ frozen_ms: 'x' }), 0);
+test('a failed share is counted only when the phone reported a freeze or leaving', () => {
+  assert.equal(phoneAccounted({ why: 'no picture', frozen_ms: 13000 }), "the phone's page was frozen 13s");
+  assert.equal(phoneAccounted({ why: 'closed', secs: 2, frozen_ms: null }), 'the phone left before it connected (closed)');
+  assert.equal(phoneAccounted({ why: 'hidden', frozen_ms: null }), 'the phone left before it connected (hidden)');
+  assert.equal(phoneAccounted({ why: 'no picture', frozen_ms: null }), '');
+  assert.equal(phoneAccounted({ why: 'no picture' }), '');
+  assert.equal(phoneAccounted({ frozen_ms: 'x' }), '');
+  assert.equal(phoneAccounted(null), '');
+  assert.equal(phoneAccounted(undefined), '');
 });
