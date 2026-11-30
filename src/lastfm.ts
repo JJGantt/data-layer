@@ -1,15 +1,23 @@
 // Last.fm (docs/MUSIC-PICKING.md): which artists are like which, from what listeners actually play
-// together. Read-only calls that need only an API key: LASTFM_API_KEY in each machine's environment
-// (.env on the Mac and the Pi, a Fly secret on jared-voice-worker). The key belongs to his Last.fm
-// account, jjg1985.
+// together. Read-only calls that need only an API key, from his Last.fm account jjg1985 (API account
+// "Home music picker"): LASTFM_API_KEY in the environment (a Fly secret on jared-voice-worker), else
+// `api_key` in ~/.config/music/lastfm.json (the Mac and the Pi).
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 const API = 'https://ws.audioscrobbler.com/2.0/';
 
-export const configured = (): boolean => !!process.env.LASTFM_API_KEY;
+function apiKey(): string | undefined {
+  if (process.env.LASTFM_API_KEY) return process.env.LASTFM_API_KEY;
+  try { return JSON.parse(readFileSync(`${homedir()}/.config/music/lastfm.json`, 'utf8')).api_key; }
+  catch (e: any) { if (e?.code !== 'ENOENT') console.error(`[lastfm] reading ~/.config/music/lastfm.json: ${e?.message || e}`); return undefined; }
+}
+
+export const configured = (): boolean => !!apiKey();
 
 async function call(method: string, params: Record<string, string | number>): Promise<any> {
-  const key = process.env.LASTFM_API_KEY;
+  const key = apiKey();
   if (!key) {
-    const msg = 'Last.fm is not configured on this machine: LASTFM_API_KEY not set';
+    const msg = 'Last.fm is not configured on this machine: no LASTFM_API_KEY and no ~/.config/music/lastfm.json';
     console.error(`[lastfm] ${msg}`);
     throw new Error(msg);
   }

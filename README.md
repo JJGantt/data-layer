@@ -625,13 +625,26 @@ What it reads, all in Supabase:
 
 | table | what | filled by |
 |---|---|---|
-| `music_library` | his library, one row per song with a catalog id; `favorite` = in Favorite Songs | `musicLibrary.sync()`: a full read, ~136 Apple calls, several minutes |
+| `music_library` | his library, one row per song with a catalog id; `favorite` = in Favorite Songs | three ways, below |
+| `music_sync_state` | when the copy was last brought current (whole re-read, recently-added check, Favorite Songs' modified date) | `musicLibrary` |
 | `music_artists` | per artist: Apple's popularity order (`ranking`) and Last.fm similar artists (`similar_artists`), each refetched after 30 days | on demand; `musicQueue.warm()` fetches every library artist's order up front |
 | `music_skips` | skips per song, the only penalty | the HomePod listener (not built yet; empty until then) |
 
+The library copy is kept current three ways (`src/musicLibrary.ts`):
+
+- **The assistant's own changes**: apple_music `add`, `favorite` and `unfavorite` write the copy as they
+  happen.
+- **His own changes, before every build**: `refresh` asks Apple for the recently-added albums and Favorite
+  Songs' `lastModifiedDate` (two calls, ~1 s, run alongside reading the copy) and copies only what is new.
+- **Removals, weekly**: Apple has no change feed and the quick check cannot see a removal, so
+  `bin/music-library-sync.mjs` re-reads everything. The Pi's crontab runs it Sundays at 04:30
+  (`music-library-sync.mjs pi`); the Mac's `com.jaredgantt.music-library-sync` (plist in `launchd/`) runs
+  Sundays at 10:00 with `--fallback`, which does nothing when a sync ran in the last 6.5 days and
+  otherwise runs it and reports that the Pi missed it. Both under `ops-job`.
+
 A Last.fm name becomes an Apple artist only on an exact name match (case and accents aside); an artist
 with no such match drops out of the draw. Modes that need similarity (song, artist_similar, discover, mix)
-fail without `LASTFM_API_KEY` (`src/lastfm.ts`).
+fail without a Last.fm key (`src/lastfm.ts`: `LASTFM_API_KEY`, else `~/.config/music/lastfm.json`).
 
 | variable | value |
 |---|---|

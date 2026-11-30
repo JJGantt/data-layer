@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.jaredgantt.music-library-sync</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/jaredgantt/repos/health/responder/bin/ops-job</string>
+		<string>music-library-sync</string>
+		<string>604800</string>
+		<string>--</string>
+		<string>/usr/local/bin/node</string>
+		<string>/Users/jaredgantt/repos/data-layer/bin/music-library-sync.mjs</string>
+		<string>mac</string>
+		<string>--fallback</string>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>StandardErrorPath</key>
+	<string>/Users/jaredgantt/Library/Logs/music-library-sync.log</string>
+	<key>StandardOutPath</key>
+	<string>/Users/jaredgantt/Library/Logs/music-library-sync.log</string>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Weekday</key>
+		<integer>0</integer>
+		<key>Hour</key>
+		<integer>10</integer>
+		<key>Minute</key>
+		<integer>0</integer>
+	</dict>
+</dict>
+</plist>

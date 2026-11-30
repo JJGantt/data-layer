@@ -8,6 +8,7 @@ import { getClient } from './client.js';
 import * as appleMusic from './appleMusic.js';
 import * as lastfm from './lastfm.js';
 import * as homepods from './homepods.js';
+import * as musicLibrary from './musicLibrary.js';
 import { ValidationError } from './helpers.js';
 
 export const MODES = ['song', 'artist', 'artist_similar', 'library', 'discover', 'mix', 'random'] as const;
@@ -202,7 +203,10 @@ export async function build(req: Request, rand: () => number = Math.random): Pro
   if (!MODES.includes(req.mode)) throw new ValidationError(`unknown mode ${req.mode}; one of ${MODES.join(', ')}`);
   const p = await params();
   const length = Math.max(1, Math.round(req.length || p.length));
-  const [lib, skips] = await Promise.all([libraryRows(), skipCounts()]);
+  // Fold in anything added or favorited since the last look, alongside reading the copy; the copy is read
+  // again only when that found something.
+  const [changed, firstRead, skips] = await Promise.all([musicLibrary.refresh(), libraryRows(), skipCounts()]);
+  const lib = changed === 'nothing new' ? firstRead : await libraryRows();
 
   // His library by artist.
   const byArtist = new Map<string, { name: string; rows: LibRow[]; favorites: number }>();

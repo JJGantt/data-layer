@@ -126,6 +126,13 @@ export async function trackIds(kind: 'album' | 'playlist', id: string): Promise<
   return { ids: out, skipped };
 }
 
+/** Mirror a change the assistant just made into the queue builder's library copy (musicLibrary). The
+ *  change itself already happened, so a failure here is reported rather than thrown. */
+async function noteInCopy(fn: 'noteAdded' | 'noteFavorite', ...args: any[]): Promise<void> {
+  try { const lib: any = await import('./musicLibrary.js'); await lib[fn](...args); }
+  catch (e: any) { console.error(`[apple-music] updating the music library copy (${fn}) failed: ${e?.message || e}`); }
+}
+
 /** Name, artist and album of catalog songs, in the order given; an id the catalog does not know is
  *  returned with only its id. */
 export async function songInfo(songIds: string[]): Promise<{ id: string; name?: string; artist?: string; album?: string }[]> {
@@ -213,6 +220,7 @@ export async function run(op: Op, a: Record<string, any>): Promise<string> {
     if (songs.length) params['ids[songs]'] = songs.join(',');
     if (albums.length) params['ids[albums]'] = albums.join(',');
     await call('POST', '/v1/me/library', params);
+    await noteInCopy('noteAdded', songs, albums);
     return `Added to the library: ${songs.length} song(s), ${albums.length} album(s). Apple takes a minute or so to show them in the library.`;
   }
   if (op === 'favorite') {
@@ -223,6 +231,7 @@ export async function run(op: Op, a: Record<string, any>): Promise<string> {
       try { await call('PUT', `/v1/me/ratings/songs/${encodeURIComponent(id)}`, undefined, { type: 'rating', attributes: { value: 1 } }); }
       catch { failed.push(id); }
     }
+    await noteInCopy('noteFavorite', songs.filter((id) => !failed.includes(id)), true);
     return `Favorited ${songs.length - failed.length}/${songs.length} (they go into his Favorite Songs playlist)` + (failed.length ? `; failed: ${failed.join(', ')}` : '.');
   }
   if (op === 'unfavorite') {
@@ -233,6 +242,7 @@ export async function run(op: Op, a: Record<string, any>): Promise<string> {
       try { await call('DELETE', `/v1/me/ratings/songs/${encodeURIComponent(id)}`); }
       catch { failed.push(id); }
     }
+    await noteInCopy('noteFavorite', songs.filter((id) => !failed.includes(id)), false);
     return `Unfavorited ${songs.length - failed.length}/${songs.length} (they leave his Favorite Songs playlist)` + (failed.length ? `; failed: ${failed.join(', ')}` : '.');
   }
   if (op === 'create_playlist') {

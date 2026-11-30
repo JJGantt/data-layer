@@ -1,7 +1,7 @@
 # Music picking: the design being worked out
 
 Built: `play_music` (`src/musicQueue.ts`, README § The queue builder). Not built: the HomePod listener
-(skips), instructions loaded from the database, and the library resync schedule.
+(skips) and instructions loaded from the database.
 
 ## Decided
 
@@ -25,7 +25,8 @@ Built: `play_music` (`src/musicQueue.ts`, README § The queue builder). Not buil
 - **Queue length 50.** When it ends, Apple's autoplay taking over is fine.
 - **A song asked for**: it plays first, its artist comes back about every fourth song (20%), and of the
   rest 70% is from his library and 30% is not, all weighted by similarity to that artist.
-- **An artist asked for**: only that artist.
+- **An artist asked for**: only that artist. **"X and stuff like it"**: half X.
+- **Favorites count double.**
 - **Representation**: an artist's weight in library draws is the square root of its song count, with
   favorites counted `favorite_multiplier` times.
 - **Command shapes** (his phrasing, to be refined):
@@ -51,7 +52,6 @@ Built: `play_music` (`src/musicQueue.ts`, README § The queue builder). Not buil
 
 ## Open
 
-- `artist_similar_share` (0.5) and `favorite_multiplier` (2) are placeholders he has not set.
 - Requests by mood or genre ("something upbeat") have no mode yet.
 - Similarity is artist to artist; Last.fm `track.getSimilar` could weigh by the requested song itself.
 
