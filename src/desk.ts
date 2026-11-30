@@ -1,5 +1,5 @@
 import { getClient } from './client.js';
-import { uuid, repeatShare, toEastern } from './helpers.js';
+import { uuid, repeatShare, toEastern, currentVoiceRequest } from './helpers.js';
 
 // Dispatching work to a machine, and seeing what is already running there.
 //
@@ -413,7 +413,11 @@ export async function startSession(repo: string | undefined, prompt: string, mac
   // (voice-pipeline orchestrator/src/relay.js). Only a dispatch from the hub conversation sets it.
   // `needs_read` beside it files that reply in the inbox (status-hub docs/WATCH.md); the
   // orchestrator decides it at dispatch, since most dispatched jobs need no answer read.
-  const payload = { path: target.path, name: target.name, target: machine, ...(prompt ? { prompt } : {}), ...(report ? { report: true } : {}), ...(label ? { label: label.slice(0, 60) } : {}), ...(relay ? { relay: true, ...(needsRead ? { needs_read: true } : {}) } : {}), ...(agent === 'codex' ? { agent } : {}) };
+  // `request` names the voice command that dispatched it, which the relayed reply carries as `reply_to`:
+  // a device that sent that command through its speak button reads the session's answer aloud too
+  // (status-hub docs/HUB-INTERNALS.md § Spoken commands).
+  const request = relay ? currentVoiceRequest() : null;
+  const payload = { path: target.path, name: target.name, target: machine, ...(prompt ? { prompt } : {}), ...(report ? { report: true } : {}), ...(label ? { label: label.slice(0, 60) } : {}), ...(relay ? { relay: true, ...(needsRead ? { needs_read: true } : {}), ...(request ? { request } : {}) } : {}), ...(agent === 'codex' ? { agent } : {}) };
   // The machine has to be able to run it NOW: beating, and signed in. Writing the command anyway is the
   // silent failure this guards — nobody claims it, or it launches a session that cannot authenticate,
   // and the reply already said a session had started. Then it has to SAY it launched: a machine that
