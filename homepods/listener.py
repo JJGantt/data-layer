@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The HomePod listener (README § The HomePod listener): records everything that plays on the HomePods,
 whoever started it (Siri, the assistant, his phone), into music_listens, every volume change into
-music_volume_changes, and each skip into music_skips, which the queue builder weighs.
+music_volume_changes, and each skip into music_skips, which the queue builder weighs. A song taken out of
+the queue in the hub's music pane is moved past when it begins.
 
     listener.py pi              the primary, a systemd service on the Pi
     listener.py mac --fallback  the Mac's launchd job: connected the whole time, but writes only while the
@@ -30,6 +31,7 @@ import homepods as hp  # noqa: E402
 
 SKIP_MARGIN_S = 10        # a song left with more than this still to play, for the next one, was skipped
 REPLACED_WINDOW_S = 20    # a music_plays row this recent means the assistant replaced the queue
+REMOVED_FOR_S = 12 * 3600 # a queue's removals stop applying once it is this old (50 songs is ~3.5 h)
 PRESENCE_EVERY_S = 60
 PRIMARY_STALE_S = 180
 BACKOFF_MIN_S = 5         # reconnect waits double from this...
@@ -50,6 +52,8 @@ class Tracker:
 
     def _end(self, now, reason):
         c, self.cur = self.cur, None
+        if reason == 'next' and c.get('removed'):
+            reason = 'removed'   # moved past because it was taken out of the queue: already counted as a skip
         return {**c, 'heard': round(self._heard_of(c, now)), 'ended': now, 'reason': reason}
 
     @staticmethod
@@ -81,6 +85,14 @@ class Tracker:
 
 def skipped(listen):
     return listen['reason'] == 'next' and bool(listen['duration']) and listen['heard'] < listen['duration'] - SKIP_MARGIN_S
+
+
+def removal_applies(play, song_id, now):
+    """Whether `song_id`, just begun, was taken out of the newest queue (`play`, its music_plays row) in the
+    hub's music pane, so the listener should move past it (data-layer src/musicQueueEdit.ts)."""
+    if not play or not song_id or song_id not in (play.get('removed') or []):
+        return False
+    return now - datetime.datetime.fromisoformat(play['played_at']).timestamp() < REMOVED_FOR_S
 
 
 def replaced_filter(at):
@@ -170,6 +182,17 @@ class Listener:
     def replaced(self, at):
         return bool(self.db.get('music_plays', **replaced_filter(at)))
 
+    def removed(self, song_id):
+        rows = self.db.get('music_plays', select='played_at,removed', order='played_at.desc', limit='1')
+        return removal_applies(rows[0] if rows else None, song_id, time.time())
+
+    async def move_past(self, name, title):
+        try:
+            await self.sp.atvs[name].remote_control.next()
+            print(f'{utc()} moved past {title}: it was removed from the queue', flush=True)
+        except Exception:
+            log.exception('moving past %s, removed from the queue, failed on %s', title, name)
+
     # -- events --
     def on_playing(self, name, p):
         try:
@@ -200,6 +223,9 @@ class Listener:
                     n = self.db.rpc('music_skip', {'song': ended['song_id']})
                     print(f'{utc()} skipped {ended["artist"]} - {ended["title"]} at {ended["heard"]}/{ended["duration"]}s ({n} skips)', flush=True)
             if started:
+                if self.removed(started['song_id']):
+                    started['removed'] = True
+                    self.loop.create_task(self.move_past(name, started['title']))
                 # A song already open (from before a restart, or recorded by another speaker of the group while
                 # its leader was unreachable) keeps its one row: carry on with it.
                 prior = self.db.get('music_listens', machine=f'eq.{self.machine}', ended_at='is.null',
@@ -277,7 +303,8 @@ class Listener:
             await asyncio.sleep(PRESENCE_EVERY_S)
 
     async def run(self):
-        asyncio.get_running_loop().create_task(self.presence())
+        self.loop = asyncio.get_running_loop()
+        self.loop.create_task(self.presence())
         outage = Outage()
         while True:
             wait = BACKOFF_MIN_S

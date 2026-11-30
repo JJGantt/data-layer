@@ -54,6 +54,7 @@ both call, which is why the MCP and the API can never disagree about what a writ
 | `ytParse.ts` | YouTube's renderer JSON, old and new shapes, flattened to rows; shared by the two above |
 | `tvGuide.ts` | the bedroom TV's TV Guide (`tv_guide`, tables `tv_shelves` and `tv_shelf_items`): titled shelves of items, read by the TV through the hub's `/api/tv/guide`; google-tv `docs/GUIDE.md` |
 | `catalog.ts` | what is streaming where (`catalog`), from JustWatch, with Android TV deep links |
+| `musicQueueEdit.ts` | edits to the queue on the HomePods from the hub's music pane: jump to a song, remove one (a skip), favorite one. A home-network job (`home_requests` kind `music_queue`). § Editing the queue |
 | `musicQueue.ts` | `play_music`: builds a queue by weighted draws (library, favorites, Last.fm similarity, popularity, skips) and plays it on the HomePods; `musicLibrary.ts` keeps the library copy it reads, `lastfm.ts` the similarity. § The queue builder |
 | `appleMusic.ts` | his Apple Music account (`apple_music`): library, playlists, recent plays, the HomePod play log, catalog search, artists' top songs and albums, recommendations, and adding songs, albums, favorites and playlists; needs the `APPLE_MUSIC_*` variables (§ Apple Music) |
 | `homeRequests.ts` | reads only a machine at home can answer (table `home_requests`): any machine asks, the Pi answers, the Mac if the Pi does not |
@@ -659,7 +660,8 @@ assistant, his phone), each volume change into `music_volume_changes`, and each 
 through `music_skip()` (migration 00232), which the queue builder weighs. Nothing polls the speakers.
 
 - **A listen ends** when another song begins (`next`), when the assistant has just put a new queue on
-  (`replaced`: a `music_plays` row from the last 20 s) or when it pauses or goes idle (`stopped`).
+  (`replaced`: a `music_plays` row from the last 20 s), when it pauses or goes idle (`stopped`), or when it
+  was moved past because it had been removed from the queue (`removed`, § Editing the queue).
 - **A skip** is `next` with more than 10 s of the song left. Time paused does not count as heard. The
   rules are `Tracker` and `skipped`, tested by `homepods/test_listener.py`
   (`homepods/.venv/bin/python -m unittest homepods/test_listener.py`; CI has no pyatv, so run it by hand).
@@ -685,6 +687,24 @@ through `music_skip()` (migration 00232), which the queue builder weighs. Nothin
 - **Every ~20 minutes a HomePod drops the session** (`lost the connection to <name>: no response to POST
   /feedback`), each speaker on its own clock, and the reconnect a few seconds later heals it. It is an
   occurrence with a watch sized for that rate; a rate well above it is a real change.
+
+## Editing the queue
+
+The hub's music pane (status-hub `routes/music.js`, `cards/music.js`) shows the queue and edits it through
+`home_requests` kind `music_queue` (`src/musicQueueEdit.ts`), answered on the Pi, the Mac as fallback.
+
+- **The queue** is the newest `music_plays` row. Where it has got to (`position`) is the newest
+  `music_listens` row since that play began (less a minute: the first song starts before the play is
+  logged) whose song is in it. Every op carries the play id, the index and the song id the pane showed, and
+  is refused when they no longer match, since the pane can be a song behind.
+- **`jump`** puts that song and everything after it on as a new play, minus removed songs. The play row is
+  written BEFORE the HomePods are told, so the listener sees the song it cut off end as `replaced`, not as
+  a skip; a failed play deletes it again. The songs passed over are not penalised.
+- **`remove`** counts a skip (`music_skip`) at once and adds the song to `music_plays.removed`. The HomePod
+  queue cannot drop a song without restarting the one playing, so the listener moves past a removed song
+  when it begins (`removal_applies`): about a second of it is heard, and that listen ends `removed`, which
+  is not counted again. Removing the song that is playing is a `next`, which the listener counts as the skip.
+- **`favorite`** is apple_music `favorite` / `unfavorite` (`on` false), which also writes the library copy.
 
 ## The queue builder
 

@@ -1,4 +1,4 @@
-// Requests only a machine at home can answer (migration 00138): the owner's YouTube account, the Roomba and the HomePods. `ask` is the caller's side, from any
+// Requests only a machine at home can answer (migration 00138): the owner's YouTube account, the Roomba, the HomePods and edits to their queue (musicQueueEdit.ts). `ask` is the caller's side, from any
 // machine; `start` is the answering side: data-http on the Pi (HOME_AGENT=1), and the Mac's home agent
 // (homeAgent.ts) as the fallback, which claims only what the Pi has not. Realtime both ways, like tv_commands.
 import { randomUUID } from 'crypto';
@@ -8,6 +8,7 @@ import * as youtubeAccount from './youtubeAccount.js';
 import * as roomba from './roomba.js';
 import * as homepods from './homepods.js';
 import * as musicApp from './musicApp.js';
+import * as musicQueueEdit from './musicQueueEdit.js';
 
 // A deep history or the full subscription list is several YouTube round trips from the Pi.
 const TIMEOUT_MS = 60_000;
@@ -50,6 +51,9 @@ async function answer(row: any): Promise<void> {
     } else if (row.kind === 'homepods') {
       if (!homepods.OPS.includes(op as homepods.Op)) throw new Error(`unknown op ${op}`);
       result = { ok: true, text: await homepods.local(row.args || {}) };
+    } else if (row.kind === 'music_queue') {
+      if (!musicQueueEdit.OPS.includes(op as musicQueueEdit.Op)) throw new Error(`unknown op ${op}`);
+      result = { ok: true, text: await musicQueueEdit.local(op as musicQueueEdit.Op, row.args || {}) };
     } else throw new Error(`unknown kind ${row.kind}`);
   } catch (e: any) {
     result = { ok: false, error: String(e.message || e) };

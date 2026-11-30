@@ -7,7 +7,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pyatv.const import DeviceState  # noqa: E402
-from listener import Tracker, Outage, skipped, replaced_filter, REPLACED_WINDOW_S, BACKOFF_MAX_S  # noqa: E402
+from listener import Tracker, Outage, skipped, replaced_filter, removal_applies, REPLACED_WINDOW_S, REMOVED_FOR_S, BACKOFF_MAX_S  # noqa: E402
+import datetime  # noqa: E402
 import requests  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 import importlib.util  # noqa: E402
@@ -31,6 +32,14 @@ class TrackerTest(unittest.TestCase):
         self.assertEqual(ended['heard'], 200)
         self.assertFalse(skipped(ended))
         self.assertEqual(started['title'], 'B')
+
+    def test_a_removed_song_moved_past_is_not_a_second_skip(self):
+        t = Tracker()
+        _, started = t.update(*song(0, '1', 'A'))
+        started['removed'] = True
+        ended, _ = t.update(*song(1, '2', 'B'))
+        self.assertEqual(ended['reason'], 'removed')
+        self.assertFalse(skipped(ended))
 
     def test_moving_on_early_is_a_skip(self):
         t = Tracker()
@@ -134,3 +143,23 @@ class CacheTest(unittest.TestCase):
     def test_a_new_address_replaces_the_old_one(self):
         self.assertEqual(hp.merged({'Bathroom': '10.0.0.97'}, [self.conf('Bathroom', '10.0.0.50'), self.conf('Living Room', '10.0.0.2')]),
                          {'Bathroom': '10.0.0.50', 'Living Room': '10.0.0.2'})
+
+
+class RemovalTest(unittest.TestCase):
+    def play(self, removed, age_s, now=10**9):
+        at = datetime.datetime.fromtimestamp(now - age_s, datetime.timezone.utc).isoformat()
+        return {'played_at': at, 'removed': removed}, now
+
+    def test_a_removed_song_of_the_newest_queue_is_moved_past(self):
+        p, now = self.play(['5'], 60)
+        self.assertTrue(removal_applies(p, '5', now))
+        self.assertFalse(removal_applies(p, '6', now))
+
+    def test_an_old_queue_no_longer_removes_anything(self):
+        p, now = self.play(['5'], REMOVED_FOR_S + 1)
+        self.assertFalse(removal_applies(p, '5', now))
+
+    def test_nothing_queued_or_no_song_id_removes_nothing(self):
+        self.assertFalse(removal_applies(None, '5', 0))
+        p, now = self.play(['5'], 60)
+        self.assertFalse(removal_applies(p, None, now))
