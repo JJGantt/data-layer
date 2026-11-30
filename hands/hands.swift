@@ -13,9 +13,10 @@
 //   hands type                   → types stdin as it is (any characters; nothing is echoed)
 //   hands key enter|tab|backspace|escape
 //   hands activate <pid>         → brings that process's app to the front, switching Space (one of two Chromes)
-//   hands chrome-tab <pid> <id>  → in the Chrome running as <pid>, makes the tab with that id (the
-//                                  extension's tab id) the active tab of its window and that window the
-//                                  front one; "missing" on stdout when no tab has it. By pid, because
+//   hands chrome-tab <pid> <id>… → in the Chrome running as <pid>, makes the first of those tab ids
+//                                  still open (the extension's tab ids, in order of preference) the
+//                                  active tab of its window and that window the front one; "missing" on
+//                                  stdout when none is open. By pid, because
 //                                  AppleScript's "Google Chrome" means whichever copy it finds first
 //
 // Posting events needs Accessibility, which is held by the process that launched this (hands-launch),
@@ -146,23 +147,21 @@ case "activate":
 
 case "chrome-tab":
     let v = Array(args.dropFirst())
-    guard v.count == 2, let pid = Int32(v[0]), let want = Int(v[1]),
-          let chrome = SBApplication(processIdentifier: pid) else { fail("usage: hands chrome-tab pid tabid") }
-    var found = false
+    guard v.count >= 2, let pid = Int32(v[0]), v.dropFirst().allSatisfy({ Int($0) != nil }),
+          let chrome = SBApplication(processIdentifier: pid) else { fail("usage: hands chrome-tab pid tabid...") }
+    // Every open tab's window and index, keyed by id. Chrome's scripting bridge answers the id as a string
+    // or a number depending on the call, so it is keyed by its text.
+    var open: [String: (NSObject, Int)] = [:]
     for case let w as NSObject in (chrome.value(forKey: "windows") as? SBElementArray) ?? [] {
-        let tabs = (w.value(forKey: "tabs") as? SBElementArray) ?? []
-        for (i, t) in tabs.enumerated() {
-            // Chrome's scripting bridge answers the id as a string or a number depending on the call, so
-            // it is compared by its text.
-            guard let tab = t as? NSObject, let id = tab.value(forKey: "id"), "\(id)" == String(want) else { continue }
-            w.setValue(i + 1, forKey: "activeTabIndex")
-            w.setValue(1, forKey: "index")
-            found = true
-            break
+        for (i, t) in ((w.value(forKey: "tabs") as? SBElementArray) ?? []).enumerated() {
+            if let tab = t as? NSObject, let id = tab.value(forKey: "id") { open["\(id)"] = (w, i + 1) }
         }
-        if found { break }
     }
-    print(found ? "ok" : "missing")
+    if let (w, i) = v.dropFirst().compactMap({ open[String(Int($0)!)] }).first {
+        w.setValue(i, forKey: "activeTabIndex")
+        w.setValue(1, forKey: "index")
+        print("ok")
+    } else { print("missing") }
 
 case "click":
     let v = Array(args.dropFirst())

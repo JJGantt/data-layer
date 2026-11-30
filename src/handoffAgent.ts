@@ -98,24 +98,32 @@ async function captureRect(rect: Rect): Promise<Buffer> {
 // a tab id a line, newest last), and Chrome's AppleScript tab ids are the extension's, so the newest one
 // recorded is selected and its window raised. With no record (a session that never used Chrome) it is
 // Chrome's front window, as before, and that is logged.
-const tabOf = new Map<string, number | null>();   // handoff id -> its session's tab, looked up once
-async function sessionTab(h: Ask): Promise<number | null> {
+const tabOf = new Map<string, number[]>();   // handoff id -> its session's tabs, looked up once
+
+/** The tab ids in a session's chrome-tabs record (first line its pid, then every id its Chrome tools
+ *  reported, appended per call), distinct, most recently reported first. All of them, not only the last:
+ *  the newest can already be closed (the session closed it, or he did) while an older one is still the
+ *  page the session is working in. */
+export function recordedTabs(record: string): number[] {
+  const ids = record.split('\n').slice(1).map((l) => Number(l.trim())).filter((n) => Number.isInteger(n) && n > 0);
+  const seen = new Set<number>(); const out: number[] = [];
+  for (let i = ids.length - 1; i >= 0; i--) if (!seen.has(ids[i])) { seen.add(ids[i]); out.push(ids[i]); }
+  return out;
+}
+
+async function sessionTabs(h: Ask): Promise<number[]> {
   if (tabOf.has(h.id)) return tabOf.get(h.id)!;
-  let tab: number | null = null;
+  let tabs: number[] = [];
   try {
     if (h.session) {
       const { data } = await getClient().from('desk_sessions').select('claude_session_id').eq('id', h.session).maybeSingle();
       const csid = data?.claude_session_id;
-      if (csid) {
-        const lines = (await readFile(path.join(process.env.HOME || '', '.claude/chrome-tabs', csid), 'utf8')).split('\n');
-        const ids = lines.slice(1).map((l) => Number(l.trim())).filter((n) => Number.isInteger(n) && n > 0);
-        tab = ids.length ? ids[ids.length - 1] : null;
-      }
+      if (csid) tabs = recordedTabs(await readFile(path.join(process.env.HOME || '', '.claude/chrome-tabs', csid), 'utf8'));
     }
   } catch (e: any) { if (e.code !== 'ENOENT') console.error(`[handoff] ${h.id}: reading its session's Chrome tabs failed: ${e.message}`); }
-  if (tab == null) console.warn(`[handoff] ${h.id}: no Chrome tab recorded for session ${h.session}; showing Chrome's front window`);
-  tabOf.set(h.id, tab);
-  return tab;
+  if (!tabs.length) console.warn(`[handoff] ${h.id}: no Chrome tab recorded for session ${h.session}; showing Chrome's front window`);
+  tabOf.set(h.id, tabs);
+  return tabs;
 }
 
 // TWO CHROMES CAN BE RUNNING: his own, which the Claude extension drives, and an on-demand one started with
@@ -150,14 +158,15 @@ function macWindow(fixedApp?: string): Screen {
     if (h.target === 'mac-chrome') {
       const pid = await mainChromePid();
       if (!pid) throw new Error('his Chrome is not running');
-      const tab = await sessionTab(h);
-      // The tab is selected in THAT Chrome, by pid (`hands chrome-tab`); a tab it cannot find is logged
-      // and his Chrome is raised as it stands.
-      if (tab != null) {
+      const tabs = await sessionTabs(h);
+      // The newest of the session's tabs still open is selected in THAT Chrome, by pid (`hands chrome-tab`).
+      // None open (a page the session opened with `open` rather than its Chrome tools is never recorded) is
+      // logged, and his Chrome is raised as it stands.
+      if (tabs.length) {
         // Selecting a tab is an Apple Event, which macOS holds until he answers its one-time "control
         // Google Chrome" prompt: 4 s and the handoff goes on without it rather than waiting on him.
-        const out = await hands(['chrome-tab', String(pid), String(tab)], undefined, 4_000).catch((e: any) => String(e.message));
-        if (out.trim() !== 'ok') console.warn(`[handoff] ${h.id}: could not select tab ${tab} (${out.trim().slice(0, 80)}); raising Chrome pid ${pid} as it is`);
+        const out = await hands(['chrome-tab', String(pid), ...tabs.map(String)], undefined, 4_000).catch((e: any) => String(e.message));
+        if (out.trim() !== 'ok') console.warn(`[handoff] ${h.id}: could not select any of tabs ${tabs.join(',')} (${out.trim().slice(0, 80)}); raising Chrome pid ${pid} as it is`);
       }
       await raisePid(pid);
     } else try {
