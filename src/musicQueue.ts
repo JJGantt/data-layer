@@ -339,7 +339,7 @@ export async function play(a: Record<string, any>): Promise<string> {
   const add = a.add === 'next' || a.add === 'end' ? a.add as 'next' | 'end' : null;
   const req = { mode: a.mode, song_id: a.song_id, artist_id: a.artist_id };
   const why = (songs: Song[]) => songs.map((s) => ({ mode: a.mode, ...s.why, rank: s.rank, favorite: s.favorite, skips: s.skips }));
-  const listed = (songs: Song[], from = 1) => songs.map((s, i) => `${i + from}. ${s.artist} — ${s.name}`).join('\n');
+  const listed = (songs: Song[]) => songs.map((s, i) => `${i + 1}. ${s.artist} — ${s.name}`).join('\n');
   if (add || a.dry_run) {
     const exclude = add ? await musicQueueEdit.upcoming() : [];
     const { songs, note } = await build({ ...req, length: a.length || (add ? ADD_LENGTH : undefined), exclude });
@@ -351,25 +351,10 @@ export async function play(a: Record<string, any>): Promise<string> {
     const played = await homepods.homepods('play', { song_ids: songs.map((s) => s.id), speakers: a.speakers, value: a.value, why: why(songs) });
     return `${played}\n\n${head}`;
   }
-  // Fast first song: draw one, start it, and only then build the rest and put it on the end of the queue,
-  // so music starts in seconds instead of after the whole queue is drawn.
-  const first = await build({ ...req, length: 1 });
-  if (!first.songs.length) throw new Error(`the ${a.mode} queue came out empty`);
-  const state = await homepods.homepods('play', { song_ids: [first.songs[0].id], speakers: a.speakers, value: a.value, why: why(first.songs) });
-  const startedIn = ((Date.now() - t) / 1000).toFixed(1);
-  if (state.startsWith('Failed:')) return `${state}\n\n(first song: ${listed(first.songs)})`;
-  const firstId = first.songs[0].id;
-  const total = Math.max(1, Math.round(a.length || (await params()).length));
-  const { songs, note } = await build({ ...req, length: total, exclude: [firstId] });
-  const rest = songs.filter((s) => s.id !== firstId).slice(0, total - 1);
-  let added = '';
-  if (rest.length) {
-    const r = await homepods.homepods('add', { song_ids: rest.map((s) => s.id), speakers: a.speakers, where: 'end', why: why(rest) });
-    if (r.startsWith('Failed:') || r.startsWith(homepods.NOTHING_QUEUED)) {
-      console.error(`[play_music] the first song plays but the rest of the queue was not added: ${r}`);
-      added = `\n\nThe rest of the queue was not added: ${r}`;
-    }
-  }
-  return `${state}${added}\n\nQueue (${rest.length + 1} songs, ${note}), first song playing after ${startedIn}s, ` +
-    `the rest added after ${((Date.now() - t) / 1000).toFixed(1)}s:\n${listed(first.songs)}\n${listed(rest, 2)}`;
+  // Not "fast first song" (one song, then the rest inserted behind it): after an InsertIntoPlaybackQueue
+  // the HomePod accepts every later SetPlaybackQueue and starts none of them until it is restarted.
+  const { songs, note } = await build({ ...req, length: a.length });
+  if (!songs.length) throw new Error(`the ${a.mode} queue came out empty`);
+  const state = await homepods.homepods('play', { song_ids: songs.map((s) => s.id), speakers: a.speakers, value: a.value, why: why(songs) });
+  return `${state}\n\nQueue (${songs.length} songs, ${note}), built in ${((Date.now() - t) / 1000).toFixed(1)}s:\n${listed(songs)}`;
 }

@@ -10,9 +10,9 @@ the database.
   them is an edit, not a deploy.
 - **Randomness comes from code**, never from the model choosing "at random". The model either hand-picks
   or calls picker tools with parameters that match the shape of the command; it can do both.
-- **Fast first song.** The first song starts at once (a one-song draw from the same mode); the rest is
-  built while it plays and added to the end of the queue. Music starts when that first `homepods play`
-  returns, before the spoken reply.
+- **Fast first song.** The first song starts at once; the rest is built while it plays. Not built: the
+  only way to extend a playing queue is `InsertIntoPlaybackQueue`, which leaves the HomePod refusing every
+  later new queue until it is restarted (README § The HomePods).
 - **Within an artist: a weighted draw over the artist's catalog ranked by popularity**, odds shrinking
   gradually down the list (no cutoff): the top is likeliest, any song is possible. The strength of the
   tilt is a parameter.

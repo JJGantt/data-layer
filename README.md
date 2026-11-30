@@ -170,7 +170,14 @@ still obeying pause, next and resume: one wedged mid-song on a stalled stream an
 queued songs playing within 15 s, `play` regroups the same speakers under the next one and sends the
 queue there; the stuck speaker then plays along as a follower. The answer ends with a `LEADER STUCK:`
 line, which `homepods.ts` logs as an error, so the stuck speaker is reported even though the music plays.
-Only when every speaker refuses does `play` fail. `status` marks such a speaker
+Only when every speaker refuses does `play` fail.
+
+**`add` leaves a HomePod refusing new queues.** After an `InsertIntoPlaybackQueue`, the HomePod that
+took it answers every later `SetPlaybackQueue` as accepted and goes on playing its old queue (or nothing),
+until it is restarted (Home app, the HomePod's settings, Reset HomePod, Restart). `Stop` and
+`PrepareForSetQueue` do not clear it. Seen three times on 2026-11-30, each time on the speaker that took
+the insert. Also, the HomePod appends its own autoplay songs after a short queue, and an `end` insert
+anchored on the last item lands after them and fails its check that the songs are last. `status` marks such a speaker
 `NOT PLAYING although grouped`. Volume is per speaker (each speaker's own connection; a leader's volume
 is its own speaker's, not the group's). pyatv's `output_devices` volumes are not readings: the leader's
 own entry is always 0.0.
@@ -590,9 +597,10 @@ The hub's music pane (status-hub `routes/music.js`, `cards/music.js`) shows the 
 library, discover, mix, random) into a queue by weighted random draws made in code, then plays it through
 `homepods`. The design and the decisions behind each weight are `docs/MUSIC-PICKING.md`; the numbers are
 one row, `music_settings` (migration 00230), read on every build, so tuning is an update to that row.
-A new queue starts with one song: `play` draws a one-song queue, starts it, then draws the rest with that
-song excluded and puts it on the end with homepods `add`, so music starts within seconds rather than after
-the whole draw. A rest that fails to add is logged as an error; the first song keeps playing. With `add` (`next` or `end`) the songs go into the queue already playing through homepods `add`: 15 unless `length` says otherwise, drawn without any song still to come in it (`exclude` in `assemble`), and played as a new queue when nothing is queued.
+The whole queue is drawn before it is played (a 50-song draw takes up to about 20 s). Starting one song
+and inserting the rest behind it would be faster, but after any `add` (`InsertIntoPlaybackQueue`) the
+HomePod accepts every later `SetPlaybackQueue` and starts none of them until it is restarted (§ The
+HomePods). With `add` (`next` or `end`) the songs go into the queue already playing through homepods `add`: 15 unless `length` says otherwise, drawn without any song still to come in it (`exclude` in `assemble`), and played as a new queue when nothing is queued.
 
 What it reads, all in Supabase:
 
