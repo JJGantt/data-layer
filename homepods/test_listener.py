@@ -1,4 +1,5 @@
-"""The HomePod listener's rules: when a listen ends, how far in it got, and when that counts as a skip.
+"""The HomePod listener's rules: when a listen ends, how far in it got, when that counts as a skip, and
+when a lost connection is raised as an error.
 Run: homepods/.venv/bin/python -m unittest homepods/test_listener.py."""
 import os
 import sys
@@ -6,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pyatv.const import DeviceState  # noqa: E402
-from listener import Tracker, skipped, replaced_filter, REPLACED_WINDOW_S  # noqa: E402
+from listener import Tracker, Outage, skipped, replaced_filter, REPLACED_WINDOW_S, BACKOFF_MAX_S  # noqa: E402
 import requests  # noqa: E402
 
 P, PA, I = DeviceState.Playing, DeviceState.Paused, DeviceState.Idle
@@ -85,3 +86,25 @@ class QueryTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OutageTest(unittest.TestCase):
+    def test_a_blip_is_retried_without_an_error(self):
+        o = Outage()
+        self.assertEqual([o.failed() for _ in range(3)], [(5, False), (10, False), (20, False)])
+
+    def test_a_connection_still_failing_at_the_longest_wait_is_an_error_once(self):
+        o = Outage()
+        results = [o.failed() for _ in range(10)]
+        self.assertEqual([e for _, e in results].count(True), 1)
+        self.assertEqual(results[[e for _, e in results].index(True)][0], BACKOFF_MAX_S)
+        self.assertTrue(all(w <= BACKOFF_MAX_S for w, _ in results))
+
+    def test_reconnecting_starts_a_new_outage(self):
+        o = Outage()
+        for _ in range(8):
+            o.failed()
+        o.connected()
+        errors = [e for _, e in (o.failed() for _ in range(10))]
+        self.assertEqual(errors.count(True), 1)
+        self.assertFalse(errors[0])

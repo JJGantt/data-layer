@@ -32,6 +32,8 @@ SKIP_MARGIN_S = 10        # a song left with more than this still to play, for t
 REPLACED_WINDOW_S = 20    # a music_plays row this recent means the assistant replaced the queue
 PRESENCE_EVERY_S = 60
 PRIMARY_STALE_S = 180
+BACKOFF_MIN_S = 5         # reconnect waits double from this...
+BACKOFF_MAX_S = 300       # ...to this, and a failure still there at the cap is raised as an error
 log = logging.getLogger('homepod-listener')
 
 
@@ -84,6 +86,27 @@ def skipped(listen):
 def replaced_filter(at):
     """The music_plays query that finds a queue the assistant put on just before `at`."""
     return {'played_at': f'gte.{utc(at - REPLACED_WINDOW_S)}', 'select': 'id', 'limit': '1'}
+
+
+class Outage:
+    """Reconnecting after a dropped or failed connection. A HomePod that drops off Wi-Fi for a minute is
+    healed by the next attempt, so each failed attempt is an occurrence; once the waits have reached
+    BACKOFF_MAX_S and the speakers still do not answer (about five minutes), it is an error, once per
+    outage."""
+
+    def __init__(self):
+        self.connected()
+
+    def connected(self):
+        self.backoff, self.raised = BACKOFF_MIN_S, False
+
+    def failed(self):
+        """(seconds to wait before the next attempt, whether to raise this failure as an error)"""
+        wait = self.backoff
+        error = wait >= BACKOFF_MAX_S and not self.raised
+        self.raised = self.raised or error
+        self.backoff = min(self.backoff * 2, BACKOFF_MAX_S)
+        return wait, error
 
 
 class Db:
@@ -244,20 +267,24 @@ class Listener:
 
     async def run(self):
         asyncio.get_running_loop().create_task(self.presence())
-        backoff = 5
+        outage = Outage()
         while True:
+            wait = BACKOFF_MIN_S
             try:
                 self.lost.clear()
                 await self.connect()
-                backoff = 5
+                outage.connected()
                 await self.lost.wait()
             except Exception:
-                log.exception('connecting to the HomePods failed')
+                wait, error = outage.failed()
+                if error:
+                    log.exception('connecting to the HomePods keeps failing')
+                else:
+                    log.warning('connecting to the HomePods failed, retrying', exc_info=True)
             if self.sp:
                 self.sp.close()
                 self.sp = None
-            await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, 300)
+            await asyncio.sleep(wait)
 
 
 def main():

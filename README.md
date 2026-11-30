@@ -632,8 +632,12 @@ through `music_skip()` (migration 00232), which the queue builder weighs. Nothin
   beats `worker_presence` 'homepod-listener-pi' every 60 s. The Mac's `com.jaredgantt.homepod-listener`
   (plist in `launchd/`) runs `--fallback`: connected the whole time, writing only while that beat is older
   than 3 minutes, and logging an error each time it does. Both beat the responder as `homepod-listener`.
-- **Cost on the Pi**: 78 MB resident, no CPU at idle (the speakers push); a lost connection reconnects
-  after 5 s, doubling to 5 minutes.
+- **Cost on the Pi**: 78 MB resident, no CPU at idle (the speakers push).
+- **A lost connection** reconnects after 5 s, doubling to 5 minutes (`Outage`). A HomePod (the mini
+  especially) can drop off Wi-Fi for a minute; each failed attempt meanwhile is the occurrence
+  `connecting to the HomePods failed, retrying`, and only an attempt still failing at the 5-minute wait
+  is the error `connecting to the HomePods keeps failing`, once per outage. Discovery probes the cached
+  addresses (`~/.cache/homepods.json`) and falls back to a multicast scan only when one is missing.
 
 ## The queue builder
 
