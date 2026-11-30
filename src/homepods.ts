@@ -17,7 +17,11 @@ export type Op = typeof OPS[number];
 
 const DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'homepods');
 // Discovery, connecting and the wait for playback to start (up to 15 s) all happen inside one run.
-const RUN_TIMEOUT_MS = 45_000;
+// A play can wait VERIFY_S (15 s) on each speaker it tries as leader, then on each follower and its re-add.
+const RUN_TIMEOUT_MS = 75_000;
+const PLAY_ASK_MS = 90_000;
+// homepods.py's last line when a play only started by handing the lead past a speaker that would not start it.
+const STUCK_PREFIX = 'LEADER STUCK: ';
 
 const list = (v: unknown): string[] => (Array.isArray(v) ? v : typeof v === 'string' && v ? v.split(',') : [])
   .map((x) => String(x).trim()).filter(Boolean);
@@ -53,7 +57,7 @@ export async function homepods(op: Op, a: Record<string, any>): Promise<string> 
   if (op === 'volume' || op === 'play') Object.assign(args, { level: a.level, exact: a.exact });
   if (op === 'shuffle') args.on = a.on;
   if (op === 'repeat') args.mode = a.mode;
-  const answer = await homeRequests.ask('homepods', args);
+  const answer = await homeRequests.ask('homepods', args, op === 'play' ? PLAY_ASK_MS : undefined);
   if (op === 'play' && !answer.startsWith('Failed:')) await logPlay(args, sources, a.album_id || a.playlist_id, a.why);
   return answer + note;
 }
@@ -92,7 +96,12 @@ export function local(args: Record<string, unknown>): Promise<string> {
       { timeout: RUN_TIMEOUT_MS }, (err, stdout, stderr) => {
         let out: any;
         try { out = JSON.parse(String(stdout).trim().split('\n').pop() || ''); } catch { out = undefined; }
-        if (out?.ok) return resolve(String(out.text));
+        if (out?.ok) {
+          // The music plays, but a speaker would not take the queue: the fallback caught a failure.
+          const stuck = String(out.text).split('\n').find((l) => l.startsWith(STUCK_PREFIX));
+          if (stuck) console.error(`[homepods] ${stuck.slice(STUCK_PREFIX.length)}`);
+          return resolve(String(out.text));
+        }
         reject(new Error(out?.error || `homepods.py ${err ? err.message : 'gave no answer'}${stderr ? `: ${String(stderr).slice(-300)}` : ''}`));
       });
   });

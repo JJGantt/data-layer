@@ -271,7 +271,6 @@ async def check_members(sp, names, leader):
 async def play(sp, names, ids, shuffle, repeat, volumes):
     if not ids:
         raise RuntimeError('play needs song_ids (catalog ids)')
-    leader = names[0]
     if shuffle:
         # The HomePod starts a shuffled queue on the same track every time, so the order is drawn here.
         ids = random.sample(list(ids), len(ids))
@@ -284,34 +283,53 @@ async def play(sp, names, ids, shuffle, repeat, volumes):
     if volumes:
         # Before the queue, so the music starts at that level instead of jumping from the last one.
         await set_volume(sp, volumes)
-    await set_group(sp, names)
-    rc = mrp(sp.atvs[leader])
-    msg = messages.command(pb.CommandInfo_pb2.SetPlaybackQueue, systemAppPlaybackQueueData=queue_blob(ids, bool(shuffle)))
-    msg.inner().playerPath.client.bundleIdentifier = 'com.apple.Music'
-    resp = (await rc.protocol.send_and_receive(msg)).inner()
-    if resp.sendError != pb.SendError.NoError:
-        raise RuntimeError(f'the HomePod refused the queue: {pb.SendError.Enum.Name(resp.sendError)}')
-    # The command's answer only says the HomePod accepted it. Playing is the outcome: wait for its
-    # now-playing (pushed to this connection) to show one of these tracks actually playing.
-    want = {str(i) for i in ids}
-    playing = None
-    for _ in range(VERIFY_S * 4):
-        p = await sp.atvs[leader].metadata.playing()
-        if p.device_state == DeviceState.Playing and str(p.itunes_store_identifier) in want:
-            playing = p
+    # A HomePod can stop taking new queues while still obeying transport commands (one wedged on a stalled
+    # stream answered every SetPlaybackQueue as accepted and kept its old song), so a leader that does not
+    # start the queue hands the lead to the next speaker rather than failing the whole request.
+    stuck = []
+    for leader in names:
+        order = [leader] + [n for n in names if n != leader]
+        await set_group(sp, order)
+        if await start_queue(sp, leader, ids, shuffle):
             break
-        await asyncio.sleep(0.25)
-    if not playing:
         p = await sp.atvs[leader].metadata.playing()
-        raise RuntimeError(f'{leader} accepted the queue but did not start it within {VERIFY_S}s '
-                           f'(now {p.device_state.name if p.device_state else "idle"}: {p.title or "nothing"})')
+        stuck.append(f'{leader} accepted the queue but did not start it within {VERIFY_S}s '
+                     f'(now {p.device_state.name if p.device_state else "idle"}: {p.title or "nothing"})')
+    else:
+        raise RuntimeError('; '.join(stuck))
+    names = order
     rc_iface = sp.atvs[leader].remote_control
     if shuffle is not None:
         await rc_iface.set_shuffle(ShuffleState.Songs if shuffle else ShuffleState.Off)
     if repeat is not None:
         await rc_iface.set_repeat(REPEAT[repeat])
     await check_members(sp, names, leader)
-    return '\n'.join([await sp.describe(n) for n in names])
+    out = '\n'.join([await sp.describe(n) for n in names])
+    if stuck:
+        # Played, but only by routing around a speaker: the caller reports this as an error.
+        out += '\n' + STUCK_PREFIX + '; '.join(stuck) + f'; {leader} leads instead'
+    return out
+
+
+STUCK_PREFIX = 'LEADER STUCK: '
+
+
+async def start_queue(sp, leader, ids, shuffle):
+    """Send the queue to `leader` and wait for its now-playing (pushed to this connection) to show one of
+    these tracks actually playing: the command's answer only says the HomePod accepted it."""
+    rc = mrp(sp.atvs[leader])
+    msg = messages.command(pb.CommandInfo_pb2.SetPlaybackQueue, systemAppPlaybackQueueData=queue_blob(ids, bool(shuffle)))
+    msg.inner().playerPath.client.bundleIdentifier = 'com.apple.Music'
+    resp = (await rc.protocol.send_and_receive(msg)).inner()
+    if resp.sendError != pb.SendError.NoError:
+        raise RuntimeError(f'the HomePod refused the queue: {pb.SendError.Enum.Name(resp.sendError)}')
+    want = {str(i) for i in ids}
+    for _ in range(VERIFY_S * 4):
+        p = await sp.atvs[leader].metadata.playing()
+        if p.device_state == DeviceState.Playing and str(p.itunes_store_identifier) in want:
+            return True
+        await asyncio.sleep(0.25)
+    return False
 
 
 NOTHING_QUEUED = 'Nothing is queued to add to.'

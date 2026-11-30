@@ -162,7 +162,15 @@ stream and relays it, and alphabetical order would give that to the mini.
 **Every speaker is checked by its own now-playing.** The leader's group list keeps a speaker that has
 stopped playing, so being listed proves nothing. A follower's own connection shows the leader's song
 and `Playing` while it really plays along; `play` waits for that on every member, removes and re-adds
-one that does not show it, and fails naming it if it still does not. `status` marks such a speaker
+one that does not show it, and fails naming it if it still does not.
+
+**A leader that will not start the queue hands the lead on.** A HomePod can stop taking new queues while
+still obeying pause, next and resume: one wedged mid-song on a stalled stream answers every
+`SetPlaybackQueue` as accepted and keeps its old song. So when the leader does not show one of the
+queued songs playing within 15 s, `play` regroups the same speakers under the next one and sends the
+queue there; the stuck speaker then plays along as a follower. The answer ends with a `LEADER STUCK:`
+line, which `homepods.ts` logs as an error, so the stuck speaker is reported even though the music plays.
+Only when every speaker refuses does `play` fail. `status` marks such a speaker
 `NOT PLAYING although grouped`. Volume is per speaker (each speaker's own connection; a leader's volume
 is its own speaker's, not the group's). pyatv's `output_devices` volumes are not readings: the leader's
 own entry is always 0.0.
@@ -581,7 +589,10 @@ The hub's music pane (status-hub `routes/music.js`, `cards/music.js`) shows the 
 `play_music` (`src/musicQueue.ts`) turns the shape of a request (`mode`: song, artist, artist_similar,
 library, discover, mix, random) into a queue by weighted random draws made in code, then plays it through
 `homepods`. The design and the decisions behind each weight are `docs/MUSIC-PICKING.md`; the numbers are
-one row, `music_settings` (migration 00230), read on every build, so tuning is an update to that row. With `add` (`next` or `end`) the songs go into the queue already playing through homepods `add`: 15 unless `length` says otherwise, drawn without any song still to come in it (`exclude` in `assemble`), and played as a new queue when nothing is queued.
+one row, `music_settings` (migration 00230), read on every build, so tuning is an update to that row.
+A new queue starts with one song: `play` draws a one-song queue, starts it, then draws the rest with that
+song excluded and puts it on the end with homepods `add`, so music starts within seconds rather than after
+the whole draw. A rest that fails to add is logged as an error; the first song keeps playing. With `add` (`next` or `end`) the songs go into the queue already playing through homepods `add`: 15 unless `length` says otherwise, drawn without any song still to come in it (`exclude` in `assemble`), and played as a new queue when nothing is queued.
 
 What it reads, all in Supabase:
 
