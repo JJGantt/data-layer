@@ -318,6 +318,10 @@ NOTHING_QUEUED = 'Nothing is queued to add to.'
 QUEUE_PAGE = 50   # a request for far more than the queue holds is never answered, so it is read in pages
 
 
+class QueueReadTimeout(RuntimeError):
+    pass
+
+
 async def read_queue(rc):
     """The leader's queue as it stands, from the song playing on: [(content item id, catalog id)]. The
     request needs an identifier of its own, or the HomePod never answers it."""
@@ -326,7 +330,10 @@ async def read_queue(rc):
         msg = messages.create(pb.PLAYBACK_QUEUE_REQUEST_MESSAGE, identifier=str(uuid.uuid4()).upper())
         r = msg.inner()
         r.location, r.length, r.includeMetadata, r.artworkWidth, r.artworkHeight = len(out), QUEUE_PAGE, True, -1, 1
-        items = (await rc.protocol.send_and_receive(msg, timeout=5)).inner().playbackQueue.contentItems
+        try:
+            items = (await rc.protocol.send_and_receive(msg, timeout=5)).inner().playbackQueue.contentItems
+        except asyncio.TimeoutError:
+            raise QueueReadTimeout(f'reading the queue got no answer in 5s (at item {len(out)})') from None
         out += [(c.identifier, str(c.metadata.iTunesStoreIdentifier)) for c in items]
         if len(items) < QUEUE_PAGE:
             return out
@@ -362,7 +369,10 @@ async def add(sp, names, ids, where):
         opts['insertAfterContentItemID'] = before[-1][0]
     msg = messages.command(pb.CommandInfo_pb2.InsertIntoPlaybackQueue, **opts)
     msg.inner().playerPath.client.bundleIdentifier = 'com.apple.Music'
-    resp = (await rc.protocol.send_and_receive(msg)).inner()
+    try:
+        resp = (await rc.protocol.send_and_receive(msg)).inner()
+    except asyncio.TimeoutError:
+        raise RuntimeError(f'{leader} gave no answer to the insert command; the songs may or may not be queued') from None
     if resp.sendError != pb.SendError.NoError or resp.handlerReturnStatus:
         raise RuntimeError(f'{leader} refused the songs: {pb.SendError.Enum.Name(resp.sendError)}, status {resp.handlerReturnStatus}')
     want = [str(i) for i in ids]
@@ -370,7 +380,7 @@ async def add(sp, names, ids, where):
         await asyncio.sleep(0.5)
         try:
             now = [c for _, c in await read_queue(rc)]
-        except asyncio.TimeoutError:
+        except QueueReadTimeout:
             continue   # a read can go unanswered while the song changes; the next one is asked
         if placed(now, want, where):
             return f'Added {len(want)} song(s) {"to play next" if where == "next" else "to the end of the queue"} ' \
