@@ -35,12 +35,15 @@ func emit(_ obj: [String: Any]) {
 func log(_ s: String) { FileHandle.standardError.write(("[screenshare] " + s + "\n").data(using: .utf8)!) }
 
 var ended = false
+var inputsReceived = 0
 var finalStats: (( @escaping ([String: Any]) -> Void) -> Void)? = nil
 func end(_ why: String) {
     if ended { return }
     ended = true
     log("ending: \(why)")
     let finish = { (stats: [String: Any]) in
+        var stats = stats
+        stats["inputs"] = inputsReceived
         emit(["end": why, "stats": stats])
         exit(0)
     }
@@ -120,6 +123,9 @@ func flags(_ mods: [String]) -> CGEventFlags {
 func handle(_ m: [String: Any]) {
     guard let t = m["t"] as? String else { return }
     if t == "bye" { end("bye"); return }
+    // Every message from the phone but bye, counted whether or not it can be posted: the phone counts what
+    // it sent, and screenAgent.ts compares the two when the share ends.
+    inputsReceived += 1
     guard canPost() else { return }
     // His input, for the handoff the share stands beside (screenAgent.ts): a tap, a key or typing keeps
     // that handoff alive and counts on it, as the same input from the tap screen does.

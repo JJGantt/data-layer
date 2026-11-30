@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { phoneAccounted } from '../dist/screenAgent.js';
+import { phoneAccounted, inputsLost } from '../dist/screenAgent.js';
 
 test('a failed share is counted only when the phone reported a freeze or leaving', () => {
   assert.equal(phoneAccounted({ why: 'no picture', frozen_ms: 13000 }), "the phone's page was frozen 13s");
@@ -11,4 +11,14 @@ test('a failed share is counted only when the phone reported a freeze or leaving
   assert.equal(phoneAccounted({ frozen_ms: 'x' }), '');
   assert.equal(phoneAccounted(null), '');
   assert.equal(phoneAccounted(undefined), '');
+});
+
+test('input the phone sent that the Mac never received is lost; a report without counts proves nothing', () => {
+  assert.equal(inputsLost({ inputs_sent: 7 }, 0), '7 of 7 inputs the phone sent never reached the Mac');
+  assert.equal(inputsLost({ inputs_sent: 5 }, 3), '2 of 5 inputs the phone sent never reached the Mac');
+  assert.equal(inputsLost({ inputs_sent: 4 }, 4), '');
+  assert.equal(inputsLost({ inputs_sent: 0 }, 0), '');
+  assert.equal(inputsLost({ why: 'closed' }, 0), '');
+  assert.equal(inputsLost(null, 0), '');
+  assert.equal(inputsLost({ inputs_sent: 3 }, undefined), '');
 });

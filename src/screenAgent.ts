@@ -48,9 +48,25 @@ export function phoneAccounted(stats: unknown): string {
   return '';
 }
 
-async function reportFailedEnd(id: string, end: string): Promise<void> {
+/** His taps and typing that the phone sent and this Mac never received, as a sentence, or '' when none
+ *  were lost. The phone counts what it sent (`inputs_sent` in its report; what it could not send at all
+ *  it reports itself), the helper what arrived (`inputs` in its end stats). A report from a page too old
+ *  to count is no evidence either way. */
+export function inputsLost(phone: unknown, macInputs: unknown): string {
+  const sent = Number((phone as { inputs_sent?: unknown } | null)?.inputs_sent);
+  const got = Number(macInputs);
+  if (!Number.isFinite(sent) || !Number.isFinite(got) || sent <= got) return '';
+  return `${sent - got} of ${sent} inputs the phone sent never reached the Mac`;
+}
+
+/** Once the phone's report has had time to come: a `failed` end it does not account for is an error, and
+ *  so is input that was sent and never arrived, however the share ended. */
+async function checkEnd(id: string, end: string, failed: boolean, macInputs: unknown): Promise<void> {
   const { data, error } = await getClient().from('screen_shares').select('phone_stats').eq('id', id).maybeSingle();
   if (error) console.error(`[screen] could not read the phone's report on ${id}: ${error.message}`);
+  const lost = inputsLost(data?.phone_stats, macInputs);
+  if (lost) console.error(`[screen] ${id}: ${lost}`);
+  if (!failed) return;
   const why = phoneAccounted(data?.phone_stats);
   if (why) console.warn(`[screen] ${id}: share ended: ${end}: ${why}`);
   else console.error(`[screen] ${id}: share ended: ${end}`);
@@ -106,7 +122,7 @@ async function share(row: any): Promise<void> {
     else if (m.end) {
       ended = true;
       const ok = NORMAL.has(m.end);
-      if (!ok) setTimeout(() => { reportFailedEnd(id, m.end).catch((e) => console.error(`[screen] ${id}: share ended: ${m.end} (${e.message || e})`)); }, PHONE_REPORT_WAIT_MS);
+      setTimeout(() => { checkEnd(id, m.end, !ok, m.stats?.inputs).catch((e) => console.error(`[screen] ${id}: share ended: ${m.end} (${e.message || e})`)); }, PHONE_REPORT_WAIT_MS);
       update(id, { status: ok ? 'ended' : 'failed', ended_reason: m.end, ...(ok ? {} : { error: m.end }), stats: m.stats || null });
     }
   });
