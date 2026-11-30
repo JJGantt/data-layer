@@ -126,3 +126,11 @@ describe('assemble', () => {
     assert.ok(Math.abs(deep / 400 - 0.5) < 0.08, `deep drawn ${deep / 400}`);
   });
 });
+
+describe('adding to a queue', () => {
+  test('a song still to come in the queue playing is not drawn again', async () => {
+    const songs = [song('1', 'A'), song('2', 'A'), song('3', 'A')];
+    const q = await assemble([{ label: 'library', share: 1, groups: [group('A', 1, songs)] }], P, 3, rng(3), undefined, ['1', '3']);
+    assert.deepEqual(q.map((s) => s.id), ['2']);
+  });
+});

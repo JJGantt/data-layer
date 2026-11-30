@@ -40,6 +40,33 @@ export function jumpQueue(play: Pick<Play, 'songs' | 'removed'>, index: number):
   return play.songs.slice(index).filter((s, i) => i === 0 || !removed.has(s.id));
 }
 
+/** The play's songs once `added` went in `next` (straight after the song at `at`) or at the `end`, as the
+ *  HomePod's own queue now has them. */
+export function addedQueue(songs: Song[], at: number, added: Song[], where: 'next' | 'end'): Song[] {
+  if (where === 'end') return [...songs, ...added];
+  return [...songs.slice(0, at + 1), ...added, ...songs.slice(at + 1)];
+}
+
+/** Record songs added to the queue playing (homepods `add`) on its play row, so the music pane and the
+ *  edits see them. A queue the assistant did not start (Siri, his phone) has no row, and is left so. */
+export async function noteAdded(added: Song[], where: 'next' | 'end'): Promise<void> {
+  const { play, at } = await current();
+  if (at < 0) {
+    console.log('[music_queue] songs were added to a queue with no play row of its own; not recorded');
+    return;
+  }
+  const { error } = await getClient().from('music_plays').update({ songs: addedQueue(play.songs, at, added, where) }).eq('id', play.id);
+  if (error) throw new Error(`music_plays: ${error.message}`);
+}
+
+/** The catalog ids of the queue playing, from the song it has reached on: what an addition should not repeat. */
+export async function upcoming(): Promise<string[]> {
+  try {
+    const { play, at } = await current();
+    return at < 0 ? [] : play.songs.slice(at).map((s) => s.id);
+  } catch { return []; }   // nothing has been queued
+}
+
 async function current(): Promise<{ play: Play; at: number }> {
   const sb = getClient();
   const { data: plays, error } = await sb.from('music_plays').select('*').order('played_at', { ascending: false }).limit(1);

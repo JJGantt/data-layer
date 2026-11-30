@@ -318,6 +318,18 @@ already playing keeps its volume. `exact` sets a number on the named speakers un
 then jump. Tuning the balance or a preset is an edit to `levels.json`, read on every request. A shuffled queue always starts on the same track on the HomePod, so
 `homepods.py` draws the order itself and sets shuffle on as well.
 
+**Adding to the queue playing** is `add` (`where` `next` or `end`): `InsertIntoPlaybackQueue` with the same
+tracklist blob and `PQip` false, so nothing playing is interrupted. Insertion position 0 alone puts the songs
+straight after the song playing (Apple's Play Next). `end` is position 0 anchored with
+`insertAfterContentItemID` on the queue's last content item: position 1 is Apple's Play Later, which lands
+after earlier Play Next songs but still ahead of the rest of the queue, and position 3, though the HomePod
+lists it, is refused (status 106). The queue itself is read with a `PlaybackQueueRequest` (`read_queue`),
+which the HomePod answers only when the message carries an identifier, and in pages: a page past the end
+comes back empty. `add` answers once that read shows the songs where they were put; with nothing playing
+or paused it answers `Nothing is queued to add to.` rather than failing, and the caller plays instead.
+The songs are spliced into the queue's `music_plays` row (`musicQueueEdit.noteAdded`), so the music pane
+and its edits see them; a queue the assistant did not start has no row and is left so.
+
 **The play log.** Every `play` that starts writes one `music_plays` row (migration 00229): when, which
 speakers, whether it was songs, an album or a playlist, and every queued song's id, name, artist and
 album (looked up with `appleMusic.songInfo`). apple_music `played` reads it. It exists so a pick does not
@@ -711,7 +723,7 @@ The hub's music pane (status-hub `routes/music.js`, `cards/music.js`) shows the 
 `play_music` (`src/musicQueue.ts`) turns the shape of a request (`mode`: song, artist, artist_similar,
 library, discover, mix, random) into a queue by weighted random draws made in code, then plays it through
 `homepods`. The design and the decisions behind each weight are `docs/MUSIC-PICKING.md`; the numbers are
-one row, `music_settings` (migration 00230), read on every build, so tuning is an update to that row.
+one row, `music_settings` (migration 00230), read on every build, so tuning is an update to that row. With `add` (`next` or `end`) the songs go into the queue already playing through homepods `add`: 15 unless `length` says otherwise, drawn without any song still to come in it (`exclude` in `assemble`), and played as a new queue when nothing is queued.
 
 What it reads, all in Supabase:
 

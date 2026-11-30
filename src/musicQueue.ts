@@ -8,6 +8,7 @@ import { getClient } from './client.js';
 import * as appleMusic from './appleMusic.js';
 import * as lastfm from './lastfm.js';
 import * as homepods from './homepods.js';
+import * as musicQueueEdit from './musicQueueEdit.js';
 import * as musicLibrary from './musicLibrary.js';
 import { ValidationError } from './helpers.js';
 
@@ -71,9 +72,9 @@ export const titleKey = (s: string) => key(s).replace(/\s*[([].*?[)\]]\s*/g, ' '
 
 /** Fill `length` slots: each slot picks a source by share, an artist in it by weight, then a song of that
  *  artist by weight. A song already in the queue is drawn again; a source that runs dry drops out. */
-export async function assemble(sources: Source[], p: Params, length: number, rand: () => number, first?: Song): Promise<Song[]> {
+export async function assemble(sources: Source[], p: Params, length: number, rand: () => number, first?: Song, exclude: string[] = []): Promise<Song[]> {
   const queue: Song[] = first ? [{ ...first, why: { source: 'requested' } }] : [];
-  const seen = new Set(queue.flatMap((s) => [s.id, `${key(s.artist)}|${titleKey(s.name)}`]));
+  const seen = new Set([...exclude, ...queue.flatMap((s) => [s.id, `${key(s.artist)}|${titleKey(s.name)}`])]);
   const loaded = new Map<Group, Promise<Song[]>>();
   const songsOf = (g: Group) => { if (!loaded.has(g)) loaded.set(g, g.load()); return loaded.get(g)!; };
   const live = sources.map((s) => ({ ...s, groups: [...s.groups] })).filter((s) => s.groups.length && s.share > 0);
@@ -211,7 +212,7 @@ export async function similar(name: string): Promise<{ name: string; match: numb
   return list;
 }
 
-export interface Request { mode: Mode; song_id?: string; artist_id?: string; length?: number }
+export interface Request { mode: Mode; song_id?: string; artist_id?: string; length?: number; exclude?: string[] }
 
 /** Build a queue for a request. `rand` is injectable for tests. */
 export async function build(req: Request, rand: () => number = Math.random): Promise<{ songs: Song[]; note: string }> {
@@ -322,20 +323,32 @@ export async function build(req: Request, rand: () => number = Math.random): Pro
       load: async () => [toSong(r.catalog_id, r.name, r.artist, 0)] })) }];
     note = 'random from his library, unweighted';
   }
-  const songs = await assemble(sources, p, length, rand, first);
+  const songs = await assemble(sources, p, length, rand, first, req.exclude);
   return { songs, note };
 }
 
-/** Build a queue and play it on the HomePods (`play_music`); `dry_run` builds without playing. Answers with
- *  the queue and what the speakers report. */
+// How many songs an addition to the queue playing draws when no length is asked for.
+export const ADD_LENGTH = 15;
+
+/** Build a queue and play it on the HomePods (`play_music`); `dry_run` builds without playing. With `add`
+ *  ('next' or 'end') the songs go into the queue already playing instead of replacing it, drawn without
+ *  anything still to come in it; when nothing is queued they are played as a new queue. Answers with the
+ *  queue and what the speakers report. */
 export async function play(a: Record<string, any>): Promise<string> {
   const t = Date.now();
-  const { songs, note } = await build({ mode: a.mode, song_id: a.song_id, artist_id: a.artist_id, length: a.length });
+  const add = a.add === 'next' || a.add === 'end' ? a.add as 'next' | 'end' : null;
+  const exclude = add ? await musicQueueEdit.upcoming() : [];
+  const { songs, note } = await build({ mode: a.mode, song_id: a.song_id, artist_id: a.artist_id,
+    length: a.length || (add ? ADD_LENGTH : undefined), exclude });
   if (!songs.length) throw new Error(`the ${a.mode} queue came out empty`);
   const list = songs.map((s, i) => `${i + 1}. ${s.artist} — ${s.name}`).join('\n');
   const head = `Queue (${songs.length} songs, ${note}), built in ${((Date.now() - t) / 1000).toFixed(1)}s:\n${list}`;
   if (a.dry_run) return head;
-  const state = await homepods.homepods('play', { song_ids: songs.map((s) => s.id), speakers: a.speakers, value: a.value,
-    why: songs.map((s) => ({ mode: a.mode, ...s.why, rank: s.rank, favorite: s.favorite, skips: s.skips })) });
+  const why = songs.map((s) => ({ mode: a.mode, ...s.why, rank: s.rank, favorite: s.favorite, skips: s.skips }));
+  if (add) {
+    const state = await homepods.homepods('add', { song_ids: songs.map((s) => s.id), speakers: a.speakers, where: add, why });
+    if (!state.startsWith(homepods.NOTHING_QUEUED)) return `${state}\n\n${head.replace(/^Queue/, `Added ${add === 'next' ? 'to play next' : 'to the end'}`)}`;
+  }
+  const state = await homepods.homepods('play', { song_ids: songs.map((s) => s.id), speakers: a.speakers, value: a.value, why });
   return `${state}\n\n${head}`;
 }

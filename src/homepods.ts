@@ -7,8 +7,12 @@ import { fileURLToPath } from 'url';
 import * as appleMusic from './appleMusic.js';
 import * as homeRequests from './homeRequests.js';
 import { getClient } from './client.js';
+import * as musicQueueEdit from './musicQueueEdit.js';
 
-export const OPS = ['status', 'play', 'pause', 'resume', 'next', 'previous', 'volume', 'shuffle', 'repeat', 'seek', 'group', 'ungroup'] as const;
+// homepods.py's answer to `add` when nothing is playing or paused (NOTHING_QUEUED there).
+export const NOTHING_QUEUED = 'Nothing is queued to add to.';
+
+export const OPS = ['status', 'play', 'add', 'pause', 'resume', 'next', 'previous', 'volume', 'shuffle', 'repeat', 'seek', 'group', 'ungroup'] as const;
 export type Op = typeof OPS[number];
 
 const DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'homepods');
@@ -23,6 +27,15 @@ export async function homepods(op: Op, a: Record<string, any>): Promise<string> 
   const args: Record<string, unknown> = { op, speakers: list(a.speakers) };
   let note = '';
   const sources: string[] = [];
+  if (op === 'add') {
+    const ids = list(a.song_ids);
+    if (!ids.length) return 'add needs `song_ids`.';
+    const where = a.where === 'next' ? 'next' : 'end';
+    Object.assign(args, { song_ids: ids, where });
+    const answer = await homeRequests.ask('homepods', args);
+    if (!answer.startsWith('Failed:') && !answer.startsWith(NOTHING_QUEUED)) await logAdd(ids, where, a.why);
+    return answer;
+  }
   if (op === 'play') {
     let ids = list(a.song_ids);
     if (ids.length) sources.push('songs');
@@ -57,6 +70,17 @@ async function logPlay(args: Record<string, unknown>, sources: string[], sourceI
     if (error) throw new Error(error.message);
   } catch (e: any) {
     console.error(`[homepods] logging the play failed: ${e?.message || e}`);
+  }
+}
+
+/** Songs added to the queue go onto its play row (musicQueueEdit.noteAdded). Like the play log, a failure
+ *  to write it does not undo the songs already queued, so it is reported rather than thrown. */
+async function logAdd(ids: string[], where: 'next' | 'end', why?: Record<string, unknown>[]): Promise<void> {
+  try {
+    const songs = (await appleMusic.songInfo(ids)).map((s, i) => (why?.[i] ? { ...s, why: why[i] } : s));
+    await musicQueueEdit.noteAdded(songs, where);
+  } catch (e: any) {
+    console.error(`[homepods] recording the added songs failed: ${e?.message || e}`);
   }
 }
 

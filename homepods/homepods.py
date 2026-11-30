@@ -13,6 +13,7 @@ import os
 import plistlib
 import random
 import sys
+import uuid
 
 import pyatv
 from pyatv.const import DeviceState, RepeatState, ShuffleState
@@ -27,9 +28,9 @@ QUEUE_TYPE_STORE_TRACKLIST = 3
 VERIFY_S = 15
 
 
-def queue_blob(ids, shuffle=False):
+def queue_blob(ids, shuffle=False, play_now=True):
     # PQts is the shuffle mode (MRP ShuffleMode: 0 unknown, 1 off, 3 songs).
-    return plistlib.dumps({'PQty': QUEUE_TYPE_STORE_TRACKLIST, 'PQst': [str(i) for i in ids], 'PQip': True,
+    return plistlib.dumps({'PQty': QUEUE_TYPE_STORE_TRACKLIST, 'PQst': [str(i) for i in ids], 'PQip': play_now,
                            'PQts': 3 if shuffle else 0, 'PQtr': 0, 'PQri': 0}, fmt=plistlib.FMT_BINARY)
 
 
@@ -313,6 +314,60 @@ async def play(sp, names, ids, shuffle, repeat, volumes):
     return '\n'.join([await sp.describe(n) for n in names])
 
 
+NOTHING_QUEUED = 'Nothing is queued to add to.'
+QUEUE_PAGE = 50   # a request for far more than the queue holds is never answered, so it is read in pages
+
+
+async def read_queue(rc):
+    """The leader's queue as it stands, from the song playing on: [(content item id, catalog id)]. The
+    request needs an identifier of its own, or the HomePod never answers it."""
+    out = []
+    while True:
+        msg = messages.create(pb.PLAYBACK_QUEUE_REQUEST_MESSAGE, identifier=str(uuid.uuid4()).upper())
+        r = msg.inner()
+        r.location, r.length, r.includeMetadata, r.artworkWidth, r.artworkHeight = len(out), QUEUE_PAGE, True, -1, 1
+        items = (await rc.protocol.send_and_receive(msg, timeout=5)).inner().playbackQueue.contentItems
+        out += [(c.identifier, str(c.metadata.iTunesStoreIdentifier)) for c in items]
+        if len(items) < QUEUE_PAGE:
+            return out
+
+
+async def add(sp, names, ids, where):
+    """Put songs into the queue playing on the group of names[0] without interrupting it: `next` straight
+    after the song playing (insertion position 0, Apple's Play Next), `end` after the queue's last song
+    (position 0 anchored on that song's content item). Position 1 is Apple's Play Later, which lands after
+    earlier Play Next songs but still ahead of the rest of the queue, and 3, though advertised, is refused.
+    Answers once a read of the queue shows the songs where they were put."""
+    if not ids:
+        raise RuntimeError('add needs song_ids (catalog ids)')
+    if where not in ('next', 'end'):
+        raise RuntimeError('add needs `where`: next or end')
+    leader = sp.leader_of(names[0])
+    p = await sp.atvs[leader].metadata.playing()
+    if p.device_state not in (DeviceState.Playing, DeviceState.Paused) or not p.title:
+        return NOTHING_QUEUED   # not a failure: the caller plays the songs as a new queue instead
+    rc = mrp(sp.atvs[leader])
+    before = await read_queue(rc)
+    opts = {'systemAppPlaybackQueueData': queue_blob(ids, play_now=False), 'playbackQueueInsertionPosition': 0}
+    if where == 'end':
+        opts['insertAfterContentItemID'] = before[-1][0]
+    msg = messages.command(pb.CommandInfo_pb2.InsertIntoPlaybackQueue, **opts)
+    msg.inner().playerPath.client.bundleIdentifier = 'com.apple.Music'
+    resp = (await rc.protocol.send_and_receive(msg)).inner()
+    if resp.sendError != pb.SendError.NoError or resp.handlerReturnStatus:
+        raise RuntimeError(f'{leader} refused the songs: {pb.SendError.Enum.Name(resp.sendError)}, status {resp.handlerReturnStatus}')
+    want = [str(i) for i in ids]
+    for _ in range(SETTLE_S * 2):
+        await asyncio.sleep(0.5)
+        now = [c for _, c in await read_queue(rc)]
+        if len(now) >= len(before) + len(want):
+            at = 1 if where == 'next' else len(now) - len(want)
+            if now[at:at + len(want)] == want:
+                return f'Added {len(want)} song(s) {"to play next" if where == "next" else "to the end of the queue"} ' \
+                       f'on {leader}; {len(now) - 1} still to come.\n' + await sp.describe(leader)
+    raise RuntimeError(f'{leader} accepted the songs but its queue does not show them {where} within {SETTLE_S}s')
+
+
 REPEAT = {'off': RepeatState.Off, 'one': RepeatState.Track, 'all': RepeatState.All}
 SETTLE_S = 6
 
@@ -369,6 +424,8 @@ async def run(args):
         if op == 'play':
             return await play(sp, names, args.get('song_ids') or [], args.get('shuffle'), args.get('repeat'),
                               targets(names, args.get('value'), args.get('level'), args.get('exact')))
+        if op == 'add':
+            return await add(sp, names, args.get('song_ids') or [], args.get('where') or 'end')
         if op == 'group':
             await set_group(sp, names)
             await asyncio.sleep(1.0)

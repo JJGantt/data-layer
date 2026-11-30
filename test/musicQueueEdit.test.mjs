@@ -1,7 +1,7 @@
 // Editing the queue on the HomePods: where the queue has got to, and what a jump leaves.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { position, jumpQueue, LISTEN_LEAD_MS } from '../dist/musicQueueEdit.js';
+import { position, jumpQueue, addedQueue, LISTEN_LEAD_MS } from '../dist/musicQueueEdit.js';
 
 const T0 = Date.parse('2026-11-30T20:00:00Z');
 const at = (s) => new Date(T0 + s * 1000).toISOString();
@@ -31,5 +31,17 @@ describe('jumpQueue', () => {
   });
   test('the song jumped to plays even if it had been removed', () => {
     assert.deepEqual(jumpQueue(play(['a', 'b', 'c'], ['b']), 1).map((s) => s.id), ['b', 'c']);
+  });
+});
+
+describe('addedQueue', () => {
+  const ids = (songs) => songs.map((s) => s.id);
+  const q = ['a', 'b', 'c', 'd'].map((id) => ({ id }));
+  const added = [{ id: 'x' }, { id: 'y' }];
+  test('next goes straight after the song playing, in order', () => {
+    assert.deepEqual(ids(addedQueue(q, 1, added, 'next')), ['a', 'b', 'x', 'y', 'c', 'd']);
+  });
+  test('end goes after the last song', () => {
+    assert.deepEqual(ids(addedQueue(q, 1, added, 'end')), ['a', 'b', 'c', 'd', 'x', 'y']);
   });
 });
