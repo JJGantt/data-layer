@@ -223,7 +223,7 @@ export function endedMessage(r: Row & { note?: string | null }): string {
   const did = `${r.taps} tap${r.taps === 1 ? '' : 's'}${r.typed ? `, typed ${r.typed} time${r.typed === 1 ? '' : 's'}` : ''}`;
   const what = r.note ? ` ("${r.note}")` : '';
   if (r.status === 'done') return `[Handoff ${r.id}] Jared finished${what} (${did}). Look at the screen again to see where it stands, then carry on.`;
-  if (r.status === 'cancelled' && /^expired/.test(r.error || '')) return `[Handoff ${r.id}] The handoff${what} expired with no answer from Jared (${did}). Look at the screen to see whether it was done another way.`;
+  if (r.status === 'cancelled' && /^expired/.test(r.error || '')) return `[Handoff ${r.id}] The handoff${what} expired with no answer from Jared (${did}). Do not ask again until he is back: he picks it up from the session when he is.`;
   if (r.status === 'cancelled') return `[Handoff ${r.id}] Jared cancelled the handoff${what} (${did}). Do not ask again unless he says to.`;
   return `[Handoff ${r.id}] The handoff failed${what}: ${r.error || 'no reason given'} (${did}).`;
 }

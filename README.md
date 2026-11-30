@@ -120,8 +120,10 @@ dies with the agent), so restart it with `bin/restart-handoff-agent`, which wait
 
 **A handoff nobody answers expires** 30 minutes (`HANDOFF_EXPIRE_MS`) after its last activity: when it
 opened (or left the queue), his last action on it, or his last input through a screen share of the Mac
-(`active_at`, which the screen agent writes and counts in `taps` / `typed`). It is cancelled with `expired: …`, its session is told like any other
-end, and the expiry is counted as an occurrence. Screenshots are not activity, so the fresh ones taken at
+(`active_at`, which the screen agent writes and counts in `taps` / `typed`). It is cancelled with `expired: …` and the expiry is counted as an occurrence,
+but its session is NOT told: a follow-up starts a turn, a session woken by "expired" asks again, and with
+him away that repeats every 30 minutes, each turn re-reading the whole conversation. The session hears
+from him when he is back; the tool description tells it never to re-ask on its own. Screenshots are not activity, so the fresh ones taken at
 start never keep a forgotten handoff alive. The timer is held in memory per handoff and re-armed at start.
 
 **A session has one ask open at a time.** A new `request_handoff` from a session cancels its earlier asks

@@ -304,7 +304,9 @@ const shown = new Map<string, { full: Rect; rect: Rect; png: Buffer }>();
 // A HANDOFF HE NEVER ANSWERS EXPIRES: an open handoff is a start that needs an end, and one left for hours
 // is re-screenshotted on every restart and keeps a session asleep for nothing. EXPIRE_MS after its last
 // ACTIVITY — when it opened, or the last thing he did on it (a handoff_actions row) — it is cancelled as
-// expired, its session is told, and that is counted. A screenshot is not activity: the agent takes one of
+// expired and that is counted. Its session is NOT told: a follow-up starts a turn, a session that wakes to
+// "expired" asks again, and with him away that repeats every EXPIRE_MS, each wake re-reading the whole
+// conversation. The ask is his to pick up; the session hears from him when he is back. A screenshot is not activity: the agent takes one of
 // every open handoff when it starts, and counting those would keep a forgotten one alive forever.
 // A timer held for that moment: the clock is the event here.
 const EXPIRE_MS = Number(process.env.HANDOFF_EXPIRE_MS || 30 * 60_000);
@@ -329,7 +331,7 @@ async function expire(handoff: string): Promise<void> {
   console.warn(`[handoff] ${handoff} expired: no answer in ${Math.round(idle / 60_000)} min`);
   await getClient().from('handoffs').update({ status: 'cancelled', error: `expired: no answer in ${Math.round(EXPIRE_MS / 60_000)} min`,
     suggest: null, updated_at: new Date().toISOString() }).eq('id', handoff);
-  await tellSession(handoff);
+  await tellSession(handoff, false, false);
 }
 
 /**
@@ -511,14 +513,14 @@ function nudge(handoff: string): void {
  *  end passes through here, so it is also where the next queued ask on that screen opens. An end the
  *  session made itself (`bySession`: it asked again, or closed it on seeing the step done) is not sent
  *  back to it. */
-async function tellSession(handoff: string, bySession = false): Promise<void> {
-  try { await told(handoff, bySession); }
+async function tellSession(handoff: string, bySession = false, wake = true): Promise<void> {
+  try { await told(handoff, bySession, wake); }
   finally {
     const { data } = await getClient().from('handoffs').select('target').eq('id', handoff).maybeSingle();
     if (data) await promote(data.target).catch((e: any) => console.error(`[handoff] opening the next queued handoff after ${handoff} failed: ${e.message}`));
   }
 }
-async function told(handoff: string, bySession: boolean): Promise<void> {
+async function told(handoff: string, bySession: boolean, wake: boolean): Promise<void> {
   await closeTerminalOf(handoff);
   shown.delete(handoff);
   clearTimeout(expiries.get(handoff)); expiries.delete(handoff);
@@ -528,6 +530,7 @@ async function told(handoff: string, bySession: boolean): Promise<void> {
   if (error || !r) { console.error(`[handoff] ${handoff} ended but could not be read to tell its session: ${error?.message}`); return; }
   if (!r.session) return;   // a caller with no session waited on the row itself
   if (r.driver === 'session' || bySession) return;   // the session ended it itself and already knows
+  if (!wake) return;   // expired unanswered: see EXPIRE_MS
   const sent = await followUp(endedMessage(r), r.session).catch((e: any) => ({ ok: false as const, error: String(e.message || e) }));
   if (!sent.ok) console.error(`[handoff] ${handoff} ended (${r.status}) but session ${r.session} was not told: ${sent.error}`);
 }
