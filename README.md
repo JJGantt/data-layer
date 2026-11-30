@@ -390,6 +390,30 @@ it, the same way `priority` does and for a sharper reason: a wrong guess here wa
 nothing on any surface says a guess was made. The hub's `POST /api/todos/alarm` is the same switch
 from the other side.
 
+### A reminder can wait on a place instead of a time
+
+"Remind me to get eggs when I leave the old house" is a list item with **no `due`** and a place on it:
+`place_event` (`arrive` / `leave`), `place_lat`/`place_lon`, `place_radius_m` (150 unless given) and
+`place_label` (00233). `add_to_list` takes `place` (an address or business name, `here`, or `lat,lon`) with
+`place_event`; `lists.resolvePlace` looks the place up through Apple Maps `/search` near his newest fix and
+the answer names the address it matched.
+
+Nothing in data-layer fires it. The `place_reminders` trigger on `location_points` (status-hub
+`docs/LOCATION.md`) checks each pending one as every point lands and, when the condition is met, sets the
+item's `due` (and `scheduled_at`) to that moment and stamps `place_fired_at`. From then on it is an ordinary
+dated item: the hub's due scheduler sees the change within a second and pushes it.
+
+- **arrive** fires on the first point inside the circle whose accuracy is no wider than the circle.
+- **leave** fires on the phone's iOS `depart` visit row at the place, or on a point clearly outside (its
+  error bar clear of the circle) after one inside (`place_armed_at`). A leave needs the inside point first,
+  or every point from elsewhere would fire it.
+
+The phone sends points on iOS visits and on roughly 500 m of movement (LOCATION.md), so a leave fires
+within a few hundred metres to a kilometre of driving away, and a stop too short for iOS to call a visit
+arms only if a point landed inside the circle during it: the drive in usually leaves one, and opening the
+hub app or the watch app there always does. `get_due` lists the pending ones under "Waiting on a place";
+every list line prints the condition. Tests: `test/db/place-reminders.test.mjs`.
+
 ## Pins are a set, released only by hand
 
 `desk_pins` holds one row per pinned CONVERSATION (`claude_session_id`, else the row id) with when it

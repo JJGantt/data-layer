@@ -1,6 +1,7 @@
 import { getClient } from './client.js';
 import { now, toEastern, uuid, ValidationError } from './helpers.js';
 import { hubBase } from './images.js';
+import { geocode, placesFor, placeKey, placeText } from './places.js';
 
 // Lists hold every kind of item, dated or not. There is no separate reminders table any more (see
 // migration 00056): a "reminder" is just an item with a `due`, and the scheduler fires anything dated
@@ -56,6 +57,15 @@ export interface ListItem {
   // after its moment by completing it, where an alarm rings until it is stopped (00173).
   timer: boolean;
   series_id: string | null;  // set on every occurrence one scheduling request produced
+  // A PLACE REMINDER (00233): no due, and a circle to arrive at or leave. The `place_reminders` trigger on
+  // location_points sets `due` the moment a point meets it, and from then on it is an ordinary dated item.
+  place_event?: PlaceEvent | null;
+  place_lat?: number | null;
+  place_lon?: number | null;
+  place_radius_m?: number | null;
+  place_label?: string | null;
+  place_armed_at?: string | null;
+  place_fired_at?: string | null;
   // When it was DONE. Null means outstanding. A timestamp rather than a flag because the score needs
   // to know how late it was, and a boolean beside the time is a field that can contradict it.
   completed_at: string | null;
@@ -305,6 +315,41 @@ export function isExpired(i: ListItem, nowLocal: string): boolean {
   return late <= nowLocal;
 }
 
+export type PlaceEvent = 'arrive' | 'leave';
+export const PLACE_EVENTS: PlaceEvent[] = ['arrive', 'leave'];
+export interface PlaceTrigger { event: PlaceEvent; lat: number; lon: number; radius_m: number; label: string }
+const PLACE_RADIUS_M = 150;
+const HERE_MAX_ACC = 50;          // metres; 'here' needs a GPS-grade fix
+const HERE_MAX_AGE = 30 * 60e3;   // and a recent one
+
+/**
+ * Where a place reminder points, from what he said: 'here' (his newest GPS-grade fix), 'lat,lon', or an
+ * address / place name, looked up with Apple Maps near where he is. Returns the trigger with the address
+ * Apple matched as its label, so the caller can say which place it took.
+ */
+export async function resolvePlace(where: string, event: string, radius?: number): Promise<PlaceTrigger> {
+  if (!PLACE_EVENTS.includes(event as PlaceEvent)) throw new ValidationError(`place_event must be one of ${PLACE_EVENTS.join(', ')}`);
+  const radius_m = radius == null ? PLACE_RADIUS_M : Number(radius);
+  if (!(radius_m >= 50 && radius_m <= 5000)) throw new ValidationError('place_radius_m must be between 50 and 5000 metres');
+  const q = String(where ?? '').trim();
+  if (!q) throw new ValidationError('place is empty');
+  const { data, error } = await getClient().from('location_points').select('lat,lon,h_acc,at')
+    .lte('h_acc', HERE_MAX_ACC).order('at', { ascending: false }).limit(1);
+  if (error) throw new Error(`location read failed: ${error.message}`);
+  const last = data?.[0] as { lat: number; lon: number; at: string } | undefined;
+  if (/^(here|current location|where i am)$/i.test(q)) {
+    if (!last || Date.now() - new Date(last.at).getTime() > HERE_MAX_AGE) {
+      throw new ValidationError("no GPS fix from the last 30 minutes, so 'here' is unknown; give the address instead");
+    }
+    const named = (await placesFor([last]))?.get(placeKey(last.lat, last.lon));
+    return { event: event as PlaceEvent, lat: last.lat, lon: last.lon, radius_m, label: placeText(named) || `${last.lat.toFixed(5)},${last.lon.toFixed(5)}` };
+  }
+  const ll = /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/.exec(q);
+  if (ll) return { event: event as PlaceEvent, lat: Number(ll[1]), lon: Number(ll[2]), radius_m, label: q };
+  const g = await geocode(q, last);
+  return { event: event as PlaceEvent, lat: g.lat, lon: g.lon, radius_m, label: g.address };
+}
+
 export interface AddOpts {
   title?: string;
   due?: string;
@@ -316,6 +361,8 @@ export interface AddOpts {
   repeat_every?: string;
   /** Last date a series occurrence may fall on. Defaults to SERIES_DEFAULT_HORIZON_DAYS out. */
   repeat_until?: string;
+  /** Fire on arriving at / leaving a place instead of at a time (resolvePlace). Excludes `due`. */
+  place?: PlaceTrigger;
 }
 
 /**
@@ -337,6 +384,7 @@ export async function addItem(listId: string, text: string, opts: AddOpts = {}):
 
   // A recurrence with no first occurrence has nothing to recur from, so it is only read alongside a
   // due — anything else is a one-off however it was asked for.
+  if (opts.place && opts.due) throw new ValidationError('give due OR place, not both: a place reminder gets its moment when the place condition is met');
   const due = opts.due ? normalizeDue(opts.due) : null;
   const every = due ? (opts.repeat_every?.trim() || '') : '';
   const occurrences = every
@@ -353,6 +401,10 @@ export async function addItem(listId: string, text: string, opts: AddOpts = {}):
     id: uuid(), list_id: list.id, text, title,
     due, scheduled_at: due, priority, alarm, timer, series_id: seriesId,
     deleted: false, created: n, updated: n,
+    ...(opts.place ? {
+      place_event: opts.place.event, place_lat: opts.place.lat, place_lon: opts.place.lon,
+      place_radius_m: opts.place.radius_m, place_label: opts.place.label,
+    } : {}),
   }));
   const { data } = await sb.from('list_items').insert(rows).select();
   const made = (data ?? []) as ListItem[];
@@ -704,12 +756,22 @@ export function itemLabel(i: ListItem): string {
   return (i.title && i.title.trim()) || i.text;
 }
 
+/** A place reminder's condition, as a reader needs it: waiting on it, or already fired by it. */
+export function placeNote(i: ListItem): string {
+  if (!i.place_event) return '';
+  const verb = i.place_event === 'leave' ? 'leaving' : 'arriving at';
+  if (i.place_fired_at) return ` (fired on ${verb} ${i.place_label})`;
+  const armed = i.place_event === 'leave' && i.place_armed_at ? ', seen there' : '';
+  return ` (when ${verb} ${i.place_label}${armed})`;
+}
+
 /** One item as get_lists prints it: label, flags, id, and its body when it has one. */
 export function formatItemLine(i: ListItem): string { return line(i); }
 
 function line(i: ListItem, withList = false): string {
   const where = withList ? ` [${i.list_name}]` : '';
   const due = i.due ? ` (due: ${i.due})` : '';
+  const place = placeNote(i);
   const flag = i.priority > 0 ? ' [important]' : i.priority < 0 ? ' [exempt]' : '';
   // Stated, because it is the one property that changes what an item DOES rather than what it is
   // worth — a reader who cannot see it cannot tell which dated items will ring.
@@ -718,7 +780,7 @@ function line(i: ListItem, withList = false): string {
   const series = i.series_id ? ` [series: ${i.series_id.slice(0, 8)}]` : '';
   const n = (i.recordings || []).length;
   const recs = n ? ` [${n} recording${n > 1 ? 's' : ''}]` : '';
-  const head = `- ${itemLabel(i)}${where}${due}${flag}${rings}${done}${series}${recs}  [id: ${i.id.slice(0, 8)}]`;
+  const head = `- ${itemLabel(i)}${where}${due}${place}${flag}${rings}${done}${series}${recs}  [id: ${i.id.slice(0, 8)}]`;
   // Each recording on its own line with the id remove_recording / restore_recording take, so a caller
   // can tell takes apart by when they were saved and how long they are.
   const dur = (r: Recording) => r.dur != null ? `, ${Math.round(r.dur)}s` : '';
@@ -751,7 +813,15 @@ export function formatListItems(items: ListItem[], list: List, path: List[] = []
 }
 
 /** The cross-list dated view. Says which list each item is on, since they come from all of them. */
-export function formatDueItems(items: ListItem[]): string {
-  if (!items.length) return 'Nothing has a due date.';
-  return `**Due** (${items.length} items):\n${items.map(i => line(i, true)).join('\n')}`;
+/** Place reminders still waiting on their place: reminders with no due yet, so dueItems cannot see them. */
+export async function pendingPlaceItems(): Promise<ListItem[]> {
+  const { data, error } = await getClient().from('list_items').select('*')
+    .eq('deleted', false).is('completed_at', null).not('place_event', 'is', null).is('place_fired_at', null).order('created');
+  if (error) throw new Error(`place reminders read failed: ${error.message}`);
+  return (data ?? []) as ListItem[];
+}
+
+export function formatDueItems(items: ListItem[], waiting: ListItem[] = []): string {
+  const dated = items.length ? `**Due** (${items.length} items):\n${items.map(i => line(i, true)).join('\n')}` : 'Nothing has a due date.';
+  return waiting.length ? `${dated}\n\n**Waiting on a place** (${waiting.length}):\n${waiting.map(i => line(i, true)).join('\n')}` : dated;
 }

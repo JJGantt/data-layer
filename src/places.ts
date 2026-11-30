@@ -1,5 +1,6 @@
 import { createSign } from 'node:crypto';
 import { getClient } from './client.js';
+import { ValidationError } from './helpers.js';
 
 // Human names for positions, from the Apple Maps Server API: the street address at a spot and, when Apple
 // knows one there, the business or landmark. Used by `get_location` so an answer says "at Publix on Beach
@@ -66,6 +67,22 @@ async function call(path: string, params: Record<string, string>): Promise<any> 
   const r = await fetch(`${API}${path}?${new URLSearchParams(params)}`, { headers: { Authorization: `Bearer ${await accessToken()}` } });
   if (!r.ok) throw new Error(`Apple Maps ${path}: HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
   return r.json();
+}
+
+/** An address or place name as coordinates, for a reminder tied to a place. `near` biases the search toward
+ *  where he is, so 'the Publix on Beach' finds the local one. Throws when Maps is not configured or finds nothing. */
+export async function geocode(q: string, near?: { lat: number; lon: number }): Promise<{ lat: number; lon: number; address: string }> {
+  if (!configured()) throw new Error('Apple Maps credentials are not set on this machine: cannot look up a place');
+  const params: Record<string, string> = { q, lang: 'en-US' };
+  if (near) params.searchLocation = `${near.lat},${near.lon}`;
+  // /search takes addresses and business names alike, ranked near `searchLocation`; /geocode is addresses only
+  // and will match 'Publix on Beach Blvd' to a Publix Road in another town.
+  let hit = (await call('/search', params)).results?.[0];
+  if (!hit?.coordinate) hit = (await call('/geocode', params)).results?.[0];
+  if (!hit?.coordinate) throw new ValidationError(`no place found for "${q}"; give a fuller address`);
+  const lines: string[] = hit.formattedAddressLines ?? [];
+  const address = [hit.poiCategory ? hit.name : null, lines.join(', ') || hit.name].filter(Boolean).join(', ').replace(/\s+/g, ' ');
+  return { lat: hit.coordinate.latitude, lon: hit.coordinate.longitude, address };
 }
 
 /** Ask Apple what is at one point. */
