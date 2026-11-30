@@ -7,6 +7,8 @@
 import { getClient } from './client.js';
 import * as appleMusic from './appleMusic.js';
 import * as lastfm from './lastfm.js';
+import * as homepods from './homepods.js';
+import { ValidationError } from './helpers.js';
 
 export const MODES = ['song', 'artist', 'artist_similar', 'library', 'discover', 'mix', 'random'] as const;
 export type Mode = typeof MODES[number];
@@ -197,7 +199,7 @@ export interface Request { mode: Mode; song_id?: string; artist_id?: string; len
 
 /** Build a queue for a request. `rand` is injectable for tests. */
 export async function build(req: Request, rand: () => number = Math.random): Promise<{ songs: Song[]; note: string }> {
-  if (!MODES.includes(req.mode)) throw new Error(`unknown mode ${req.mode}`);
+  if (!MODES.includes(req.mode)) throw new ValidationError(`unknown mode ${req.mode}; one of ${MODES.join(', ')}`);
   const p = await params();
   const length = Math.max(1, Math.round(req.length || p.length));
   const [lib, skips] = await Promise.all([libraryRows(), skipCounts()]);
@@ -261,10 +263,10 @@ export async function build(req: Request, rand: () => number = Math.random): Pro
   const ls = p.library_share;
   let sources: Source[] = [], first: Song | undefined, note = '';
   if (req.mode === 'song') {
-    if (!req.song_id) throw new Error('mode song needs song_id, a catalog song id');
+    if (!req.song_id) throw new ValidationError('mode song needs song_id, a catalog song id from apple_music');
     const sf = await appleMusic.storefront();
     const s = (await appleMusic.call('GET', `/v1/catalog/${sf}/songs/${encodeURIComponent(req.song_id)}`, { include: 'artists' })).data?.[0];
-    if (!s) throw new Error(`no catalog song ${req.song_id}`);
+    if (!s) throw new ValidationError(`no catalog song ${req.song_id}`);
     const artist = s.attributes.artistName as string;
     const appleId = s.relationships?.artists?.data?.[0]?.id;
     first = toSong(String(s.id), s.attributes.name, artist, 0);
@@ -274,10 +276,10 @@ export async function build(req: Request, rand: () => number = Math.random): Pro
       { share: (1 - a) * ls, groups: like.lib }, { share: (1 - a) * (1 - ls), groups: like.out }];
     note = `around "${s.attributes.name}" by ${artist}`;
   } else if (req.mode === 'artist' || req.mode === 'artist_similar') {
-    if (!req.artist_id) throw new Error(`mode ${req.mode} needs artist_id, a catalog artist id`);
+    if (!req.artist_id) throw new ValidationError(`mode ${req.mode} needs artist_id, a catalog artist id from apple_music search`);
     const sf = await appleMusic.storefront();
     const a = (await appleMusic.call('GET', `/v1/catalog/${sf}/artists/${encodeURIComponent(req.artist_id)}`)).data?.[0];
-    if (!a) throw new Error(`no catalog artist ${req.artist_id}`);
+    if (!a) throw new ValidationError(`no catalog artist ${req.artist_id}`);
     const name = a.attributes.name as string;
     sources = [{ share: req.mode === 'artist' ? 1 : p.artist_similar_share, groups: [catalogGroup(name, 1, String(a.id))] }];
     if (req.mode === 'artist_similar') {
@@ -301,4 +303,17 @@ export async function build(req: Request, rand: () => number = Math.random): Pro
   }
   const songs = await assemble(sources, p, length, rand, first);
   return { songs, note };
+}
+
+/** Build a queue and play it on the HomePods (`play_music`); `dry_run` builds without playing. Answers with
+ *  the queue and what the speakers report. */
+export async function play(a: Record<string, any>): Promise<string> {
+  const t = Date.now();
+  const { songs, note } = await build({ mode: a.mode, song_id: a.song_id, artist_id: a.artist_id, length: a.length });
+  if (!songs.length) throw new Error(`the ${a.mode} queue came out empty`);
+  const list = songs.map((s, i) => `${i + 1}. ${s.artist} — ${s.name}`).join('\n');
+  const head = `Queue (${songs.length} songs, ${note}), built in ${((Date.now() - t) / 1000).toFixed(1)}s:\n${list}`;
+  if (a.dry_run) return head;
+  const state = await homepods.homepods('play', { song_ids: songs.map((s) => s.id), speakers: a.speakers, value: a.value });
+  return `${state}\n\n${head}`;
 }

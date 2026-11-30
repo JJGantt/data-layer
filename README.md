@@ -54,6 +54,7 @@ both call, which is why the MCP and the API can never disagree about what a writ
 | `ytParse.ts` | YouTube's renderer JSON, old and new shapes, flattened to rows; shared by the two above |
 | `tvGuide.ts` | the bedroom TV's TV Guide (`tv_guide`, tables `tv_shelves` and `tv_shelf_items`): titled shelves of items, read by the TV through the hub's `/api/tv/guide`; google-tv `docs/GUIDE.md` |
 | `catalog.ts` | what is streaming where (`catalog`), from JustWatch, with Android TV deep links |
+| `musicQueue.ts` | `play_music`: builds a queue by weighted draws (library, favorites, Last.fm similarity, popularity, skips) and plays it on the HomePods; `musicLibrary.ts` keeps the library copy it reads, `lastfm.ts` the similarity. § The queue builder |
 | `appleMusic.ts` | his Apple Music account (`apple_music`): library, playlists, recent plays, the HomePod play log, catalog search, artists' top songs and albums, recommendations, and adding songs, albums, favorites and playlists; needs the `APPLE_MUSIC_*` variables (§ Apple Music) |
 | `homeRequests.ts` | reads only a machine at home can answer (table `home_requests`): any machine asks, the Pi answers, the Mac if the Pi does not |
 | `tvHome.ts` | the bedroom TV's home-network end (the Pi, the Mac as fallback): power over Wake-on-LAN and adb, remote keys over adb, and a wake before `open` / `launch` / `input` |
@@ -313,10 +314,9 @@ repeat what was played for him lately; Apple's `recent` cannot serve that, becau
 own repeats and has no times. A failed write is logged as an error and does not fail the play, since
 the music is already on.
 
-**How a pick is chosen** lives in the `homepods` tool description (PICKING MUSIC in `mcp.ts`): recent
-plays only as what to avoid, never an artist's top songs (apple_music `artist` lists them), artists
-beyond his library, and nothing from `played` in the last few weeks. Those words are the whole
-mechanism; change them there.
+**How music is chosen** is `play_music` (`src/musicQueue.ts`, § The queue builder below). The
+`homepods` description sends the model there whenever he asks for music without naming exactly what to
+play.
 
 **Addresses** are cached in `~/.cache/homepods.json`: probing known addresses takes about 0.1 s, a
 multicast scan 3 s. A scan runs when the cache is empty, a cached speaker does not answer, or a speaker
@@ -610,10 +610,28 @@ The API refuses (401) every delete, removal from a playlist and rename in a libr
 allows is a rating, so `unfavorite` works there. The rest of the removals go through the Mac's Music app
 (below). It cannot play anything; playback is the `homepods` tool (§ The HomePods).
 
-Besides the library, it reads three catalog views for choosing music: `artist` (an artist's top songs,
-full albums and similar artists, `/v1/catalog/{sf}/artists/{id}/view/…`), `album` (an album's tracks)
-and `for_you` (`/v1/me/recommendations`). The API has no play counts; the Music app on the Mac does, but
-nothing reads them yet.
+Besides the library, it reads three catalog views: `artist` (an artist's songs in Apple's popularity
+order, full albums and Apple's similar artists, `/v1/catalog/{sf}/artists/{id}/view/…`), `album` (an
+album's tracks) and `for_you` (`/v1/me/recommendations`).
+
+## The queue builder
+
+`play_music` (`src/musicQueue.ts`) turns the shape of a request (`mode`: song, artist, artist_similar,
+library, discover, mix, random) into a queue by weighted random draws made in code, then plays it through
+`homepods`. The design and the decisions behind each weight are `docs/MUSIC-PICKING.md`; the numbers are
+one row, `music_settings` (migration 00230), read on every build, so tuning is an update to that row.
+
+What it reads, all in Supabase:
+
+| table | what | filled by |
+|---|---|---|
+| `music_library` | his library, one row per song with a catalog id; `favorite` = in Favorite Songs | `musicLibrary.sync()`: a full read, ~136 Apple calls, several minutes |
+| `music_artists` | per artist: Apple's popularity order (`ranking`) and Last.fm similar artists (`similar_artists`), each refetched after 30 days | on demand; `musicQueue.warm()` fetches every library artist's order up front |
+| `music_skips` | skips per song, the only penalty | the HomePod listener (not built yet; empty until then) |
+
+A Last.fm name becomes an Apple artist only on an exact name match (case and accents aside); an artist
+with no such match drops out of the draw. Modes that need similarity (song, artist_similar, discover, mix)
+fail without `LASTFM_API_KEY` (`src/lastfm.ts`).
 
 | variable | value |
 |---|---|

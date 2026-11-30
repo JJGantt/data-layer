@@ -1,7 +1,7 @@
 # Music picking: the design being worked out
 
-Not built yet. The PICKING MUSIC text in the `homepods` tool description (`src/mcp.ts`) predates this and
-contradicts it (it skips recent plays and bans each artist's top songs); it is to be replaced, not tuned.
+Built: `play_music` (`src/musicQueue.ts`, README § The queue builder). Not built: the HomePod listener
+(skips), instructions loaded from the database, and the library resync schedule.
 
 ## Decided
 
@@ -17,8 +17,17 @@ contradicts it (it skips recent plays and bans each artist's top songs); it is t
   tilt is a parameter.
 - **No artificial repetition control.** The weighted randomness spreads plays; hearing a song again is
   fine.
-- **Skips lower a song's weight**, gently at first and more with each repeat skip, combined with its rank
-  weight. Artist-level weights are possible; whether skips feed them is open.
+- **Skips are the only penalty**, building up: one barely matters, about ten make a song very unlikely
+  (`exp(-(skips/skip_scale)^2)`, `skip_scale` 5). Nothing is penalised for having been played, and a
+  popular song is never penalised or banned: popularity is a moderate boost
+  (`(1 + rank/rank_scale)^-rank_exponent`, 10 and 0.7: the top song is about 5x the 100th).
+- **Favorites** are his Apple Music Favorite Songs only (not the Spotify playlists).
+- **Queue length 50.** When it ends, Apple's autoplay taking over is fine.
+- **A song asked for**: it plays first, its artist comes back about every fourth song (20%), and of the
+  rest 70% is from his library and 30% is not, all weighted by similarity to that artist.
+- **An artist asked for**: only that artist.
+- **Representation**: an artist's weight in library draws is the square root of its song count, with
+  favorites counted `favorite_multiplier` times.
 - **Command shapes** (his phrasing, to be refined):
   - "play something random" / "random stuff from my library": no weighting at all.
   - "play something from my library": weighted, library only.
@@ -41,6 +50,10 @@ contradicts it (it skips recent plays and bans each artist's top songs); it is t
 - HomePod plays do not appear to update the Mac Music app's play count (one song checked).
 
 ## Open
+
+- `artist_similar_share` (0.5) and `favorite_multiplier` (2) are placeholders he has not set.
+- Requests by mood or genre ("something upbeat") have no mode yet.
+- Similarity is artist to artist; Last.fm `track.getSimilar` could weigh by the requested song itself.
 
 - The HomePod listener on the Pi: log every track change (who caused it does not matter), how far in it
   was, pauses and volume changes, to derive skips. Untested; pyatv push updates are the mechanism.

@@ -183,7 +183,7 @@ export async function run(op: Op, a: Record<string, any>): Promise<string> {
     const base = `/v1/catalog/${await storefront()}/artists/${encodeURIComponent(a.id)}/view`;
     const [top, albums, similar] = await Promise.all([
       pages(`${base}/top-songs`, 20, 0, 20), pages(`${base}/full-albums`, 100, 0, 25), pages(`${base}/similar-artists`, 20, 0, 20)]);
-    return [list('Top songs (its most played: the hits)', top.items, top.more, 0),
+    return [list('Songs, most popular first', top.items, top.more, 0),
       list('Albums', albums.items, albums.more, 0),
       list('Similar artists', similar.items, similar.more, 0)].join('\n\n');
   }
