@@ -632,7 +632,8 @@ through `music_skip()` (migration 00232), which the queue builder weighs. Nothin
   beats `worker_presence` 'homepod-listener-pi' every 60 s. The Mac's `com.jaredgantt.homepod-listener`
   (plist in `launchd/`) runs `--fallback`: connected the whole time, writing only while that beat is older
   than 3 minutes, and logging an error each time it does. Both beat the responder as `homepod-listener`.
-  Measured on the Pi: see below.
+- **Cost on the Pi**: 78 MB resident, no CPU at idle (the speakers push); a lost connection reconnects
+  after 5 s, doubling to 5 minutes.
 
 ## The queue builder
 

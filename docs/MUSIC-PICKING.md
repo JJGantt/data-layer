@@ -1,7 +1,8 @@
 # Music picking: the design being worked out
 
-Built: `play_music` (`src/musicQueue.ts`, README § The queue builder). Not built: the HomePod listener
-(skips) and instructions loaded from the database.
+Built: `play_music` (`src/musicQueue.ts`, README § The queue builder) and the HomePod listener (README § The
+HomePod listener), which records every play, skip and volume change. Not built: instructions loaded from
+the database.
 
 ## Decided
 
@@ -55,6 +56,4 @@ Built: `play_music` (`src/musicQueue.ts`, README § The queue builder). Not buil
 - Requests by mood or genre ("something upbeat") have no mode yet.
 - Similarity is artist to artist; Last.fm `track.getSimilar` could weigh by the requested song itself.
 
-- The HomePod listener on the Pi: log every track change (who caused it does not matter), how far in it
-  was, pauses and volume changes, to derive skips. Untested; pyatv push updates are the mechanism.
 - How the artist is chosen, how strong each weight is, and how skips decay.
