@@ -96,6 +96,16 @@ caller with no `HUB_SESSION_ID` (no session to wake) still waits for the end.
 | `mac-chrome` | his Chrome, found by pid (the main `Google Chrome` process with no `--user-data-dir`, since an on-demand second Chrome can be running and AppleScript's "Google Chrome" may mean either) and raised with `hands activate`, on the tab the requesting session's Chrome tools touched last (selected in that Chrome by pid, `hands chrome-tab`) (claude-config `chrome-tabs` record); with no record, its front window | the same |
 | `pi-browser` | the Pi's automation browser, over CDP on :9223 | data-http on the Pi (`HOME_AGENT=1` turns it on; `HANDOFF_TARGETS` overrides) |
 
+**A handoff carries its framing, or it is refused** (`framingError`): a `region`, or on the Pi a
+`selector`. The one exception is `mac-screen` with no `app`, a system dialog the agent frames itself. The
+session takes the screen to his step first (navigates, fills what it knows, clicks through to the
+payment or the sign-in) and frames that step from a fresh screenshot. Without the rule a session hands
+him the whole display, notification banners included, on whatever page it happened to be on.
+
+"Pull up X" from him is a handoff too: he is rarely at the Mac when he says it, so a page opened there
+with `open` is in front of nobody. claude-config `mac/bin/open-guard` refuses that `open` at the moment
+a session tries it.
+
 **He starts on the part that matters, and can pinch out to the rest.** Each screenshot is the whole
 display (Mac) or viewport (Pi), stored as `full_image`, with `focus`: the session's `region` (fractions
 of the screen or page) or, on the Pi, `selector` (that element plus a 24 px margin, followed as the
@@ -653,6 +663,9 @@ through `music_skip()` (migration 00232), which the queue builder weighs. Nothin
 - **A skip** is `next` with more than 10 s of the song left. Time paused does not count as heard. The
   rules are `Tracker` and `skipped`, tested by `homepods/test_listener.py`
   (`homepods/.venv/bin/python -m unittest homepods/test_listener.py`; CI has no pyatv, so run it by hand).
+- **One row per song**: a song with an open row (from before a restart, or recorded by a speaker that
+  was briefly on its own while its group's leader was unreachable) is continued, not opened again, and a
+  speaker that rejoins a group drops its own record of the song to the leader.
 - **pyatv holds listeners weakly**: a listener object nothing else references is collected and no event
   ever arrives, with no error. `Listener.listeners` keeps them alive.
 - **Where it runs**: the Pi's `homepod-listener.service` (unit file in `homepods/`) is the primary and

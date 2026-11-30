@@ -110,14 +110,29 @@ export interface Framing {
   suggest?: { label: string; text: string }[];
 }
 
+/** Why a handoff's framing is refused, or null when it is fine. He may be reading it on a watch, so every
+ *  handoff names the part of the screen his step is in: a `region` (or a `selector` on the Pi's browser).
+ *  The one exception is `mac-screen` with no `app`, which is a system dialog the agent frames by itself. */
+export function framingError(target: string, f: Framing): string | null {
+  const reg = f.region;
+  if (reg && ![reg.x, reg.y, reg.w, reg.h].every((v) => typeof v === 'number' && v >= 0 && v <= 1)) {
+    return 'region is {x, y, w, h}, each a fraction 0-1 of the screen (Mac) or page (browser)';
+  }
+  if (reg && (reg.w <= 0 || reg.h <= 0)) return 'region needs a width and height above 0';
+  if (reg || (target === 'pi-browser' && f.selector) || (target === 'mac-screen' && !f.app)) return null;
+  return 'Not handed over: give `region` (' + (target === 'pi-browser' ? 'or `selector`' : 'fractions of the screen')
+    + ') framing only the part his step is in, judged from a screenshot you just took. Before that, do every step '
+    + 'you can yourself (navigate to the page, fill what you know, click through to the step only he can do) '
+    + 'so the screen already shows his step.';
+}
+
 export async function requestHandoff(target: string, note: string, f: Framing = {}): Promise<string> {
   if (!(TARGETS as readonly string[]).includes(target)) {
     throw new ValidationError(`target must be one of ${TARGETS.join(', ')}`);
   }
+  const bad = framingError(target, f);
+  if (bad) throw new ValidationError(bad);
   const reg = f.region;
-  if (reg && ![reg.x, reg.y, reg.w, reg.h].every((v) => typeof v === 'number' && v >= 0 && v <= 1)) {
-    throw new ValidationError('region is {x, y, w, h}, each a fraction 0-1 of the screen (Mac) or page (browser)');
-  }
   const suggest = (f.suggest || []).filter((v) => v && typeof v.text === 'string' && v.text)
     .slice(0, 8).map((v) => ({ label: String(v.label || v.text).slice(0, 40), text: v.text.slice(0, 500) }));
   const sid = process.env.HUB_SESSION_ID;
