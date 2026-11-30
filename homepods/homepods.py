@@ -332,6 +332,15 @@ async def read_queue(rc):
             return out
 
 
+def placed(queue, want, where):
+    """Whether `want` sits in `queue` (catalog ids, the song playing first) where it was put: `next` straight
+    after the song playing, or already playing if the song changed meanwhile; `end` as the last songs."""
+    n = len(want)
+    if where == 'end':
+        return queue[-n:] == want
+    return any(queue[i:i + n - k] == want[k:] for k in range(n) for i in (0, 1))
+
+
 async def add(sp, names, ids, where):
     """Put songs into the queue playing on the group of names[0] without interrupting it: `next` straight
     after the song playing (insertion position 0, Apple's Play Next), `end` after the queue's last song
@@ -359,12 +368,13 @@ async def add(sp, names, ids, where):
     want = [str(i) for i in ids]
     for _ in range(SETTLE_S * 2):
         await asyncio.sleep(0.5)
-        now = [c for _, c in await read_queue(rc)]
-        if len(now) >= len(before) + len(want):
-            at = 1 if where == 'next' else len(now) - len(want)
-            if now[at:at + len(want)] == want:
-                return f'Added {len(want)} song(s) {"to play next" if where == "next" else "to the end of the queue"} ' \
-                       f'on {leader}; {len(now) - 1} still to come.\n' + await sp.describe(leader)
+        try:
+            now = [c for _, c in await read_queue(rc)]
+        except asyncio.TimeoutError:
+            continue   # a read can go unanswered while the song changes; the next one is asked
+        if placed(now, want, where):
+            return f'Added {len(want)} song(s) {"to play next" if where == "next" else "to the end of the queue"} ' \
+                   f'on {leader}; {len(now) - 1} still to come.\n' + await sp.describe(leader)
     raise RuntimeError(f'{leader} accepted the songs but its queue does not show them {where} within {SETTLE_S}s')
 
 

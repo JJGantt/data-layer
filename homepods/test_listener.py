@@ -163,3 +163,20 @@ class RemovalTest(unittest.TestCase):
         self.assertFalse(removal_applies(None, '5', 0))
         p, now = self.play(['5'], 60)
         self.assertFalse(removal_applies(p, None, now))
+
+
+_hp_placed = hp.placed
+
+
+class AddedTest(unittest.TestCase):
+    def test_next_is_straight_after_the_song_playing(self):
+        self.assertTrue(_hp_placed(['p', 'x', 'y', 'a'], ['x', 'y'], 'next'))
+        self.assertFalse(_hp_placed(['p', 'a', 'x', 'y'], ['x', 'y'], 'next'))
+
+    def test_next_still_counts_once_the_first_added_song_has_begun(self):
+        self.assertTrue(_hp_placed(['x', 'y', 'a'], ['x', 'y'], 'next'))
+        self.assertTrue(_hp_placed(['y', 'a'], ['x', 'y'], 'next'))
+
+    def test_end_is_the_last_songs(self):
+        self.assertTrue(_hp_placed(['p', 'a', 'x', 'y'], ['x', 'y'], 'end'))
+        self.assertFalse(_hp_placed(['p', 'x', 'y', 'a'], ['x', 'y'], 'end'))
