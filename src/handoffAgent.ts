@@ -170,11 +170,16 @@ function macWindow(fixedApp?: string): Screen {
       }
       await raisePid(pid);
     } else try {
-      await run('/usr/bin/osascript', ['-e', `tell application ${JSON.stringify(app)} to activate`], { timeout: 10_000 });
+      // `reopen` is what a click on the Dock icon sends: an app running with every window closed (Messages,
+      // which stays running after its window is closed) opens its main window, and one that already has a
+      // window is left as it is. `activate` alone brings a windowless app forward with nothing to show.
+      await run('/usr/bin/osascript', ['-e', `tell application ${JSON.stringify(app)}`, '-e', 'reopen', '-e', 'activate', '-e', 'end tell'], { timeout: 10_000 });
     } catch (e: any) {
       // A system dialog's owner (a SecurityAgent prompt) is not an app that takes `activate`; it is
-      // already in front, so the capture and the click go ahead.
-      console.warn(`[handoff] could not bring ${app} to the front: ${String(e.message).split('\n')[0]}`);
+      // already in front, so the capture and the click go ahead. A timeout (the app too busy to answer
+      // Apple Events) is killed with no stderr, so it is named rather than left as a bare 'Command failed'.
+      const why = e.killed ? 'no answer in 10 s' : (String(e.stderr || '').trim() || String(e.message).split('\n')[0]);
+      console.warn(`[handoff] could not bring ${app} to the front: ${why}`);
     }
     // An app on another Space has no window on screen until the switch to it finishes, so the window is
     // looked for again for a few seconds. An app with none at all (Keychain Access between its password
