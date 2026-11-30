@@ -8,3 +8,4 @@ hands/vendor/
 door/.venv/
 door/bin/
 homepods/.venv/
+__pycache__/
