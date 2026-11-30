@@ -301,17 +301,19 @@ const screenFor = (target: string) => {
  *  done there. */
 const shown = new Map<string, { full: Rect; rect: Rect; png: Buffer }>();
 
-// A HANDOFF HE NEVER ANSWERS EXPIRES: an open handoff is a start that needs an end, and one left for hours
-// is re-screenshotted on every restart and keeps a session asleep for nothing. EXPIRE_MS after its last
-// ACTIVITY — when it opened, or the last thing he did on it (a handoff_actions row) — it is cancelled as
-// expired and that is counted. Its session is NOT told: a follow-up starts a turn, a session that wakes to
-// "expired" asks again, and with him away that repeats every EXPIRE_MS, each wake re-reading the whole
-// conversation. The ask is his to pick up; the session hears from him when he is back. A screenshot is not activity: the agent takes one of
-// every open handoff when it starts, and counting those would keep a forgotten one alive forever.
+// AN ASK TO JARED NEVER EXPIRES: it waits on his phone until he comes back to it, and one he is not touching
+// never holds the screen from another session's ask (`takeFront` puts it back in the queue). Ending it on a
+// timer, or waking its session to say so, makes a session ask again while he is away, every turn
+// re-reading its whole conversation.
+// A SCREEN A SESSION DRIVES (drive_screen) does expire, silently, EXPIRE_MS after its last activity (when it
+// opened, or the last action on it): a session that dies mid-drive leaves it open with nobody behind it. A
+// screenshot is not activity: the agent takes one of every open handoff when it starts.
 // A timer held for that moment: the clock is the event here.
 const EXPIRE_MS = Number(process.env.HANDOFF_EXPIRE_MS || 30 * 60_000);
 const expiries = new Map<string, NodeJS.Timeout>();
+const drives = new Set<string>();   // open handoffs that are a session's own drive, the only ones that expire
 function arm(handoff: string, last = Date.now()): void {
+  if (!drives.has(handoff)) return;
   clearTimeout(expiries.get(handoff));
   expiries.set(handoff, setTimeout(() => expire(handoff).catch((e: any) => console.error(`[handoff] ${handoff}: expiring failed: ${e.message}`)),
     Math.max(0, last + EXPIRE_MS - Date.now())));
@@ -328,10 +330,10 @@ async function expire(handoff: string): Promise<void> {
   const last = await lastActivity(handoff, r.created_at, r.active_at);
   const idle = Date.now() - last;
   if (idle < EXPIRE_MS) { arm(handoff, last); return; }   // acted on since the timer was set
-  console.warn(`[handoff] ${handoff} expired: no answer in ${Math.round(idle / 60_000)} min`);
-  await getClient().from('handoffs').update({ status: 'cancelled', error: `expired: no answer in ${Math.round(EXPIRE_MS / 60_000)} min`,
+  console.warn(`[handoff] ${handoff} expired: a drive untouched for ${Math.round(idle / 60_000)} min`);
+  await getClient().from('handoffs').update({ status: 'cancelled', error: `expired: untouched for ${Math.round(EXPIRE_MS / 60_000)} min`,
     suggest: null, updated_at: new Date().toISOString() }).eq('id', handoff);
-  await tellSession(handoff, false, false);
+  await tellSession(handoff);
 }
 
 /**
@@ -513,24 +515,23 @@ function nudge(handoff: string): void {
  *  end passes through here, so it is also where the next queued ask on that screen opens. An end the
  *  session made itself (`bySession`: it asked again, or closed it on seeing the step done) is not sent
  *  back to it. */
-async function tellSession(handoff: string, bySession = false, wake = true): Promise<void> {
-  try { await told(handoff, bySession, wake); }
+async function tellSession(handoff: string, bySession = false): Promise<void> {
+  try { await told(handoff, bySession); }
   finally {
     const { data } = await getClient().from('handoffs').select('target').eq('id', handoff).maybeSingle();
     if (data) await promote(data.target).catch((e: any) => console.error(`[handoff] opening the next queued handoff after ${handoff} failed: ${e.message}`));
   }
 }
-async function told(handoff: string, bySession: boolean, wake: boolean): Promise<void> {
+async function told(handoff: string, bySession: boolean): Promise<void> {
   await closeTerminalOf(handoff);
   shown.delete(handoff);
-  clearTimeout(expiries.get(handoff)); expiries.delete(handoff);
+  clearTimeout(expiries.get(handoff)); expiries.delete(handoff); drives.delete(handoff);
   clearTimeout(nudges.get(handoff)); nudges.delete(handoff);
   const { data: r, error } = await getClient().from('handoffs')
     .select('id,status,taps,typed,error,seq,note,session,driver').eq('id', handoff).single();
   if (error || !r) { console.error(`[handoff] ${handoff} ended but could not be read to tell its session: ${error?.message}`); return; }
   if (!r.session) return;   // a caller with no session waited on the row itself
   if (r.driver === 'session' || bySession) return;   // the session ended it itself and already knows
-  if (!wake) return;   // expired unanswered: see EXPIRE_MS
   const sent = await followUp(endedMessage(r), r.session).catch((e: any) => ({ ok: false as const, error: String(e.message || e) }));
   if (!sent.ok) console.error(`[handoff] ${handoff} ended (${r.status}) but session ${r.session} was not told: ${sent.error}`);
 }
@@ -549,6 +550,7 @@ async function opened(row: any): Promise<void> {
   // A screen a session drives is opened with how long he has been away from it, read before the first
   // action posts input of its own, so the session can leave a screen he is using alone.
   const idle = row.driver === 'session' && row.target.startsWith('mac-') ? { idle_s: await idleSeconds() } : {};
+  if (row.driver === 'session') drives.add(row.id);
   // A session driving Terminal gets a window of its own, so its typing can never land in one that is
   // running something else (another session's prompt, his shell).
   if (row.driver === 'session' && row.target === 'mac-screen' && row.app === 'Terminal') {
@@ -701,8 +703,9 @@ export function start(targets: string[]): void {
         live.push(h);
       }
       for (const h of live) {
+        if (h.driver === 'session') drives.add(h.id);
         const last = await lastActivity(h.id, h.created_at, h.active_at);
-        if (Date.now() - last >= EXPIRE_MS) { expire(h.id).catch((e: any) => console.error(`[handoff] ${h.id}: expiring failed: ${e.message}`)); continue; }
+        if (h.driver === 'session' && Date.now() - last >= EXPIRE_MS) { expire(h.id).catch((e: any) => console.error(`[handoff] ${h.id}: expiring failed: ${e.message}`)); continue; }
         arm(h.id, last);
         publish(h).catch((e: any) => console.error(`[handoff] ${h.id}: fresh screenshot at start failed: ${e.message}`));
       }

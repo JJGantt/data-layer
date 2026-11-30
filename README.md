@@ -118,20 +118,22 @@ when it starts, and an action on one with no screenshot held is dropped and answ
 it is now, so a restart never ends a handoff. A share asked while the agent restarts (nobody subscribed) is claimed and answered at start if it is under 20 s old. A restart does end every live screen share (its helper
 dies with the agent), so restart it with `bin/restart-handoff-agent`, which waits until no share is open.
 
-**A handoff nobody answers expires** 30 minutes (`HANDOFF_EXPIRE_MS`) after its last activity: when it
-opened (or left the queue), his last action on it, or his last input through a screen share of the Mac
-(`active_at`, which the screen agent writes and counts in `taps` / `typed`). It is cancelled with `expired: …` and the expiry is counted as an occurrence,
-but its session is NOT told: a follow-up starts a turn, a session woken by "expired" asks again, and with
-him away that repeats every 30 minutes, each turn re-reading the whole conversation. The session hears
-from him when he is back; the tool description tells it never to re-ask on its own. Screenshots are not activity, so the fresh ones taken at
-start never keep a forgotten handoff alive. The timer is held in memory per handoff and re-armed at start.
+**An ask to Jared never expires.** It waits on his phone until he comes back to it, and an ask he is not
+touching never holds the screen: a newer ask on the same screen puts it back in the queue (`takeFront`).
+Ending it on a timer, or waking its session to say so, makes the session ask again while he is away, each
+turn re-reading its whole conversation. **A drive expires** (a session's own screen, `drive_screen`),
+silently, 30 minutes (`HANDOFF_EXPIRE_MS`) after its last activity: when it opened, its last action, or
+his last input through a screen share of the Mac (`active_at`, which the screen agent writes and counts
+in `taps` / `typed`). A session that dies mid-drive otherwise leaves it open with nobody behind it.
+Screenshots are not activity, so the fresh ones taken at start never keep a forgotten drive alive. The
+timer is held in memory per drive and re-armed at start.
 
 **A session has one ask open at a time.** A new `request_handoff` from a session cancels its earlier asks
 still open (`superseded: …`), and `drive_screen` `open` cancels its asks on that target: he answered the
 old one some other way (at the Mac itself, usually) or the session moved on. An open one is cancelled
 through the agent (a `cancel` action with `source` `session`), so it is what opens the next in the queue;
 an end the session made itself is never sent back to it as a follow-up. Without this every re-ask stays
-on his phone until it expires.
+on his phone beside the one it replaced.
 
 **At start the agent applies the same rules to asks left across the restart** (open and queued): each
 session's newest only, then the newest per screen in front, the rest queued.
@@ -190,7 +192,7 @@ Mac's Claude login from Fly when that login has expired.
 It rides the handoff machinery: `open` inserts a `handoffs` row with `driver = 'session'`, and each
 `tap` / `type` / `key` / `look` inserts a `handoff_actions` row and returns the agent's next
 screenshot, as an image. `close` ends it, and the session must close what it opens (an unclosed one
-expires after 30 minutes like any handoff). The differences from `request_handoff`:
+expires after 30 minutes untouched). The differences from `request_handoff`:
 
 - **Jared is pushed but not asked.** The hub sends the usual handoff push, so he sees a session working
   that screen and can watch it; its note says what the session is doing. Nothing waits on him.
