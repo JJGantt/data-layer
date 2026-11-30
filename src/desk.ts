@@ -1,5 +1,5 @@
 import { getClient } from './client.js';
-import { uuid } from './helpers.js';
+import { uuid, repeatShare, toEastern } from './helpers.js';
 
 // Dispatching work to a machine, and seeing what is already running there.
 //
@@ -529,13 +529,58 @@ async function unpinRow(sessionId: string) {
  */
 /** What a follow-up came to. `note` is set when the words did not go where the session was: it says where. */
 export type FollowUpResult =
-  | { ok: true; id: string; repo: string; session: string | null; confirmed: boolean; moved?: Machine; note?: string }
+  | { ok: true; id: string; repo: string; session: string | null; confirmed: boolean; moved?: Machine; note?: string; repeat?: string }
   | { ok: false; error: string; saved?: string | null };
 
-export async function followUp(prompt: string, ref: string, relay = false): Promise<FollowUpResult> {
+/** `checkRepeat`: the words are his, so a repeat of words already delivered is reported (`earlierCopy`).
+ *  Off for messages a program writes, which repeat by design (handoff notices, a dead letter's retry). */
+export async function followUp(prompt: string, ref: string, relay = false, checkRepeat = false): Promise<FollowUpResult> {
   const found = await resolveSession(ref);
   if (!found.ok) return { ok: false as const, error: found.error };
   const row = found.row;
+  const repeat = checkRepeat ? await earlierCopy(row, prompt) : null;
+  const r = await followUpRow(row, prompt, relay);
+  return repeat && r.ok ? { ...r, repeat } : r;
+}
+
+/** Words a session already got: how long the window is, and how much of a prompt has to reappear. */
+const REPEAT_WINDOW_MS = 30 * 60_000;
+const REPEAT_SHARE = 0.5;
+
+/**
+ * Whether this conversation was sent most of these words in the last half hour, through any route (the
+ * phone, the orchestrator, a resume). Still sent, because a repeat can be meant; reported as an error,
+ * because the usual cause is one speech reaching it twice (a stray Mac recording that heard words he also
+ * said into the phone), and answered with when, so the orchestrator can tell him.
+ */
+async function earlierCopy(row: DeskSession, prompt: string): Promise<string | null> {
+  try {
+    const db = getClient();
+    let ids = [row.id];
+    if (row.claude_session_id) {
+      const { data } = await db.from('desk_sessions').select('id').eq('claude_session_id', row.claude_session_id);
+      if (data?.length) ids = data.map((d: any) => d.id);
+    }
+    const { data, error } = await db.from('desk_commands').select('id, kind, created, payload')
+      .in('kind', ['follow_up', 'resume_session']).eq('status', 'done').in('payload->>session', ids)
+      .gte('created', new Date(Date.now() - REPEAT_WINDOW_MS).toISOString()).order('created', { ascending: false });
+    if (error) throw new Error(error.message);
+    for (const c of data || []) {
+      const was = String(c.payload?.prompt || '');
+      const share = repeatShare(was, prompt);
+      if (share < REPEAT_SHARE) continue;
+      const at = toEastern(new Date(c.created)).slice(11, 16);
+      console.error(`[desk] follow_up for ${sessionHandle(row)} repeats words it was sent at ${at} `
+        + `(desk_commands ${String(c.id).slice(0, 8)}, ${Math.round(share * 100)}% shared): "${prompt.slice(0, 80)}"`);
+      return at;
+    }
+  } catch (e: any) {
+    console.error(`[desk] checking a follow_up for ${row.id} against earlier ones: ${e?.message || e}`);
+  }
+  return null;
+}
+
+async function followUpRow(row: DeskSession, prompt: string, relay: boolean): Promise<FollowUpResult> {
   // Parked: resumed with the words, on its own machine or, with that one down, wherever it can move to.
   if (row.status !== 'resident') {
     const r = await sessionCommand('resume_session', row.id, prompt, relay);
@@ -560,7 +605,11 @@ async function deliverFollowUp(s: DeskSession, prompt: string, relay: boolean): 
   // words through its conversation's current row (a resume, or the row it moved to); a running one that
   // could not be typed into is not moved, because its own process still holds the transcript.
   const { data: now } = await getClient().from('desk_sessions').select('status').eq('id', s.id).maybeSingle();
-  if (now && now.status !== 'resident') return followUp(prompt, sessionHandle(s), relay);
+  if (now && now.status !== 'resident') {
+    // Through its current row, without checking for a repeat again: the command just refused is the one it would find.
+    const cur = await resolveSession(sessionHandle(s));
+    if (cur.ok) return followUpRow(cur.row, prompt, relay);
+  }
   console.error(`[desk] follow_up for ${s.id}: ${r.why}`);
   const saved = await deadLetter('follow_up', { session: s.id, prompt, target: machine }, machine, r.why);
   return { ok: false as const, saved, error: `The ${s.repo} session did not get it (${r.why}). It is saved and can be retried.` };

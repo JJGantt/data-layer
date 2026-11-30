@@ -139,3 +139,24 @@ export function fmtWeight(w: number): string {
   if (w === 0) return 'BW';
   return `${w === Math.floor(w) ? Math.floor(w) : w} lbs`;
 }
+
+/**
+ * How much of `earlier` reappears in `later`: the share of the shorter text's three-word runs that the
+ * other one also contains, 0 to 1. Two transcripts of the same speech score well above half even when
+ * Whisper punctuated and split them differently; unrelated messages share almost no runs. Texts under
+ * ten words score 0, because "yes, go ahead" said twice is not a repeat worth reporting.
+ */
+export function repeatShare(earlier: string, later: string): number {
+  const runs = (t: string) => {
+    const w = t.toLowerCase().match(/[a-z0-9']+/g) || [];
+    const s = new Set<string>();
+    for (let i = 0; i + 2 < w.length; i++) s.add(`${w[i]} ${w[i + 1]} ${w[i + 2]}`);
+    return s;
+  };
+  const a = runs(earlier), b = runs(later);
+  const [small, big] = a.size <= b.size ? [a, b] : [b, a];
+  if (small.size < 8) return 0;
+  let shared = 0;
+  for (const r of small) if (big.has(r)) shared++;
+  return shared / small.size;
+}

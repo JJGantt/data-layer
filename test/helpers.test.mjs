@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { now, today, toEastern, ensureEasternDate } from '../dist/helpers.js';
+import { now, today, toEastern, ensureEasternDate, repeatShare } from '../dist/helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'data-layer-test-'));
 const tsFile = join(dir, 'ts');
@@ -55,5 +55,19 @@ describe('ensureEasternDate', () => {
     assert.equal(ensureEasternDate('2026-11-01'), '2026-11-01');
     assert.equal(ensureEasternDate('2026-11-02T03:00:00Z'), '2026-11-01');
     assert.equal(ensureEasternDate('2026-11-02T03:00:00'), '2026-11-01');
+  });
+});
+
+describe('repeatShare()', () => {
+  const phone = "Okay, regarding the the mat for the frame, show me, give me, let's, I want to see the mock-up of it to make that decision. So show me exactly what that would look like. oh but you're okay i can get a narrower mat by a different company right so yeah compare the two mock-ups";
+  const mac = "Thank you. Thank you. Okay, regarding the mat for the frame, show me, give me, let's, I want to see the mock-up of it to make that decision. So show me exactly what that would look like. Oh, okay, I can get a narrower mat by a different company, right? So yeah, compare the two mock-ups. The easel, go ahead and find the product.";
+  test('two transcripts of the same speech share most of their runs', () => {
+    assert.ok(repeatShare(phone, mac) >= 0.5);
+  });
+  test('different messages to the same session do not', () => {
+    assert.ok(repeatShare(phone, 'Buy both directions for the HDMI ribbon, and find the easels for the frame so it stands on the desk.') < 0.5);
+  });
+  test('short replies said twice are not counted', () => {
+    assert.equal(repeatShare('yes go ahead and do that', 'yes go ahead and do that'), 0);
   });
 });

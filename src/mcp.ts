@@ -723,11 +723,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
     if (name === 'follow_up') {
       if (!a.session) return text('Which session? follow_up needs `session` — the one he means, from get_sessions.');
-      const r = await desk.followUp(String(a.prompt || ''), String(a.session), process.env.DATA_CALLER === 'hub');
-      return text(!r.ok ? r.error
-        : r.note ? `Sent for the ${r.repo} session — ${r.note}.`
+      const r = await desk.followUp(String(a.prompt || ''), String(a.session), process.env.DATA_CALLER === 'hub', true);
+      if (!r.ok) return text(r.error);
+      const sent = r.note ? `Sent for the ${r.repo} session — ${r.note}.`
         : r.confirmed ? `Delivered to the ${r.repo} session.`
-        : `Sent to the ${r.repo} session; its machine took it but has not confirmed delivery yet.`);
+        : `Sent to the ${r.repo} session; its machine took it but has not confirmed delivery yet.`;
+      return text(r.repeat ? `${sent} Most of these words had already reached that session at ${r.repeat}, so it has them twice now; tell him.` : sent);
     }
     if (name === 'read_conversation') {
       return text(await conversation.readConversation({ from: a.from as string | undefined, to: a.to as string | undefined, query: a.query as string | undefined, limit: a.limit as number | undefined }));

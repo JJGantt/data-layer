@@ -396,6 +396,13 @@ work never does, since sessions are started for every small reason.
 `follow_up` has no default target: it always names its session, because the orchestrator holds the
 conversation and a guess at "the focused one" puts words in the wrong session.
 
+A `follow_up` whose words mostly repeat a prompt that conversation was sent in the last 30 minutes, by any
+route (`repeatShare` ≥ 0.5: the share of the shorter text's three-word runs found in the other), is
+still sent, logged as the error `[desk] follow_up for <s-id> repeats words it was sent at HH:MM`, and
+answered with that time so the orchestrator tells him. The usual cause is one speech arriving twice: a
+stray Mac recording hears words he also said into the phone. Only the MCP tool checks; handoff notices
+and dead-letter retries repeat by design and call `followUp` without it.
+
 ## A dispatch goes to the next machine, never into a wait
 
 Every desk command (`desk.ts`) goes to a machine that can take it NOW, in `failoverOrder`: the machine
