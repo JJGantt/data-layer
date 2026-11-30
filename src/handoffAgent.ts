@@ -24,7 +24,7 @@ import { onInserts } from './realtime.js';
 import { uuid } from './helpers.js';
 import { BUCKET } from './images.js';
 import { cropPng, diffFraction } from './pngDiff.js';
-import { activityMessage, endedMessage } from './handoff.js';
+import { activityMessage, endedMessage, requeuedMessage } from './handoff.js';
 import { followUp } from './desk.js';
 
 const run = promisify(execFile);
@@ -345,6 +345,28 @@ async function expire(handoff: string): Promise<void> {
   await tellSession(handoff);
 }
 
+// AN ASK NOBODY TOUCHES IS REPORTED. It never expires, so one whose step he did some other way (at the
+// Mac, on another device) and whose session never closed it would otherwise wait forever and come back to
+// his phone the next time the screen frees up. STALE_MS after its last activity, an ask still open or
+// queued is reported as an error, once; the incident agent decides whether it is still needed. Held in
+// memory per ask and re-armed at start, like the drive expiry: the clock is the event.
+const STALE_MS = Number(process.env.HANDOFF_STALE_MS || 3 * 60 * 60_000);
+const staleTimers = new Map<string, NodeJS.Timeout>();
+function watchStale(handoff: string, last = Date.now()): void {
+  clearTimeout(staleTimers.get(handoff));
+  staleTimers.set(handoff, setTimeout(() => checkStale(handoff).catch((e: any) =>
+    console.error(`[handoff] ${handoff}: checking whether it went stale failed: ${e.message}`)), Math.max(0, last + STALE_MS - Date.now())));
+}
+async function checkStale(handoff: string): Promise<void> {
+  staleTimers.delete(handoff);
+  const { data: r } = await getClient().from('handoffs').select('id,status,driver,session,note,created_at,active_at').eq('id', handoff).single();
+  if (!r || r.driver || !['open', 'queued'].includes(r.status)) return;
+  const last = await lastActivity(handoff, r.created_at, r.active_at);
+  if (Date.now() - last < STALE_MS) { watchStale(handoff, last); return; }
+  console.error(`[handoff] an ask has waited ${Math.round((Date.now() - last) / 3_600_000)} h untouched (${r.status}); `
+    + `its step may be done or no longer needed\nhandoff ${r.id}, session ${r.session}, note ${JSON.stringify(r.note)}`);
+}
+
 /**
  * A tap or typing is acted on only while the screen still looks like the screenshot he made it on. A
  * window moved or resized, another one in front, a page that scrolled or navigated: any of them puts
@@ -380,10 +402,10 @@ async function frontAsk(target: string, except?: string): Promise<string | null>
  * kept by the agent, so a session whose tools predate it, and asks left open across a restart, obey it
  * too): every other ask of that session still waiting is ended, quietly, since it is the one asking again.
  */
-async function retireOlder(session: string, keep: string): Promise<void> {
-  const why = 'superseded: the session asked again';
+async function retireOlder(session: string, keep: string, targets = answering,
+  why = 'superseded: the session asked again'): Promise<void> {
   const { data, error } = await getClient().from('handoffs').select('id').eq('session', session).is('driver', null)
-    .in('status', ['new', 'queued', 'open']).neq('id', keep).in('target', answering);
+    .in('status', ['new', 'queued', 'open']).neq('id', keep).in('target', targets);
   if (error) throw new Error(`could not read session ${session}'s other handoffs: ${error.message}`);
   for (const h of data || []) {
     await getClient().from('handoffs').update({ status: 'cancelled', error: why, suggest: null, updated_at: new Date().toISOString() })
@@ -407,6 +429,7 @@ async function takeFront(target: string, id: string): Promise<boolean> {
   await getClient().from('handoffs').update({ status: 'queued', updated_at: new Date().toISOString() }).eq('id', cur).eq('status', 'open');
   clearTimeout(expiries.get(cur)); expiries.delete(cur);
   console.log(`[handoff] ${cur} idle: back in the queue so ${id} can open`);
+  await askToLook(cur);
   return true;
 }
 
@@ -498,6 +521,30 @@ async function closeTerminalOf(handoff: string): Promise<void> {
   if (error) console.error(`[handoff] ${handoff} ended but its Terminal window on ${tty} was not asked to close: ${error.message}`);
 }
 
+/** Tell the session behind an ask to look whether it is still needed (`requeuedMessage`). */
+async function askToLook(handoff: string): Promise<void> {
+  try {
+    const { data: r, error } = await getClient().from('handoffs').select('id,status,taps,typed,note,session,driver').eq('id', handoff).single();
+    if (error || !r) throw new Error(error?.message || 'row gone');
+    if (!r.session || r.driver === 'session' || r.status !== 'queued') return;
+    const sent = await followUp(requeuedMessage(r), r.session);
+    if (!sent.ok) throw new Error(sent.error);
+  } catch (e: any) { console.error(`[handoff] ${handoff} went back in the queue but its session was not asked to look: ${e.message || e}`); }
+}
+
+/** End a session's own drives on the screen it has just asked him about, quietly (it knows). */
+async function endDrives(session: string, ask: string, target: string): Promise<void> {
+  const { data, error } = await getClient().from('handoffs').select('id').eq('session', session).eq('driver', 'session')
+    .in('status', ['new', 'open']).in('target', sameScreen(target).filter((t) => answering.includes(t)));
+  if (error) throw new Error(`could not read session ${session}'s drives: ${error.message}`);
+  for (const h of data || []) {
+    await getClient().from('handoffs').update({ status: 'done', error: `handed to Jared as ${ask}`, updated_at: new Date().toISOString() })
+      .eq('id', h.id).in('status', ['new', 'open']);
+    console.log(`[handoff] drive ${h.id} ended: its session asked Jared for that screen (${ask})`);
+    await tellSession(h.id, true);
+  }
+}
+
 // THE SESSION WATCHES THROUGH HIS INPUT. A step he finishes on the screen (a code typed, a sign-in, a card
 // entered) usually shows no end the session could wait on from a shell, and he should never have to press
 // Done or say so himself. So once his input on an ask goes quiet for QUIET_MS, the session that asked is
@@ -536,6 +583,7 @@ async function told(handoff: string, bySession: boolean): Promise<void> {
   shown.delete(handoff);
   clearTimeout(expiries.get(handoff)); expiries.delete(handoff); drives.delete(handoff);
   clearTimeout(nudges.get(handoff)); nudges.delete(handoff);
+  clearTimeout(staleTimers.get(handoff)); staleTimers.delete(handoff);
   const { data: r, error } = await getClient().from('handoffs')
     .select('id,status,taps,typed,error,seq,note,session,driver').eq('id', handoff).single();
   if (error || !r) { console.error(`[handoff] ${handoff} ended but could not be read to tell its session: ${error?.message}`); return; }
@@ -577,6 +625,14 @@ async function opened(row: any): Promise<void> {
     } catch (e: any) { await fail(row.id, `could not open a Terminal window: ${e.message}`); return; }
   }
   try {
+    // ONE ROW PER SCREEN PER SESSION, kept here rather than by the session's tools, so it holds whatever
+    // version of those tools a session is running. A session driving a screen has moved past its ask
+    // there; a session asking him for a screen it was driving hands that screen over, so its drive ends.
+    if (row.driver === 'session' && row.session) {
+      await retireOlder(row.session, row.id, [row.target], 'superseded: the session drove that screen itself');
+    }
+    if (!row.driver) watchStale(row.id);
+    if (!row.driver && row.session) await endDrives(row.session, row.id, row.target);
     if (!row.driver && row.session) await retireOlder(row.session, row.id);
     if (!row.driver && !(await takeFront(row.target, row.id))) {
       console.log(`[handoff] ${row.id} queued behind another handoff on ${screenOf(row.target)}, which he is working on`);
@@ -597,6 +653,7 @@ async function act(a: any): Promise<void> {
   const ending = a.kind === 'done' || a.kind === 'cancel';
   if (!h || !(h.status === 'open' || (ending && h.status === 'queued'))) { await finish({ error: `handoff is ${h ? h.status : 'missing'}` }); return; }
   if (h.status === 'open') arm(h.id);   // something was done on it: the expiry counts from now
+  if (!h.driver && !ending && a.source !== 'session') watchStale(h.id);
   if (h.status === 'open' && !ending && a.source !== 'session' && !h.driver && a.kind !== 'refresh') nudge(h.id);
   if (ending) {
     const bySession = a.source === 'session';
@@ -681,6 +738,9 @@ export function start(targets: string[]): void {
       // on each screen the newest ask in front with the rest queued (the restart waits for no share to be
       // open, so nobody is in the middle of one).
       const sb = getClient();
+      for (const h of (data || []) as any[]) {
+        if (!h.driver) watchStale(h.id, await lastActivity(h.id, h.created_at, h.active_at));
+      }
       const newest = new Map<string, string>(), front = new Set<string>();
       const live: any[] = [];
       for (const h of (data || []) as any[]) {   // newest first
@@ -749,6 +809,7 @@ export function shareInput(handoff: string | null, kind: string): void {
     const { error } = await sb.from('handoffs').update({ ...count, active_at: new Date().toISOString() }).eq('id', id).eq('status', 'open');
     if (error) throw new Error(error.message);
     arm(id);
+    watchStale(id);
     nudge(id);
   }).catch((e: any) => console.error(`[handoff] screen-share input on ${handoff || 'the open handoff'} not recorded: ${e.message}`));
   inputChain.set(key, next);

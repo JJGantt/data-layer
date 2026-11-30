@@ -39,7 +39,7 @@ both call, which is why the MCP and the API can never disagree about what a writ
 | `places.ts` | names for positions from the Apple Maps Server API (address + the business there), cached in `place_names`; needs `MAPS_KEY_ID`, `MAPS_PRIVATE_KEY`, `MAPS_TEAM_ID` on every machine that runs the MCP |
 | `desk.ts` | dispatching Claude sessions to a machine, and the follow-up pointer |
 | `reports.ts` | the HTML write-ups a dispatched session publishes |
-| `handoff.ts`, `handoffAgent.ts` | `request_handoff`: a session hands Jared the screen it is stuck on (§ Handoffs) |
+| `handoff.ts`, `handoffAgent.ts` | `request_handoff`: a session hands Jared the screen it is stuck on (`docs/HANDOFFS.md`) |
 | `sessionTabs.ts` | `session_tab`: a session opens, updates and closes content tabs (an image, markdown, an HTML page) on its own view on his phone; `session_tabs` also holds the live Chrome tabs, claimed by status-hub `bin/chrome-live`. The design is status-hub `docs/SESSION-TABS.md` |
 | `screenAgent.ts` | live screen shares on the Mac: answers a `screen_shares` row by starting `hands/bin/screenshare` (WebRTC, ScreenCaptureKit, hardware H.264, input as events); status-hub `docs/SCREEN.md` |
 | `images.ts` | `share_image`: an image put in the `shared-images` bucket and shown inline in a reply (the hub serves `/img/<name>`) |
@@ -76,157 +76,11 @@ the search, not the session.
 The cart URL takes ids, not names, because reading the list and choosing one is the step that picks
 the right product; a name matcher has to reject "milk" as ambiguous against a milkshake cereal.
 
-## Handoffs
+## Handoffs and driving a screen
 
-Whenever a session needs Jared to do something on a screen that it cannot do itself, it calls
-`request_handoff(target, note)`. It is the only way a session asks him to act on a screen, never a
-sentence in a reply. He gets the screenshot on his phone and watch (status-hub
-`docs/HANDOFFS.md`); where he taps is clicked on the real screen, what he types is typed there, and a new
-screenshot follows each action until he presses Done or Cancel.
-
-**Nothing waits for him.** The tool call returns once the screenshot is up and the session ends its
-turn. When the handoff ends (Done, Cancel, or a failure), the agent sends the session a follow-up
-starting `[Handoff <id>]` saying how it ended (`tellSession` in handoffAgent.ts), and that message starts
-its next turn. A call held open until he finished is the attractive design and it fails: Claude Code
-kills a tool call silent for 30 minutes, which leaves the handoff open with nobody behind it. Only a
-caller with no `HUB_SESSION_ID` (no session to wake) still waits for the end.
-
-| target | the screen | answered by |
-|---|---|---|
-| `mac-screen` | the screen, cropped to the session's `region`, with `app` (its owner name as `hands windows` lists it) brought to the front first; the display captured is the one that app is on. A handoff is a view of the screen, not of a window: no window is chosen or raised. A system dialog on screen (SecurityAgent's "wants to make changes", the Touch ID sheet, UserNotificationCenter's privacy prompts such as "node wants access to control Music"; `hands dialog`) overrides this on both Mac targets, and makes `app` optional (`hands windows` lists only layer-0 windows, so these never appear there): nothing is brought forward while one is up, because that moves the keyboard focus out of the dialog and his typing lands in the window behind it, and the picture is framed on the dialog. An app with no window at all (Keychain Access between its prompts) shows the main display. `handoffs.window_id` (00216) is inert: nothing writes or reads it | `handoffMain.js` on the Mac (launchd `com.jaredgantt.handoff-agent`) |
-| `mac-chrome` | his Chrome, found by pid (the main `Google Chrome` process with no `--user-data-dir`, since an on-demand second Chrome can be running and AppleScript's "Google Chrome" may mean either) and raised with `hands activate`, on the newest still-open tab the requesting session's Chrome tools reported (claude-config `chrome-tabs` record; selected in that Chrome by pid, `hands chrome-tab`); with none open, its front window as it stands | the same |
-| `pi-browser` | the Pi's automation browser, over CDP on :9223 | data-http on the Pi (`HOME_AGENT=1` turns it on; `HANDOFF_TARGETS` overrides) |
-
-**A handoff carries its framing, or it is refused** (`framingError`): a `region`, or on the Pi a
-`selector`. The one exception is `mac-screen` with no `app`, a system dialog the agent frames itself. The
-session takes the screen to his step first (navigates, fills what it knows, clicks through to the
-payment or the sign-in) and frames that step from a fresh screenshot. Without the rule a session hands
-him the whole display, notification banners included, on whatever page it happened to be on.
-
-"Pull up X" from him is a handoff too: he is rarely at the Mac when he says it, so a page opened there
-with `open` is in front of nobody. claude-config `mac/bin/open-guard` refuses that `open` at the moment
-a session tries it.
-
-**He starts on the part that matters, and can pinch out to the rest.** Each screenshot is the whole
-display (Mac) or viewport (Pi), stored as `full_image`, with `focus`: the session's `region` (fractions
-of the screen or page) or, on the Pi, `selector` (that element plus a 24 px margin, followed as the
-page changes), as fractions of it. The phone frames `full_image` on `focus`. `image` is the focus
-cropped out (`cropPng` in `src/pngDiff.ts`) for the watch, whose Full/Crop toggle is the `view` action,
-flipping `handoffs.whole`. A tap carries `full` when it was measured on `full_image`; it is placed in
-the rectangle the newest screenshot showed, which the agent keeps in memory. It takes a fresh screenshot of every open handoff
-when it starts, and an action on one with no screenshot held is dropped and answered with the screen as
-it is now, so a restart never ends a handoff. A share asked while the agent restarts (nobody subscribed) is claimed and answered at start if it is under 20 s old. A restart does end every live screen share (its helper
-dies with the agent), so restart it with `bin/restart-handoff-agent`, which waits until no share is open.
-
-**An ask to Jared never expires.** It waits on his phone until he comes back to it, and an ask he is not
-touching never holds the screen: a newer ask on the same screen puts it back in the queue (`takeFront`).
-Ending it on a timer, or waking its session to say so, makes the session ask again while he is away, each
-turn re-reading its whole conversation. **A drive expires** (a session's own screen, `drive_screen`),
-silently, 30 minutes (`HANDOFF_EXPIRE_MS`) after its last activity: when it opened, its last action, or
-his last input through a screen share of the Mac (`active_at`, which the screen agent writes and counts
-in `taps` / `typed`). A session that dies mid-drive otherwise leaves it open with nobody behind it.
-Screenshots are not activity, so the fresh ones taken at start never keep a forgotten drive alive. The
-timer is held in memory per drive and re-armed at start.
-
-**A session has one ask open at a time.** A new `request_handoff` from a session cancels its earlier asks
-still open (`superseded: …`), and `drive_screen` `open` cancels its asks on that target: he answered the
-old one some other way (at the Mac itself, usually) or the session moved on. An open one is cancelled
-through the agent (a `cancel` action with `source` `session`), so it is what opens the next in the queue;
-an end the session made itself is never sent back to it as a follow-up. Without this every re-ask stays
-on his phone beside the one it replaced.
-
-**At start the agent applies the same rules to asks left across the restart** (open and queued): each
-session's newest only, then the newest per screen in front, the rest queued.
-
-**A screen takes one ask at a time.** The Mac's display has one keyboard focus, so another session's ask
-open there (its keychain dialog holding the focus) would take his typing. An ask made while another is
-open on the same screen (both Mac targets are one screen) is `queued`: no screenshot, no push, and
-`request_handoff` answers that it is queued. Only an ask he is working on holds the line: one with no
-activity for `HANDOFF_ACTIVE_MS` (2 min; an action, screen-share input, or being opened) goes back to the
-queue and the new one opens, because a forgotten ask holding the screen means the one he is waiting for
-never reaches his phone. When the open one ends however it ends, `tellSession` opens
-the oldest queued one, which is when it is pushed. A session's own drives never queue. The agent also retires a session's other waiting asks whenever that session's new one arrives, so a session whose tools predate `supersede` obeys the rule too.
-
-**Where his typing will go is read with every Mac screenshot** (`hands focused`: the front app's focused
-field through Accessibility, which reaches a SecurityAgent dialog's fields too) and stored as
-`typing_into` {label, secure, x, y, w, h}, the rectangle in fractions of `full_image`. The phone outlines
-that field and names it on the Type button: a tap that lands a field away from where he aimed moves the
-focus, and without this the next thing he types goes into a field he cannot see is focused.
-
-`suggest` ([{label, text}]) on the request is values he will type that the session knows (his email, a
-card number): buttons on the phone that fill his text box. Never a password or a one-time code (a code is
-always his to enter: the session says so up front, and the `note` says where the code is, e.g. tap From
-Messages above the iPhone keyboard); the
-agent clears it when the handoff ends.
-
-**A tap, typing or key is acted on only if the screen still matches the screenshot he made it on.** The
-agent captures the screen again first; if the window moved or resized, or more than
-`HANDOFF_CHANGED_FRACTION` (5%) of its pixels changed (`src/pngDiff.ts`), nothing is done, the action
-is marked `the screen changed`, and he is sent the screen as it is now. The tolerance passes a blinking
-caret or a small animation; a scrolled, navigated or covered page is stopped. On the Mac the window is
-brought to the front before every action, since another app may have come forward since the screenshot.
-
-A screen exists on one machine, so there is no fallback: a handoff whose machine is down is never
-claimed, and `sweepMissed` reports it.
-
-**Tables:** `handoffs` (the screen, its newest screenshot and `seq`, status `new → (queued →) open → done |
-cancelled | failed`) and `handoff_actions` (each tap, text, key, refresh, done, cancel). Typed text is in
-`handoff_actions.text` only until the agent has typed it; it is then nulled, and the session is told only
-how many times he typed.
-
-**The Mac needs two grants on `hands/bin/hands-launch`:** Screen Recording (window captures and titles)
-and Accessibility (posting the click and keys). macOS ties a grant to the binary's signature, so
-`hands/build.sh` builds the launcher only when it is missing; rebuilding it voids both grants. `hands`
-(`hands/hands.swift`) is rebuilt freely: it runs as the launcher's descendant and uses its grants.
-
-## Driving a screen
-
-One of the capabilities in the shared `~/CLAUDE.md` § What each machine can do (claude-config `shared/CLAUDE.md`), which lists the rest.
-
-`drive_screen` lets a session work a screen itself, from any machine, the Fly machine included: the
-Mac with one app in front (`mac-screen`, `app: "Terminal"` to run a command there), his Chrome on the
-Mac (`mac-chrome`, signed in to every account), or the Pi's automation browser (`pi-browser`). It is how
-work that needs the Mac gets done when the session cannot run on the Mac, for example renewing the
-Mac's Claude login from Fly when that login has expired.
-
-It rides the handoff machinery: `open` inserts a `handoffs` row with `driver = 'session'`, and each
-`tap` / `type` / `key` / `look` inserts a `handoff_actions` row and returns the agent's next
-screenshot, as an image. `close` ends it, and the session must close what it opens (an unclosed one
-expires after 30 minutes untouched). The differences from `request_handoff`:
-
-- **Jared is pushed but not asked.** The hub sends the usual handoff push, so he sees a session working
-  that screen and can watch it; its note says what the session is doing. Nothing waits on him.
-- **A session ends its own handoff when it can see the step is done** (`drive_screen` `close` with the
-  handoff's id; `look` too, for any handoff whose `session` is the caller's). It is told when to look: each
-  time his input on an open ask (tap screen or live share) goes quiet for 5 s, the agent sends it one
-  `[Handoff <id>]` message (`nudge`, `activityMessage`), so a typed code or a page that moves on is seen
-  without him pressing Done or saying so. A shell `until` loop on the Mac's Chrome tabs is no substitute:
-  `osascript` lists no tab the Claude extension is driving. The check runs in the MCP process, so a
-  session whose MCP server started before an ownership change still refuses until it is restarted.
-- **Handing him a screen the session is already driving reuses it.** `request_handoff` on the same
-  target (and app) as this session's open drive converts that row in place (driver cleared, the new note,
-  framing and suggestions set, a refresh taken), so his phone shows one handoff for one screen, never a
-  second copy of the drive. The session cannot drive it after that.
-- **Its end is not reported to the session** (`tellSession` skips `driver = 'session'`), because the
-  session closed it itself; reporting it read as "Jared finished".
-- **`open` reports `idle_s`**, the seconds since the Mac last had input from him (`ioreg` `HIDIdleTime`,
-  read before the first action posts input of its own). A few minutes or less means he is at it.
-- A step on a screen that changed since the last screenshot is dropped and answered with the new
-  screen, exactly as for his taps; the caller looks and retries.
-- Keys are those `hands key` posts: enter, tab, backspace, escape. Anything else is typed text, or a
-  command run in a Terminal.
-- **A Terminal it opens is a window of its own, and closes when the drive ends** (closed, failed or
-  expired). The agent records the new window's shell tty at `open` and, at the end, asks the Mac
-  orchestrator to close it (`close_window`), because the agent has no Automation grant for Terminal.
-  The orchestrator closes it only while nothing but the shell is running there.
-
-**The same process answers live screen shares** (`screenAgent.ts`, table `screen_shares`): the phone's
-WebRTC offer arrives as a row and `hands/bin/screenshare` (`hands/screenshare.swift`) answers it,
-streams the display and posts the phone's input, under the same two grants. `hands/build.sh` fetches the
-pinned WebRTC framework it links into `hands/vendor`. The whole design is status-hub `docs/SCREEN.md`.
-
-**The screenshot after an action waits `HANDOFF_SETTLE_MS` (1.2 s).** No event says a screen has
-finished changing after a click; a result still in motion is what the Refresh action is for.
+`request_handoff` (a session asks Jared to do a step on a screen) and `drive_screen` (a session works a
+screen itself) are documented in [`docs/HANDOFFS.md`](docs/HANDOFFS.md): the rules, what enforces each,
+the targets, the agents and the Mac's grants.
 
 ## The home-network jobs
 

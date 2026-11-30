@@ -237,6 +237,17 @@ export function activityMessage(r: { id: string; taps: number; typed: number; no
     `If it is not done yet, end your turn without replying: another message comes when he pauses again.`;
 }
 
+/** Sent to the asking session when its ask, which he had left alone, is put back in the queue so another
+ *  session's ask can reach him (handoffAgent `takeFront`). He may have done the step another way (at the
+ *  Mac itself, on another device), and nothing else would ever say so. */
+export function requeuedMessage(r: { id: string; taps: number; typed: number; note?: string | null }): string {
+  const what = r.note ? ` ("${r.note}")` : '';
+  return `[Handoff ${r.id}] Your handoff${what} went untouched for a while, so it was put back in the queue behind another `
+    + `session's and will come back to Jared's phone when that one ends. Look now whether the step is already done `
+    + `(drive_screen look with this id, or your own tools): if it is, end it with drive_screen close and this id and `
+    + `carry on; if it is no longer needed, close it the same way. If it is still needed, end your turn without replying.`;
+}
+
 // DRIVING A SCREEN — a session uses the same agents to work a screen itself, with nobody in the loop.
 //
 // The Mac's screen (a Terminal, his Chrome, any app) answers handoffs from every machine, Fly included,
