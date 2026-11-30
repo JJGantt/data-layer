@@ -54,10 +54,26 @@ async def discover(loop, full):
     confs = [c for c in await pyatv.scan(loop, timeout=SCAN_S) if is_homepod(c)]
     if not confs:
         raise RuntimeError('no HomePod answered on the network')
+    # Merged, never replaced: a speaker that missed one scan (a HomePod's own reconnect takes a few
+    # seconds) stays known, so the next probe still looks for it instead of settling for the rest.
     os.makedirs(os.path.dirname(CACHE), exist_ok=True)
     with open(CACHE, 'w') as f:
-        json.dump({c.name: str(c.address) for c in confs}, f)
+        json.dump(merged(cached, confs), f)
     return confs
+
+
+def merged(cached, confs):
+    """The address cache after a scan: every speaker known before, at the address it answered from now."""
+    return {**cached, **{c.name: str(c.address) for c in confs}}
+
+
+def known():
+    """The names of every HomePod the cache knows."""
+    try:
+        with open(CACHE) as f:
+            return set(json.load(f))
+    except (OSError, ValueError):
+        return set()
 
 
 class Speakers:

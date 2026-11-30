@@ -9,6 +9,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pyatv.const import DeviceState  # noqa: E402
 from listener import Tracker, Outage, skipped, replaced_filter, REPLACED_WINDOW_S, BACKOFF_MAX_S  # noqa: E402
 import requests  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+import importlib.util  # noqa: E402
+_spec = importlib.util.spec_from_file_location('homepods_module', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'homepods.py'))
+hp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(hp)
 
 P, PA, I = DeviceState.Playing, DeviceState.Paused, DeviceState.Idle
 
@@ -108,3 +113,16 @@ class OutageTest(unittest.TestCase):
         errors = [e for _, e in (o.failed() for _ in range(10))]
         self.assertEqual(errors.count(True), 1)
         self.assertFalse(errors[0])
+
+
+class CacheTest(unittest.TestCase):
+    def conf(self, name, addr):
+        return SimpleNamespace(name=name, address=addr)
+
+    def test_a_speaker_missing_from_one_scan_stays_known(self):
+        self.assertEqual(hp.merged({'Living Room': '10.0.0.2', 'Bathroom': '10.0.0.97'}, [self.conf('Bathroom', '10.0.0.97')]),
+                         {'Living Room': '10.0.0.2', 'Bathroom': '10.0.0.97'})
+
+    def test_a_new_address_replaces_the_old_one(self):
+        self.assertEqual(hp.merged({'Bathroom': '10.0.0.97'}, [self.conf('Bathroom', '10.0.0.50'), self.conf('Living Room', '10.0.0.2')]),
+                         {'Bathroom': '10.0.0.50', 'Living Room': '10.0.0.2'})

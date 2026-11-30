@@ -662,6 +662,13 @@ through `music_skip()` (migration 00232), which the queue builder weighs. Nothin
   `connecting to the HomePods failed, retrying`, and only an attempt still failing at the 5-minute wait
   is the error `connecting to the HomePods keeps failing`, once per outage. Discovery probes the cached
   addresses (`~/.cache/homepods.json`) and falls back to a multicast scan only when one is missing.
+  A scan's finds are merged into that cache, never written over it: a speaker that missed one scan stays
+  known, so later probes keep looking for it. A connect that reaches only some of the known speakers
+  listens to those and tries again on the same backoff (`listening without <name>` is the occurrence, an
+  error once it is still missing at the 5-minute wait).
+- **Every ~20 minutes a HomePod drops the session** (`lost the connection to <name>: no response to POST
+  /feedback`), each speaker on its own clock, and the reconnect a few seconds later heals it. It is an
+  occurrence with a watch sized for that rate; a rate well above it is a real change.
 
 ## The queue builder
 

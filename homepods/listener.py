@@ -273,8 +273,21 @@ class Listener:
             try:
                 self.lost.clear()
                 await self.connect()
-                outage.connected()
-                await self.lost.wait()
+                missing = hp.known() - set(self.sp.atvs)
+                if missing:
+                    # Some speakers answered and some did not: listen to those that did, and look for the
+                    # rest again on the same backoff a failed connect takes.
+                    wait, error = outage.failed()
+                    (log.error if error else log.warning)(
+                        'listening without %s: it did not answer when connecting', ', '.join(sorted(missing)))
+                    try:
+                        await asyncio.wait_for(self.lost.wait(), wait)
+                    except asyncio.TimeoutError:
+                        pass
+                    wait = BACKOFF_MIN_S
+                else:
+                    outage.connected()
+                    await self.lost.wait()
             except Exception:
                 wait, error = outage.failed()
                 if error:
