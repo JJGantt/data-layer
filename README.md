@@ -614,6 +614,26 @@ Besides the library, it reads three catalog views: `artist` (an artist's songs i
 order, full albums and Apple's similar artists, `/v1/catalog/{sf}/artists/{id}/view/…`), `album` (an
 album's tracks) and `for_you` (`/v1/me/recommendations`).
 
+## The HomePod listener
+
+`homepods/listener.py` keeps a connection open to every HomePod and records what the speakers push:
+each song that plays on a group's leading HomePod into `music_listens` (whoever started it: Siri, the
+assistant, his phone), each volume change into `music_volume_changes`, and each skip into `music_skips`
+through `music_skip()` (migration 00232), which the queue builder weighs. Nothing polls the speakers.
+
+- **A listen ends** when another song begins (`next`), when the assistant has just put a new queue on
+  (`replaced`: a `music_plays` row from the last 20 s) or when it pauses or goes idle (`stopped`).
+- **A skip** is `next` with more than 10 s of the song left. Time paused does not count as heard. The
+  rules are `Tracker` and `skipped`, tested by `homepods/test_listener.py`
+  (`homepods/.venv/bin/python -m unittest homepods/test_listener.py`; CI has no pyatv, so run it by hand).
+- **pyatv holds listeners weakly**: a listener object nothing else references is collected and no event
+  ever arrives, with no error. `Listener.listeners` keeps them alive.
+- **Where it runs**: the Pi's `homepod-listener.service` (unit file in `homepods/`) is the primary and
+  beats `worker_presence` 'homepod-listener-pi' every 60 s. The Mac's `com.jaredgantt.homepod-listener`
+  (plist in `launchd/`) runs `--fallback`: connected the whole time, writing only while that beat is older
+  than 3 minutes, and logging an error each time it does. Both beat the responder as `homepod-listener`.
+  Measured on the Pi: see below.
+
 ## The queue builder
 
 `play_music` (`src/musicQueue.ts`) turns the shape of a request (`mode`: song, artist, artist_similar,
@@ -628,7 +648,7 @@ What it reads, all in Supabase:
 | `music_library` | his library, one row per song with a catalog id; `favorite` = in Favorite Songs | three ways, below |
 | `music_sync_state` | when the copy was last brought current (whole re-read, recently-added check, Favorite Songs' modified date) | `musicLibrary` |
 | `music_artists` | per artist: Apple's popularity order (`ranking`) and Last.fm similar artists (`similar_artists`), each refetched after 30 days | on demand; `musicQueue.warm()` fetches every library artist's order up front |
-| `music_skips` | skips per song, the only penalty | the HomePod listener (not built yet; empty until then) |
+| `music_skips` | skips per song, the only penalty | the HomePod listener (§ The HomePod listener) |
 
 The library copy is kept current three ways (`src/musicLibrary.ts`):
 

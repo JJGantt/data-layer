@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""The HomePod listener (README § The HomePod listener): records everything that plays on the HomePods,
+whoever started it (Siri, the assistant, his phone), into music_listens, every volume change into
+music_volume_changes, and each skip into music_skips, which the queue builder weighs.
+
+    listener.py pi              the primary, a systemd service on the Pi
+    listener.py mac --fallback  the Mac's launchd job: connected the whole time, but writes only while the
+                                Pi's presence (worker_presence 'homepod-listener-pi') is stale, and reports
+                                that it is doing so
+
+Nothing polls the speakers: each HomePod pushes its now-playing and volume to this connection. The one
+timer is the presence beat (and the responder's heartbeat) every PRESENCE_EVERY_S.
+"""
+import asyncio
+import datetime
+import json
+import logging
+import os
+import sys
+import time
+
+import pyatv
+import requests
+from pyatv.const import DeviceState
+
+import ops_report as ops
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import homepods as hp  # noqa: E402
+
+SKIP_MARGIN_S = 10        # a song left with more than this still to play, for the next one, was skipped
+REPLACED_WINDOW_S = 20    # a music_plays row this recent means the assistant replaced the queue
+PRESENCE_EVERY_S = 60
+PRIMARY_STALE_S = 180
+log = logging.getLogger('homepod-listener')
+
+
+def utc(t=None):
+    return datetime.datetime.fromtimestamp(t if t is not None else time.time(), datetime.timezone.utc).isoformat()
+
+
+class Tracker:
+    """What one group leader is playing. `update` takes each now-playing push and answers with the listen
+    that just ended (or None) and whether a new one began. Pure, so the rules are testable."""
+
+    def __init__(self):
+        self.cur = None
+
+    def _end(self, now, reason):
+        c, self.cur = self.cur, None
+        return {**c, 'heard': round(self._heard_of(c, now)), 'ended': now, 'reason': reason}
+
+    @staticmethod
+    def _heard_of(c, now):
+        h = c['pos'] + (now - c['pos_at'] if c['playing'] else 0)
+        return max(0, min(h, c['duration'] or h))
+
+    def update(self, now, state, song_id, title, artist, album, position, duration):
+        playing = state == DeviceState.Playing
+        has_track = bool(title) and state in (DeviceState.Playing, DeviceState.Paused, DeviceState.Loading)
+        if not has_track:
+            return (self._end(now, 'stopped') if self.cur else None), None
+        same = self.cur and (self.cur['song_id'] == song_id if song_id else self.cur['title'] == title)
+        if same:
+            c = self.cur
+            if position is not None:
+                c['pos'], c['pos_at'] = position, now
+            elif c['playing']:
+                c['pos'], c['pos_at'] = self._heard_of(c, now), now
+            c['playing'] = playing
+            if duration:
+                c['duration'] = duration
+            return None, None
+        ended = self._end(now, 'next' if self.cur['playing'] else 'stopped') if self.cur else None
+        self.cur = {'song_id': song_id, 'title': title, 'artist': artist, 'album': album, 'started': now,
+                    'pos': position or 0, 'pos_at': now, 'playing': playing, 'duration': duration}
+        return ended, self.cur
+
+
+def skipped(listen):
+    return listen['reason'] == 'next' and bool(listen['duration']) and listen['heard'] < listen['duration'] - SKIP_MARGIN_S
+
+
+def replaced_filter(at):
+    """The music_plays query that finds a queue the assistant put on just before `at`."""
+    return {'played_at': f'gte.{utc(at - REPLACED_WINDOW_S)}', 'select': 'id', 'limit': '1'}
+
+
+class Db:
+    """Supabase over REST, with the service key from data-layer's .env (or the environment)."""
+
+    def __init__(self):
+        env = {}
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.env')) as f:
+                env = dict(l.strip().split('=', 1) for l in f if '=' in l and not l.lstrip().startswith('#'))
+        except OSError:
+            pass
+        self.url = (os.environ.get('SUPABASE_URL') or env.get('SUPABASE_URL') or 'https://felyggqjjhltwokdfhop.supabase.co') + '/rest/v1'
+        key = os.environ.get('SUPABASE_KEY') or env.get('SUPABASE_KEY')
+        if not key:
+            raise RuntimeError('SUPABASE_KEY is not set (data-layer/.env)')
+        self.h = {'apikey': key, 'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'}
+
+    def _req(self, method, path, **kw):
+        r = requests.request(method, f'{self.url}/{path}', headers={**self.h, **kw.pop('headers', {})}, timeout=15, **kw)
+        if r.status_code >= 300:
+            raise RuntimeError(f'Supabase {method} {path.split("?")[0]} -> {r.status_code} {r.text[:200]}')
+        return r.json() if r.text else None
+
+    def insert(self, table, row):
+        return self._req('POST', table, json=row, headers={'Prefer': 'return=representation'})[0]
+
+    def patch(self, table, row_id, row):
+        self._req('PATCH', f'{table}?id=eq.{row_id}', json=row)
+
+    def rpc(self, fn, args):
+        return self._req('POST', f'rpc/{fn}', json=args)
+
+    def get(self, table, **filters):
+        # Filters go through `params` so requests encodes them: a raw '+00:00' in the URL reaches PostgREST
+        # as a space and the query fails.
+        return self._req('GET', table, params=filters)
+
+    def beat(self, worker, info):
+        self._req('POST', 'worker_presence', json={'worker': worker, 'last_seen': utc(), 'info': info},
+                  headers={'Prefer': 'resolution=merge-duplicates'})
+
+
+class Listener:
+    def __init__(self, machine, fallback):
+        self.machine, self.fallback, self.db = machine, fallback, Db()
+        self.trackers, self.open_rows = {}, {}   # by leader name
+        self.sp, self.lost = None, asyncio.Event()
+
+    # -- whether this machine records right now --
+    def recording(self):
+        if not self.fallback:
+            return True
+        rows = self.db.get('worker_presence', worker='eq.homepod-listener-pi', select='last_seen')
+        fresh = rows and time.time() - datetime.datetime.fromisoformat(rows[0]['last_seen']).timestamp() < PRIMARY_STALE_S
+        if fresh:
+            return False
+        log.error('HomePod listener on the Pi is not running; the %s is recording instead', self.machine)
+        return True
+
+    def replaced(self, at):
+        return bool(self.db.get('music_plays', **replaced_filter(at)))
+
+    # -- events --
+    def on_playing(self, name, p):
+        try:
+            if self.sp.leader_of(name) != name:
+                return   # a speaker playing along reports its leader's song; the leader records it
+            t = self.trackers.setdefault(name, Tracker())
+            ended, started = t.update(time.time(), p.device_state, str(p.itunes_store_identifier or '') or None,
+                                      p.title, p.artist, p.album, p.position, p.total_time)
+            if not (ended or started) or not self.recording():
+                return
+            if ended:
+                if ended['reason'] == 'next' and self.replaced(ended['ended']):
+                    ended['reason'] = 'replaced'
+                row_id = self.open_rows.pop(name, None)
+                fields = {'ended_at': utc(ended['ended']), 'heard_s': ended['heard'], 'duration_s': ended['duration'],
+                          'end_reason': ended['reason'], 'skipped': skipped(ended)}
+                if row_id:
+                    self.db.patch('music_listens', row_id, fields)
+                else:   # began before this machine was recording
+                    self.db.insert('music_listens', {'machine': self.machine, 'speaker': name, 'catalog_id': ended['song_id'],
+                                   'title': ended['title'], 'artist': ended['artist'], 'album': ended['album'],
+                                   'started_at': utc(ended['started']), **fields})
+                if fields['skipped'] and ended['song_id']:
+                    n = self.db.rpc('music_skip', {'song': ended['song_id']})
+                    print(f'{utc()} skipped {ended["artist"]} - {ended["title"]} at {ended["heard"]}/{ended["duration"]}s ({n} skips)', flush=True)
+            if started:
+                row = self.db.insert('music_listens', {'machine': self.machine, 'speaker': name, 'catalog_id': started['song_id'],
+                                     'title': started['title'], 'artist': started['artist'], 'album': started['album'],
+                                     'started_at': utc(started['started']), 'duration_s': started['duration']})
+                self.open_rows[name] = row['id']
+        except Exception:
+            log.exception('recording what played on %s failed', name)
+
+    def on_volume(self, name, old, new):
+        try:
+            if not self.recording():
+                return
+            cur = self.trackers.get(self.sp.leader_of(name), Tracker()).cur or {}
+            self.db.insert('music_volume_changes', {'machine': self.machine, 'speaker': name,
+                           'from_level': round(old) if old is not None else None, 'to_level': round(new),
+                           'catalog_id': cur.get('song_id'), 'title': cur.get('title')})
+        except Exception:
+            log.exception('recording a volume change on %s failed', name)
+
+    # -- connection --
+    async def connect(self):
+        loop = asyncio.get_running_loop()
+        self.sp = hp.Speakers(loop, await hp.discover(loop, False))
+        await self.sp.open()
+        me = self
+
+        class L:
+            def __init__(self, name):
+                self.name = name
+
+            def playstatus_update(self, _u, p):
+                me.on_playing(self.name, p)
+
+            def playstatus_error(self, _u, e):
+                log.warning('now-playing push from %s failed: %s', self.name, e)
+
+            def volume_update(self, old, new):
+                me.on_volume(self.name, old, new)
+
+            def outputdevices_update(self, old, new):
+                pass
+
+            def connection_lost(self, e):
+                log.warning('lost the connection to %s: %s', self.name, e)
+                me.lost.set()
+
+            def connection_closed(self):
+                me.lost.set()
+
+        # pyatv holds listeners weakly: without these references they are collected and nothing arrives.
+        self.listeners = []
+        for name, atv in self.sp.atvs.items():
+            l = L(name)
+            self.listeners.append(l)
+            atv.listener = l
+            atv.audio.listener = l
+            atv.push_updater.listener = l
+            atv.push_updater.start()
+        print(f'{utc()} listening to {", ".join(sorted(self.sp.atvs))}', flush=True)
+
+    async def presence(self):
+        while True:
+            try:
+                if not self.fallback:
+                    self.db.beat('homepod-listener-pi', {'speakers': sorted(self.sp.atvs) if self.sp else []})
+                ops.beat(PRESENCE_EVERY_S * 3)
+            except Exception:
+                log.exception('presence beat failed')
+            await asyncio.sleep(PRESENCE_EVERY_S)
+
+    async def run(self):
+        asyncio.get_running_loop().create_task(self.presence())
+        backoff = 5
+        while True:
+            try:
+                self.lost.clear()
+                await self.connect()
+                backoff = 5
+                await self.lost.wait()
+            except Exception:
+                log.exception('connecting to the HomePods failed')
+            if self.sp:
+                self.sp.close()
+                self.sp = None
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, 300)
+
+
+def main():
+    machine = sys.argv[1] if len(sys.argv) > 1 else None
+    if not machine:
+        sys.exit('usage: listener.py <machine> [--fallback]')
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+    ops.install(machine=machine, service='homepod-listener')
+    asyncio.run(Listener(machine, '--fallback' in sys.argv).run())
+
+
+if __name__ == '__main__':
+    main()

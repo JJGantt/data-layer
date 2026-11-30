@@ -19,3 +19,4 @@ tinytag==2.2.0
 yarl==1.22.0
 zeroconf==0.148.0
 chacha20poly1305-reuseable==0.13.2
+ops-report @ https://github.com/JJGantt/ops-report/archive/refs/tags/v1.2.0.tar.gz
