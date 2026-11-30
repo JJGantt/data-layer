@@ -121,7 +121,7 @@ async function sessionTabs(h: Ask): Promise<number[]> {
       if (csid) tabs = recordedTabs(await readFile(path.join(process.env.HOME || '', '.claude/chrome-tabs', csid), 'utf8'));
     }
   } catch (e: any) { if (e.code !== 'ENOENT') console.error(`[handoff] ${h.id}: reading its session's Chrome tabs failed: ${e.message}`); }
-  if (!tabs.length) console.warn(`[handoff] ${h.id}: no Chrome tab recorded for session ${h.session}; showing Chrome's front window`);
+  if (!tabs.length) console.warn(`[handoff] ${h.id}: no Chrome tab recorded for its session; showing Chrome's front window\nsession ${h.session}`);
   tabOf.set(h.id, tabs);
   return tabs;
 }
@@ -166,7 +166,7 @@ function macWindow(fixedApp?: string): Screen {
         // Selecting a tab is an Apple Event, which macOS holds until he answers its one-time "control
         // Google Chrome" prompt: 4 s and the handoff goes on without it rather than waiting on him.
         const out = await hands(['chrome-tab', String(pid), ...tabs.map(String)], undefined, 4_000).catch((e: any) => String(e.message));
-        if (out.trim() !== 'ok') console.warn(`[handoff] ${h.id}: could not select any of tabs ${tabs.join(',')} (${out.trim().slice(0, 80)}); raising Chrome pid ${pid} as it is`);
+        if (out.trim() !== 'ok') console.warn(`[handoff] ${h.id}: could not select any of its session's tabs (${out.trim().slice(0, 80)}); raising Chrome as it is\ntabs ${tabs.join(',')}, pid ${pid}`);
       }
       await raisePid(pid);
     } else try {
