@@ -9,10 +9,10 @@ import { uuid } from './helpers.js';
 // the phone, where the model gets to use structure, tables, diagrams and links instead of a wall of
 // terminal text.
 //
-// The hub renders it under a CSP that forbids scripts entirely, so visuals have to be INLINE SVG.
-// That is a real constraint on what the model writes, not a detail of the transport, which is why the
-// tool description spells it out rather than leaving it to be discovered by having a chart silently
-// not appear.
+// The hub serves it sandboxed (status-hub lib/untrusted.js): scripts run, but only inline or from three
+// CDNs, and the page cannot reach the hub or any other host. Those limits shape what the model writes,
+// which is why the tool description spells them out rather than leaving them to be discovered by a
+// page silently coming out blank.
 
 /** Where this is running, if the launcher told us. Set by pi-desk/launch.sh and the Mac orchestrator. */
 function sessionId(): string | null {
