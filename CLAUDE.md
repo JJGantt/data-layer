@@ -8,6 +8,12 @@ Every consumer loads the build: sessions run `dist/mcp.js` (which runs `dist/mcp
 `dist/http.js`. A source change does nothing until `npm run build`. If a change appears to have no
 effect, check that first.
 
+On the Pi, `data-http.service` runs the checkout at `~/data-layer`, not `~/repos/data-layer` where
+sessions work. Restarting it after pushing from `~/repos/data-layer` restarts the OLD build: a new
+request kind is then refused (`unknown kind …`) until `pull-repos` pulls, installs, builds and
+restarts it on its own. To ship to data-http at once:
+`cd ~/data-layer && git pull --ff-only && npm ci && npm run build && sudo systemctl restart data-http`.
+
 ## `now()` is not the current time
 
 Under the voice worker it returns **the moment the user started speaking** — `voice-pipeline`'s
