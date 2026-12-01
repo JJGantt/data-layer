@@ -30,6 +30,7 @@ waits until no screen share is live).
 | A session's drive left open expires | agent `expire` (`HANDOFF_EXPIRE_MS`) |
 | A tap lands only on the screen he saw | agent `act` (`diffFraction`) |
 | A handoff whose machine is down is reported | `sweepMissed` |
+| A session's AppleScript does not change the Mac's screen while he is on it (input in the last 2 min, which his screen share and handoff taps count as) | claude-config `mac/bin/screen-guard` (PreToolUse on Bash) |
 
 ## Asking him: `request_handoff`
 
