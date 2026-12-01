@@ -1,6 +1,7 @@
 /**
- * The apartment's thermostat (meross MTS300, a heat pump with electric aux heat), controlled over
- * LOCAL Matter: no meross cloud in the path.
+ * The apartment's thermostat (meross MTS300, a heat pump with electric aux heat). Two routes, one set
+ * of rules (`run`): LOCAL Matter from a machine at home (`thermostat`), and the meross cloud from
+ * anywhere (`cloud`), which homeRequests.ask uses when neither the Pi nor the Mac answers.
  *
  * Each machine that answers is its own Matter administrator (its own fabric, its keys in
  * MATTER_STORAGE, default ~/data/matter), so the Pi and the Mac never share a session. Only a machine
@@ -164,34 +165,110 @@ async function write(cluster: 'thermostat' | 'fan', attr: string, value: number)
   await client.attributes[attr].set(value);
 }
 
-export async function thermostat(op: Op, a: Args = {}): Promise<string> {
-  const before = await read();
+/** How a route reaches the device: the local Matter one (this machine is an administrator) or the
+ *  meross cloud (anywhere). `thermostat()` holds the rules and the read-back, once, for both. */
+type Route = {
+  read(): Promise<State>;
+  mode(m: Mode): Promise<void>;
+  fan(f: Fan): Promise<void>;
+  /** The setpoints `plan` chose, in hundredths of °C; `before` for the write order. */
+  setpoints(p: { heat?: number; cool?: number }, before: State): Promise<void>;
+};
+
+const matter: Route = {
+  read,
+  mode: (m) => write('thermostat', 'systemMode', MODE_CODE[m]),
+  fan: (f) => write('fan', 'fanMode', FAN_CODE[f]),
+  async setpoints(p, before) {
+    // Write in the order that keeps the pair valid in between: raising heat means cool goes first.
+    const order: Array<'heat' | 'cool'> = p.heat !== undefined && p.heat > before.heat ? ['cool', 'heat'] : ['heat', 'cool'];
+    for (const k of order) if (p[k] !== undefined) await write('thermostat', k === 'heat' ? 'occupiedHeatingSetpoint' : 'occupiedCoolingSetpoint', p[k]!);
+  },
+};
+
+async function run(route: Route, op: Op, a: Args): Promise<string> {
+  const before = await route.read();
   if (op === 'status') return describe(before);
   if (op === 'mode') {
     const m = a.mode as Mode;
     if (!MODES.includes(m)) throw new ValidationError(`mode must be one of ${MODES.join(', ')}`);
-    await write('thermostat', 'systemMode', MODE_CODE[m]);
-    const after = await read();
+    await route.mode(m);
+    const after = await route.read();
     if (after.mode !== MODE_CODE[m]) throw new Error(`the thermostat still reports ${MODE_NAME[after.mode] ?? after.mode} after being set to ${m}`);
     return describe(after);
   }
   if (op === 'fan') {
     const f = a.fan as Fan;
     if (!FANS.includes(f)) throw new ValidationError(`fan must be one of ${FANS.join(', ')}`);
-    await write('fan', 'fanMode', FAN_CODE[f]);
-    const after = await read();
+    await route.fan(f);
+    const after = await route.read();
     if (after.fan !== FAN_CODE[f]) throw new Error(`the fan still reports mode ${after.fan} after being set to ${f}`);
     return describe(after);
   }
   const p = plan(before, a);
-  // Write in the order that keeps the pair valid in between: raising heat means cool goes first.
-  const order: Array<'heat' | 'cool'> = p.heat !== undefined && p.heat > before.heat ? ['cool', 'heat'] : ['heat', 'cool'];
-  for (const k of order) if (p[k] !== undefined) await write('thermostat', k === 'heat' ? 'occupiedHeatingSetpoint' : 'occupiedCoolingSetpoint', p[k]!);
-  const after = await read();
-  for (const k of order) if (p[k] !== undefined && toF(after[k]) !== toF(p[k]!))
+  await route.setpoints(p, before);
+  const after = await route.read();
+  for (const k of ['heat', 'cool'] as const) if (p[k] !== undefined && toF(after[k]) !== toF(p[k]!))
     throw new Error(`the ${k} setpoint reads ${toF(after[k])}°F after being set to ${toF(p[k]!)}°F`);
   return describe(after);
 }
+
+/** Over local Matter, from a machine on the home network (homeRequests.ts runs it on the Pi or the Mac). */
+export const thermostat = (op: Op, a: Args = {}) => run(matter, op, a);
+
+/** Through the meross cloud, from anywhere: the route when no machine at home answers (homeRequests.ask). */
+export const cloud = (op: Op, a: Args = {}) => run(meross, op, a);
+
+// ---- the meross cloud route (merossCloud.ts) ----
+//
+// The device's own namespace, Appliance.Control.Thermostat.ModeC: mode 0 off, 1 heat, 2 cool, 3 auto;
+// targetTemp {heat, cold} in hundredths of °C; fan fMode 0 auto, 1 on, with speed 0-3; `work` 1 manual,
+// 2 following the meross schedule; `more` hStatus/cStatus/fStatus/aStatus (heating, cooling, fan,
+// auxiliary heat running) and humi in tenths of %. Codes as krahabb/meross_lan defines them, checked
+// against the Matter route reading the same device.
+
+const NS = 'Appliance.Control.Thermostat.ModeC';
+const CLOUD_TO_MATTER_MODE: Record<number, number> = { 0: 0, 1: 4, 2: 3, 3: 1 };
+const CLOUD_MODE: Record<Mode, number> = { off: 0, heat: 1, cool: 2, auto: 3 };
+// ModeC carries no limits; these are the device's own, as its Matter attributes report them.
+const LIMITS = { minHeat: 500, maxHeat: 3400, minCool: 600, maxCool: 3500, deadband: 10 };
+
+/** A ModeC channel as the State the Matter route reads. Pure, so the mapping is tested without a device. */
+export function fromModeC(c: any): State {
+  const more = c.more || {};
+  return {
+    mode: CLOUD_TO_MATTER_MODE[c.mode] ?? -1,
+    running: { heat: !!more.hStatus, cool: !!more.cStatus, fan: !!more.fStatus, heatStage2: !!more.aStatus },
+    local: typeof c.currentTemp === 'number' ? c.currentTemp : null,
+    humidity: typeof more.humi === 'number' ? more.humi * 10 : null,
+    heat: c.targetTemp?.heat, cool: c.targetTemp?.cold, fan: c.fan?.fMode ? FAN_CODE.on : FAN_CODE.auto,
+    ...LIMITS,
+  };
+}
+
+async function modeC(method: 'GET' | 'SET', ch: Record<string, unknown>) {
+  const { request } = await import('./merossCloud.js');
+  const r = await request(method, NS, { control: [{ channel: 0, ...ch }] });
+  return r?.control?.[0];
+}
+
+const meross: Route = {
+  async read() {
+    const c = await modeC('GET', {});
+    if (!c || typeof c.mode !== 'number' || typeof c.targetTemp?.heat !== 'number' || typeof c.targetTemp?.cold !== 'number')
+      throw new Error(`the thermostat answered the meross cloud without its mode or setpoints: ${JSON.stringify(c)}`);
+    return fromModeC(c);
+  },
+  mode: async (m) => { await modeC('SET', { mode: CLOUD_MODE[m] }); },
+  fan: async (f) => { await modeC('SET', { fan: f === 'on' ? { fMode: 1, speed: 3 } : { fMode: 0, speed: 0 } }); },
+  // One message sets both, and `work` manual takes it off the meross schedule, as its app does.
+  setpoints: async (p) => {
+    const targetTemp: Record<string, number> = {};
+    if (p.heat !== undefined) targetTemp.heat = p.heat;
+    if (p.cool !== undefined) targetTemp.cold = p.cool;
+    await modeC('SET', { work: 1, targetTemp });
+  },
+};
 
 /** Open a 15-minute commissioning window from this machine, for another administrator (the Mac, Apple
  *  Home) to join. Answers with the manual and QR pairing codes. */

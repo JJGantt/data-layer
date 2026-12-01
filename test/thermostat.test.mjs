@@ -1,7 +1,8 @@
-// thermostat.plan: which setpoint a request writes, the device limits and the auto dead band.
+// thermostat.plan: which setpoint a request writes, the device limits and the auto dead band; and the
+// cloud route's reading of the device's own ModeC message as the state the Matter route reads.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { plan, toCenti, toF } from '../dist/thermostat.js';
+import { plan, toCenti, toF, fromModeC, describe } from '../dist/thermostat.js';
 
 // As the MTS300 reports itself: limits 5-34 °C heat, 6-35 °C cool, dead band 1.0 °C (10 = 0.1 °C units).
 const base = { running: {}, local: 2400, humidity: 5800, fan: 0, heat: 1800, cool: 2450,
@@ -31,4 +32,18 @@ test('heat and cool are written as given, inside the device limits', () => {
 test('both setpoints named closer than the dead band are refused', () => {
   assert.throws(() => plan({ ...base, mode: 1 }, { heat: 72, cool: 72 }), /at least 1.8°F above heat/);
   assert.ok(plan({ ...base, mode: 1 }, { heat: 72, cool: 74 }));
+});
+
+test('a ModeC reading from the cloud is the same state the Matter route reads', () => {
+  // The same device at the same moment, through both routes: cool to 73 °F, cooling, 74.3 °F, 58 %.
+  const modeC = { channel: 0, mode: 2, work: 1, targetTemp: { heat: 1800, cold: 2300 }, fan: { fMode: 0, speed: 0, hTime: 99999 },
+    sensorTemp: 2350, currentTemp: 2350, more: { cStatus: 1, hStatus: 0, fStatus: 1, aStatus: 0, hdStatus: 0, humi: 576 } };
+  const s = fromModeC(modeC);
+  assert.equal(describe(s), 'Mode cool, cool to 73°F. Now cooling.\nInside 74.3°F, humidity 58%.\nFan auto.');
+  assert.deepEqual([0, 1, 2, 3].map((mode) => fromModeC({ ...modeC, mode }).mode), [0, 4, 3, 1]);   // off, heat, cool, auto
+  assert.equal(fromModeC({ ...modeC, fan: { fMode: 1, speed: 0 } }).fan, 3);
+  assert.equal(describe(fromModeC({ ...modeC, mode: 1, more: { ...modeC.more, cStatus: 0, hStatus: 1, aStatus: 1 } })).split('\n')[0],
+    'Mode heat, heat to 64°F. Now heating (with aux heat).');
+  // The same limits the Matter route reads, so `plan` refuses the same things on either route.
+  assert.throws(() => plan(s, { temp: 99 }), /outside what the thermostat allows/);
 });
