@@ -635,7 +635,11 @@ through `music_skip()` (migration 00232), which the queue builder weighs. Nothin
   error once it is still missing at the 5-minute wait).
 - **Every ~20 minutes a HomePod drops the session** (`lost the connection to <name>: no response to POST
   /feedback`), each speaker on its own clock, and the reconnect a few seconds later heals it. It is an
-  occurrence with a watch sized for that rate; a rate well above it is a real change.
+  occurrence with a watch sized for that rate; a rate well above it is a real change. A drop worded
+  `no response to CSeq N (/feedback)` is often preceded by pyatv's `Got response without having a request`
+  when the speaker's answer arrives after the timeout; `LateReply` rewrites that line to `a HomePod
+  answered a request that had already timed out (…)`, because the raw one carries the response's Date
+  header and fingerprints differently every day.
 
 ## Editing the queue
 

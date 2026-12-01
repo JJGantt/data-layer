@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pyatv.const import DeviceState  # noqa: E402
-from listener import Tracker, Outage, skipped, replaced_filter, removal_applies, REPLACED_WINDOW_S, REMOVED_FOR_S, BACKOFF_MAX_S  # noqa: E402
+from listener import LateReply, Tracker, Outage, skipped, replaced_filter, removal_applies, REPLACED_WINDOW_S, REMOVED_FOR_S, BACKOFF_MAX_S  # noqa: E402
 import datetime  # noqa: E402
 import requests  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
@@ -97,6 +97,22 @@ class QueryTest(unittest.TestCase):
         self.assertTrue(f['played_at'].startswith('gte.'))
         self.assertEqual(REPLACED_WINDOW_S, 20)
 
+
+
+class LateReplyTest(unittest.TestCase):
+    def test_a_late_reply_is_reworded_to_a_line_that_is_the_same_every_day(self):
+        import logging
+        r = SimpleNamespace(protocol='RTSP', code=200, headers={'Date': 'Tue, 01 Dec 2026 05:18:10 GMT', 'CSeq': '6'})
+        rec = logging.LogRecord('pyatv.support.http', logging.WARNING, '', 0,
+                                'Got response without having a request: %s', (r,), None)
+        self.assertTrue(LateReply().filter(rec))
+        self.assertEqual(rec.getMessage(), 'a HomePod answered a request that had already timed out (RTSP 200, CSeq 6)')
+
+    def test_other_pyatv_warnings_pass_unchanged(self):
+        import logging
+        rec = logging.LogRecord('pyatv.support.http', logging.WARNING, '', 0, 'something else %s', ('x',), None)
+        self.assertTrue(LateReply().filter(rec))
+        self.assertEqual(rec.getMessage(), 'something else x')
 
 if __name__ == '__main__':
     unittest.main()

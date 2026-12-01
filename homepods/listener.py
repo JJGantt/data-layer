@@ -39,6 +39,22 @@ BACKOFF_MAX_S = 300       # ...to this, and a failure still there at the cap is 
 log = logging.getLogger('homepod-listener')
 
 
+class LateReply(logging.Filter):
+    """pyatv warns 'Got response without having a request: <the whole response>' when a HomePod answers a
+    request it has already timed out, just before the 'no response to CSeq N' drop that request causes.
+    The response carries its Date header, whose weekday and month name survive the responder's
+    fingerprinting, so the raw line is a new signal every day and no watch on it holds. This keeps the
+    warning (it is still reported as an occurrence) and rewrites it to a stable line."""
+
+    def filter(self, record):
+        if record.msg == 'Got response without having a request: %s' and record.args:
+            r = record.args[0]
+            headers = getattr(r, 'headers', None) or {}
+            record.msg = 'a HomePod answered a request that had already timed out (%s %s, CSeq %s)'
+            record.args = (getattr(r, 'protocol', '?'), getattr(r, 'code', '?'), headers.get('CSeq', 'none'))
+        return True
+
+
 def utc(t=None):
     return datetime.datetime.fromtimestamp(t if t is not None else time.time(), datetime.timezone.utc).isoformat()
 
@@ -344,6 +360,7 @@ def main():
         sys.exit('usage: listener.py <machine> [--fallback]')
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
     ops.install(machine=machine, service='homepod-listener')
+    logging.getLogger('pyatv.support.http').addFilter(LateReply())
     asyncio.run(Listener(machine, '--fallback' in sys.argv).run())
 
 
