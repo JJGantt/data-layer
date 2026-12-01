@@ -271,7 +271,7 @@ class Listener:
     async def connect(self):
         loop = asyncio.get_running_loop()
         self.sp = hp.Speakers(loop, await hp.discover(loop, False))
-        await self.sp.open()
+        await self.sp.open(partial=True)
         me = self
 
         class L:
@@ -334,6 +334,8 @@ class Listener:
                     wait, error = outage.failed()
                     (log.error if error else log.warning)(
                         'listening without %s: it did not answer when connecting', ', '.join(sorted(missing)))
+                    for name, e in self.sp.failed.items():
+                        log.info('%s failed to connect: %r', name, e)
                     try:
                         await asyncio.wait_for(self.lost.wait(), wait)
                     except asyncio.TimeoutError:

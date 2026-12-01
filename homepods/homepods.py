@@ -98,12 +98,19 @@ class Speakers:
     """Open connections to every HomePod, so group membership can be read from all sides."""
 
     def __init__(self, loop, confs):
-        self.loop, self.confs, self.atvs = loop, {c.name: c for c in confs}, {}
+        self.loop, self.confs, self.atvs, self.failed = loop, {c.name: c for c in confs}, {}, {}
 
-    async def open(self):
+    async def open(self, partial=False):
+        """Connect to every speaker. With `partial`, a speaker whose connect fails is left out (its error
+        kept in `self.failed`) and only every speaker failing raises: a speaker that answers the probe and
+        then fails to connect must not keep the listener off the others."""
         async def one(name, conf):
             self.atvs[name] = await pyatv.connect(conf, self.loop)
-        await asyncio.gather(*(one(n, c) for n, c in self.confs.items()))
+        names = list(self.confs)
+        results = await asyncio.gather(*(one(n, self.confs[n]) for n in names), return_exceptions=partial)
+        self.failed = {n: r for n, r in zip(names, results or []) if isinstance(r, BaseException)}
+        if self.failed and not self.atvs:
+            raise next(iter(self.failed.values()))
         await asyncio.sleep(1.0)  # the device pushes its now-playing and group state just after connecting
 
     def close(self):

@@ -632,7 +632,10 @@ through `music_skip()` (migration 00232), which the queue builder weighs. Nothin
   A scan's finds are merged into that cache, never written over it: a speaker that missed one scan stays
   known, so later probes keep looking for it. A connect that reaches only some of the known speakers
   listens to those and tries again on the same backoff (`listening without <name>` is the occurrence, an
-  error once it is still missing at the 5-minute wait).
+  error once it is still missing at the 5-minute wait). That includes a speaker that answers the probe and
+  then fails pyatv's connect (`Failed to set up remote control channel`, a mini on a lossy Wi-Fi link):
+  the listener opens with `Speakers.open(partial=True)`, so only every speaker failing is a failed
+  connect. Commands still open strictly and need every speaker.
 - **Every ~20 minutes a HomePod drops the session** (`lost the connection to <name>: no response to POST
   /feedback`), each speaker on its own clock, and the reconnect a few seconds later heals it. It is an
   occurrence with a watch sized for that rate; a rate well above it is a real change. A drop worded

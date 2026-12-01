@@ -161,6 +161,38 @@ class CacheTest(unittest.TestCase):
                          {'Bathroom': '10.0.0.50', 'Living Room': '10.0.0.2'})
 
 
+class OpenTest(unittest.TestCase):
+    """A speaker that answers the probe but fails to connect must not keep the listener off the rest."""
+
+    def run_open(self, broken, partial):
+        import asyncio
+        async def connect(conf, loop):
+            if conf.name in broken:
+                raise RuntimeError(f'{conf.name}: Failed to set up remote control channel')
+            return SimpleNamespace(name=conf.name)
+        real, hp.pyatv.connect = hp.pyatv.connect, connect
+        real_sleep, hp.asyncio.sleep = hp.asyncio.sleep, lambda s: real_sleep(0)
+        try:
+            sp = hp.Speakers(None, [SimpleNamespace(name='Living Room'), SimpleNamespace(name='Bathroom')])
+            asyncio.run(sp.open(partial=partial))
+            return sp
+        finally:
+            hp.pyatv.connect, hp.asyncio.sleep = real, real_sleep
+
+    def test_partial_keeps_the_speakers_that_connected(self):
+        sp = self.run_open({'Bathroom'}, True)
+        self.assertEqual(set(sp.atvs), {'Living Room'})
+        self.assertEqual(set(sp.failed), {'Bathroom'})
+
+    def test_partial_raises_when_no_speaker_connects(self):
+        with self.assertRaises(RuntimeError):
+            self.run_open({'Bathroom', 'Living Room'}, True)
+
+    def test_a_command_still_needs_every_speaker(self):
+        with self.assertRaises(RuntimeError):
+            self.run_open({'Bathroom'}, False)
+
+
 class RemovalTest(unittest.TestCase):
     def play(self, removed, age_s, now=10**9):
         at = datetime.datetime.fromtimestamp(now - age_s, datetime.timezone.utc).isoformat()
