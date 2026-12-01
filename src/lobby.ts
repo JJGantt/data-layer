@@ -2,7 +2,7 @@
 // docs/DOOR.md § Lobby door; tables lobby_races / lobby_events, migration 00219).
 //
 // `startRace` is the caller's side, from any machine (the front_door tool's `lobby` op): it inserts a
-// race, and the hub sends the SMS and the email the moment it sees it. `start` is the Mac's side (the
+// race, and the hub sends the email the moment it sees it. `start` is the Mac's side (the
 // home agent): it claims each race and sends the iMessage, which only the Mac can send (Messages.app,
 // through the messages MCP over HTTP on this machine, authenticated with MESSAGES_MCP_TOKEN in the home
 // agent's environment). There is no fallback for this path: no other
@@ -58,8 +58,11 @@ async function answer(race: any): Promise<void> {
       console.error(`[lobby] ${race.id} imessage not sent: MESSAGES_MCP_TOKEN is not set for the home agent`);
       return event(race.id, { ok: false, skipped: true, error: 'MESSAGES_MCP_TOKEN not set for the home agent' });
     }
+    // Stamped when it was handed to Messages: send_message returns only once delivery is confirmed,
+    // which can be twenty seconds after the message has landed.
+    const at = new Date().toISOString();
     await sendImessage(to, token, `${CODEWORD} ${race.door || 'main'} ${race.nonce} imessage`);
-    await event(race.id, { ok: true });
+    await event(race.id, { ok: true, at });
   } catch (e: any) {
     console.error(`[lobby] ${race.id} iMessage send failed: ${e.message || e}`);
     await event(race.id, { ok: false, error: String(e.message || e).slice(0, 300) });

@@ -256,8 +256,43 @@ export function requeuedMessage(r: { id: string; taps: number; typed: number; no
 // but the agent tells no session it ended: the session that drives it is the one that closes it. Each step waits for the agent's next screenshot
 // and returns it, so the caller sees what its action did.
 
-export type DriveOp = 'open' | 'look' | 'tap' | 'type' | 'key' | 'close';
-export const DRIVE_KEYS = ['enter', 'tab', 'backspace', 'escape'] as const;
+export type DriveOp = 'open' | 'look' | 'tap' | 'double_tap' | 'right_tap' | 'hover' | 'scroll' | 'drag' | 'type' | 'key' | 'close';
+export const DRIVE_OPS: readonly DriveOp[] = ['open', 'look', 'tap', 'double_tap', 'right_tap', 'hover', 'scroll', 'drag', 'type', 'key', 'close'];
+
+/** Named keys a session can press, beside any single letter, digit or punctuation mark. Each agent maps
+ *  them to its own codes (hands.swift on the Mac, the DevTools key table on the Pi). */
+export const NAMED_KEYS = ['enter', 'tab', 'backspace', 'delete', 'escape', 'space', 'up', 'down', 'left', 'right',
+  'pageup', 'pagedown', 'home', 'end', 'f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8', 'f9', 'f10', 'f11', 'f12'] as const;
+export const MODIFIERS = ['cmd', 'ctrl', 'option', 'shift'] as const;
+const MOD_ALIASES: Record<string, (typeof MODIFIERS)[number]> = { cmd: 'cmd', command: 'cmd', meta: 'cmd', ctrl: 'ctrl', control: 'ctrl',
+  option: 'option', opt: 'option', alt: 'option', shift: 'shift' };
+const KEY_ALIASES: Record<string, string> = { return: 'enter', esc: 'escape', del: 'delete', 'page_up': 'pageup', 'page_down': 'pagedown',
+  arrowup: 'up', arrowdown: 'down', arrowleft: 'left', arrowright: 'right' };
+const PUNCTUATION = "`-=[]\\;',./";
+
+/** A key as written by a caller ('enter', 'down', 'cmd+a', 'cmd+shift+z', 'ctrl+pagedown') in its one form:
+ *  the modifiers in a fixed order, then the key, joined by '+'. Throws ValidationError for anything else, so
+ *  what reaches an agent is always something it can press. */
+export function normalizeKey(raw: string): string {
+  const parts = String(raw || '').trim().toLowerCase().split('+').map((p) => p.trim());
+  // 'cmd++' (the plus key) splits into a trailing empty pair; '=' is the key it is on.
+  if (parts.length > 1 && parts[parts.length - 1] === '' && parts[parts.length - 2] === '') parts.splice(-2, 2, '=');
+  const last = parts.pop() || '';
+  const key = KEY_ALIASES[last] || last;
+  const isKey = (NAMED_KEYS as readonly string[]).includes(key) || /^[a-z0-9]$/.test(key) || (key.length === 1 && PUNCTUATION.includes(key));
+  if (!isKey) throw new ValidationError(`unknown key '${last}' in '${raw}': use one of ${NAMED_KEYS.join(', ')}, or a single letter, digit or punctuation mark`);
+  const mods = new Set<string>();
+  for (const p of parts) {
+    const m = MOD_ALIASES[p];
+    if (!m) throw new ValidationError(`unknown modifier '${p}' in '${raw}': use ${MODIFIERS.join(', ')}, joined with + ('cmd+a', 'cmd+shift+z')`);
+    mods.add(m);
+  }
+  return [...MODIFIERS.filter((m) => mods.has(m)), key].join('+');
+}
+
+export const SCROLL_DIRECTIONS = ['up', 'down', 'left', 'right'] as const;
+/** How far one scroll goes when `amount` is not given: most of a screen, so a line or two stays in view. */
+export const DEFAULT_SCROLL = 0.8;
 
 /** How long a step may take before the caller is told the agent did not answer. */
 const STEP_MS = 30_000;
@@ -268,6 +303,51 @@ export interface Shot { id: string; seq: number; status: string; error: string |
   height: number; idle_s: number | null; png: Buffer | null;
   /** Set when the agent refused the step (the screen changed under a tap): it was NOT done. */
   dropped?: string; }
+
+const isFraction = (v: unknown) => typeof v === 'number' && v >= 0 && v <= 1;
+
+/** The handoff_actions fields for one step that acts on the screen: `kind`, the point (`x`, `y`, fractions of
+ *  the latest screenshot), `key`, `text`, and `params` for the rest — a tap's button, click count and held
+ *  modifiers; a scroll's direction and how far, as a fraction of the screen; a drag's end point. */
+export function actionRow(op: DriveOp, a: { x?: number; y?: number; x2?: number; y2?: number; direction?: string; amount?: number;
+  modifiers?: string[]; text?: string; key?: string }): Record<string, unknown> {
+  const point = (what: string) => {
+    if (![a.x, a.y].every(isFraction)) throw new ValidationError(`${what} needs \`x\` and \`y\`, fractions 0-1 of the latest screenshot`);
+    return { x: a.x, y: a.y };
+  };
+  if (op === 'tap' || op === 'double_tap' || op === 'right_tap') {
+    const mods = (a.modifiers || []).map((m) => {
+      const n = MOD_ALIASES[String(m).toLowerCase()];
+      if (!n) throw new ValidationError(`unknown modifier '${m}': use ${MODIFIERS.join(', ')}`);
+      return n;
+    });
+    const params: Record<string, unknown> = {};
+    if (op === 'double_tap') params.clicks = 2;
+    if (op === 'right_tap') params.button = 'right';
+    if (mods.length) params.modifiers = MODIFIERS.filter((m) => mods.includes(m));
+    return { kind: 'tap', ...point(op), ...(Object.keys(params).length ? { params } : {}) };
+  }
+  if (op === 'hover') return { kind: 'hover', ...point('hover') };
+  if (op === 'scroll') {
+    const direction = a.direction || 'down';
+    if (!(SCROLL_DIRECTIONS as readonly string[]).includes(direction)) throw new ValidationError(`direction must be one of ${SCROLL_DIRECTIONS.join(', ')}`);
+    const amount = a.amount ?? DEFAULT_SCROLL;
+    if (!(typeof amount === 'number' && amount > 0 && amount <= 20)) throw new ValidationError('amount is how far to scroll in screens (0.8 is most of one), above 0 and at most 20');
+    // No point given: the middle of the screenshot, which is where the content usually is.
+    const at = a.x == null && a.y == null ? { x: 0.5, y: 0.5 } : point('scroll');
+    return { kind: 'scroll', ...at, params: { direction, amount } };
+  }
+  if (op === 'drag') {
+    if (![a.x2, a.y2].every(isFraction)) throw new ValidationError('drag needs `x2` and `y2`, where to let go, fractions 0-1 of the latest screenshot');
+    return { kind: 'drag', ...point('drag'), params: { x2: a.x2, y2: a.y2 } };
+  }
+  if (op === 'type') {
+    if (!a.text) throw new ValidationError('type needs `text`');
+    return { kind: 'text', text: a.text };
+  }
+  if (op === 'key') return { kind: 'key', key: normalizeKey(a.key || '') };
+  throw new ValidationError(`op ${op} does not act on the screen`);
+}
 
 async function shot(id: string): Promise<Shot> {
   const { data: r, error } = await getClient().from('handoffs')
@@ -289,7 +369,8 @@ function within<T>(p: Promise<T>, what: string): Promise<T> {
 }
 
 export async function driveScreen(op: DriveOp, a: { id?: string; target?: string; app?: string; x?: number; y?: number;
-  text?: string; key?: string; note?: string }): Promise<Shot> {
+  x2?: number; y2?: number; direction?: string; amount?: number; modifiers?: string[]; text?: string; key?: string; note?: string }): Promise<Shot> {
+  if (!(DRIVE_OPS as readonly string[]).includes(op)) throw new ValidationError(`op must be one of ${DRIVE_OPS.join(', ')}`);
   if (op === 'open') {
     const target = a.target || '';
     if (!(TARGETS as readonly string[]).includes(target)) throw new ValidationError(`target must be one of ${TARGETS.join(', ')}`);
@@ -314,16 +395,7 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
   const row: Record<string, unknown> = { handoff: h.id, target: h.target, seq: h.seq, full: true, source: 'session' };
   if (op === 'close') row.kind = 'done';
   else if (op === 'look') row.kind = 'refresh';
-  else if (op === 'tap') {
-    if (![a.x, a.y].every((v) => typeof v === 'number' && v >= 0 && v <= 1)) throw new ValidationError('tap needs `x` and `y`, fractions 0-1 of the latest screenshot');
-    Object.assign(row, { kind: 'tap', x: a.x, y: a.y });
-  } else if (op === 'type') {
-    if (!a.text) throw new ValidationError('type needs `text`');
-    Object.assign(row, { kind: 'text', text: a.text });
-  } else if (op === 'key') {
-    if (!(DRIVE_KEYS as readonly string[]).includes(a.key || '')) throw new ValidationError(`key must be one of ${DRIVE_KEYS.join(', ')}`);
-    Object.assign(row, { kind: 'key', key: a.key });
-  } else throw new ValidationError('op must be open, look, tap, type, key or close');
+  else Object.assign(row, actionRow(op, a));
   const { data: act, error: ins } = await getClient().from('handoff_actions').insert(row).select('id').single();
   if (ins) throw new Error(`could not send the ${op}: ${ins.message}`);
   const r = await within(until(h.id, (x) => (x.seq || 0) > h.seq || ended(x), DRIVE_BACKSTOP_MS), op);
