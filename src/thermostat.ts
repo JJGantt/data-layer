@@ -108,6 +108,12 @@ async function controller() {
   const { CommissioningController } = await import('@project-chip/matter.js');
   const env = Environment.default;
   env.vars.set('storage.path', storage());
+  // This runs inside data-http and the home agent: the library must not take over the process. By
+  // default it traps SIGTERM/SIGINT (closing itself and leaving the process running, so systemd has to
+  // SIGKILL it and every later request fails), sets the exit code and catches unhandled errors.
+  env.vars.set('runtime.signals', false);
+  env.vars.set('runtime.exitcode', false);
+  env.vars.set('runtime.unhandlederrors', false);
   const c = new CommissioningController({ environment: { environment: env, id: 'home' }, autoConnect: false, adminFabricLabel: `Home system (${os.hostname().split('.')[0]})` });
   await c.start();
   return c;
