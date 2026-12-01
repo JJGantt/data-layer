@@ -6,14 +6,11 @@ import { framingError } from '../dist/handoff.js';
 const R = { x: 0.2, y: 0.2, w: 0.5, h: 0.6 };
 
 describe('handoff framing', () => {
-  test('mac-chrome needs a region', () => {
-    assert.match(framingError('mac-chrome', {}), /give `region`/);
-    assert.equal(framingError('mac-chrome', { region: R }), null);
-  });
-  test('mac-screen with an app needs a region; with no app it is a self-framing system dialog', () => {
-    assert.match(framingError('mac-screen', { app: 'Terminal' }), /give `region`/);
-    assert.equal(framingError('mac-screen', { app: 'Terminal', region: R }), null);
+  test('a Mac handoff needs no framing: his phone shows the whole screen live', () => {
+    assert.equal(framingError('mac-chrome', {}), null);
+    assert.equal(framingError('mac-screen', { app: 'Terminal' }), null);
     assert.equal(framingError('mac-screen', {}), null);
+    assert.equal(framingError('mac-chrome', { region: R }), null);
   });
   test('pi-browser takes a selector or a region', () => {
     assert.match(framingError('pi-browser', {}), /or `selector`/);

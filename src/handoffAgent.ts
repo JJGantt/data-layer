@@ -388,7 +388,7 @@ async function expire(handoff: string): Promise<void> {
   if (idle < EXPIRE_MS) { arm(handoff, last); return; }   // acted on since the timer was set
   console.warn(`[handoff] ${handoff} expired: a drive untouched for ${Math.round(idle / 60_000)} min`);
   await getClient().from('handoffs').update({ status: 'cancelled', error: `expired: untouched for ${Math.round(EXPIRE_MS / 60_000)} min`,
-    suggest: null, updated_at: new Date().toISOString() }).eq('id', handoff);
+    updated_at: new Date().toISOString() }).eq('id', handoff);
   await tellSession(handoff);
 }
 
@@ -455,7 +455,7 @@ async function retireOlder(session: string, keep: string, targets = answering,
     .in('status', ['new', 'queued', 'open']).neq('id', keep).in('target', targets);
   if (error) throw new Error(`could not read session ${session}'s other handoffs: ${error.message}`);
   for (const h of data || []) {
-    await getClient().from('handoffs').update({ status: 'cancelled', error: why, suggest: null, updated_at: new Date().toISOString() })
+    await getClient().from('handoffs').update({ status: 'cancelled', error: why, updated_at: new Date().toISOString() })
       .eq('id', h.id).in('status', ['new', 'queued', 'open']);
     console.log(`[handoff] ${h.id} ${why} (${keep})`);
     await tellSession(h.id, true);
@@ -542,7 +542,7 @@ async function publish(h: Ask, extra: Record<string, unknown> = {}): Promise<voi
 
 async function fail(handoff: string, why: string): Promise<void> {
   console.error(`[handoff] ${handoff} failed: ${why}`);
-  await getClient().from('handoffs').update({ status: 'failed', error: why.slice(0, 300), suggest: null, updated_at: new Date().toISOString() }).eq('id', handoff);
+  await getClient().from('handoffs').update({ status: 'failed', error: why.slice(0, 300), updated_at: new Date().toISOString() }).eq('id', handoff);
   await tellSession(handoff);
 }
 
@@ -704,7 +704,7 @@ async function act(a: any): Promise<void> {
   if (h.status === 'open' && !ending && a.source !== 'session' && !h.driver && a.kind !== 'refresh') nudge(h.id);
   if (ending) {
     const bySession = a.source === 'session';
-    await sb.from('handoffs').update({ status: a.kind === 'done' ? 'done' : 'cancelled', suggest: null, updated_at: new Date().toISOString(),
+    await sb.from('handoffs').update({ status: a.kind === 'done' ? 'done' : 'cancelled', updated_at: new Date().toISOString(),
       ...(bySession && a.text ? { error: String(a.text).slice(0, 300) } : {}) }).eq('id', h.id);
     await finish({});
     await tellSession(h.id, bySession);
@@ -798,7 +798,7 @@ export function start(targets: string[]): void {
       for (const h of (data || []) as any[]) {   // newest first
         if (h.driver) { if (h.status === 'open') live.push(h); continue; }
         if (h.session && newest.has(h.session)) {
-          await sb.from('handoffs').update({ status: 'cancelled', error: 'superseded: the session asked again', suggest: null,
+          await sb.from('handoffs').update({ status: 'cancelled', error: 'superseded: the session asked again',
             updated_at: new Date().toISOString() }).eq('id', h.id).in('status', ['open', 'queued']);
           console.log(`[handoff] ${h.id} superseded at start by ${newest.get(h.session)}`);
           continue;

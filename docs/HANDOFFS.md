@@ -20,7 +20,7 @@ waits until no screen share is live).
 
 | rule | enforced by |
 |---|---|
-| A handoff names the part of the screen his step is in | `framingError`, refused at the call |
+| A `pi-browser` handoff names the part of the page his step is in | `framingError`, refused at the call |
 | A session has one ask open; a new one ends the old | agent `retireOlder` on every ask that arrives |
 | One row per screen per session: driving a screen ends its asks on that target, asking for a screen ends its drives there | agent `opened` (`retireOlder`, `endDrives`) |
 | One ask on a screen at a time; one he is not touching makes way | agent `takeFront` / `promote` (`queued`) |
@@ -53,17 +53,19 @@ caller with no `HUB_SESSION_ID` (no session to wake) still waits for the end.
 | `mac-chrome` | his Chrome, found by pid (the main `Google Chrome` process with no `--user-data-dir`, since an on-demand second Chrome can be running and AppleScript's "Google Chrome" may mean either) and raised with `hands activate`, as it stands: whatever window Chrome has in front. No tab is selected, ever: a page he works through opens windows of its own (a card form, a bank's check) in front of the one he was on, and selecting a tab before each screenshot or tap puts the old window back over the new one, so he sees the unchanged page and each tap opens another copy behind it. The session puts its page in Chrome's front window before asking | the same |
 | `pi-browser` | the Pi's automation browser, over CDP on :9223 | data-http on the Pi (`HOME_AGENT=1` turns it on; `HANDOFF_TARGETS` overrides) |
 
-**A handoff carries its framing, or it is refused** (`framingError`): a `region`, or on the Pi a
-`selector`. The one exception is `mac-screen` with no `app`, a system dialog the agent frames itself. The
-session takes the screen to his step first (navigates, fills what it knows, clicks through to the
-payment or the sign-in) and frames that step from a fresh screenshot. Without the rule a session hands
-him the whole display, notification banners included, on whatever page it happened to be on.
+**A Mac handoff is the whole screen, unframed.** His phone opens its plain live view of the Mac (status-hub
+`docs/SCREEN.md`), where he can tap and type anywhere; nothing about the handoff scopes or frames it. A
+`region` on a Mac handoff is optional and frames only the watch's picture. **A `pi-browser` handoff carries
+its framing, or it is refused** (`framingError`): a `region` or a `selector`, because its phone view is a
+screenshot. Either way the session takes the screen to his step first (navigates, fills every field it
+knows, clicks through to the payment or the sign-in): he is asked only for what only he holds, a password,
+a code or a decision.
 
 "Pull up X" from him is a handoff too: he is rarely at the Mac when he says it, so a page opened there
 with `open` is in front of nobody. claude-config `mac/bin/open-guard` refuses that `open` at the moment
 a session tries it.
 
-**He starts on the part that matters, and can pinch out to the rest.** Each screenshot is the whole
+**On the screenshot tap screen and the watch, he starts on the part that matters and can pinch out to the rest.** Each screenshot is the whole
 display (Mac) or viewport (Pi), stored as `full_image`, with `focus`: the session's `region` (fractions
 of the screen or page) or, on the Pi, `selector` (that element plus a 24 px margin, followed as the
 page changes), as fractions of it. The phone frames `full_image` on `focus`. `image` is the focus
@@ -117,11 +119,9 @@ field through Accessibility, which reaches a SecurityAgent dialog's fields too) 
 that field and names it on the Type button: a tap that lands a field away from where he aimed moves the
 focus, and without this the next thing he types goes into a field he cannot see is focused.
 
-`suggest` ([{label, text}]) on the request is values he will type that the session knows (his email, a
-card number): buttons on the phone that fill his text box. Never a password or a one-time code (a code is
-always his to enter: the session says so up front, and the `note` says where the code is, e.g. tap From
-Messages above the iPhone keyboard); the
-agent clears it when the handoff ends.
+A value the session knows (his email, an address, a card number he gave it) the session types itself
+before asking; there is no way to pass one to him to type. A one-time code is always his to enter: the
+session says so up front, and the `note` says where the code is.
 
 **A tap, typing or key is acted on only if the screen still matches the screenshot he made it on.** The
 agent captures the screen again first; if the window moved or resized, or more than

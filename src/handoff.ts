@@ -5,13 +5,13 @@ import { BUCKET } from './images.js';
 // HANDOFFS — a session stuck on something only Jared can do hands him the screen it is stuck on.
 //
 // The session calls request_handoff with the screen (`target`) and a line saying what it needs. The
-// agent on the machine that owns that screen (handoffAgent.ts) screenshots it; the hub pushes it to his
-// phone and puts it on the session's view on the phone and the watch (status-hub routes/handoffs.js).
-// He taps on the screenshot, or types, and the agent clicks or types at that spot on the real screen,
-// then screenshots again, until he presses Done or Cancel.
+// agent on the machine that owns that screen (handoffAgent.ts) screenshots it and the hub pushes it to his
+// phone (status-hub routes/handoffs.js). A Mac screen he works on the phone's live view of the whole Mac;
+// the Pi's browser and the watch get the screenshot tap screen. The session sees when he pauses and
+// closes the ask itself once the step is done; he can also press Done or Cancel on the watch or tap screen.
 //
 // NOTHING WAITS FOR HIM. The call returns as soon as the screenshot is up, and the session ends its turn.
-// When he presses Done or Cancel (or the handoff fails), the agent sends the session a follow-up saying
+// When it ends any way but by the session itself (Done, Cancel, a failure), the agent sends the session a follow-up saying
 // how it ended (`endedMessage`, sent by handoffAgent.ts), and that message is what starts its next turn.
 // A tool call held open until he finished was killed by Claude Code's 30-minute idle limit, left the
 // handoff open with nobody waiting on it, and blocked the session for as long as he took. Only a caller
@@ -105,23 +105,20 @@ export interface Framing {
   region?: { x: number; y: number; w: number; h: number };
   /** pi-browser: the element to show (plus a margin), followed as the page changes. */
   selector?: string;
-  /** Values he will type that the session already knows (his email, a card number), each a button on
-   *  the phone that fills the text box; he still presses Type. Cleared from the row when it ends. */
-  suggest?: { label: string; text: string }[];
 }
 
-/** Why a handoff's framing is refused, or null when it is fine. He may be reading it on a watch, so every
- *  handoff names the part of the screen his step is in: a `region` (or a `selector` on the Pi's browser).
- *  The one exception is `mac-screen` with no `app`, which is a system dialog the agent frames by itself. */
+/** Why a handoff's framing is refused, or null when it is fine. A Mac handoff needs none: his phone shows
+ *  the whole screen live, and a `region` only frames the watch's picture. On the Pi's browser, whose phone
+ *  view is a screenshot, the step is named by a `region` or a `selector`. */
 export function framingError(target: string, f: Framing): string | null {
   const reg = f.region;
   if (reg && ![reg.x, reg.y, reg.w, reg.h].every((v) => typeof v === 'number' && v >= 0 && v <= 1)) {
     return 'region is {x, y, w, h}, each a fraction 0-1 of the screen (Mac) or page (browser)';
   }
   if (reg && (reg.w <= 0 || reg.h <= 0)) return 'region needs a width and height above 0';
-  if (reg || (target === 'pi-browser' && f.selector) || (target === 'mac-screen' && !f.app)) return null;
-  return 'Not handed over: give `region` (' + (target === 'pi-browser' ? 'or `selector`' : 'fractions of the screen')
-    + ') framing only the part his step is in, judged from a screenshot you just took. Before that, do every step '
+  if (reg || f.selector || target !== 'pi-browser') return null;
+  return 'Not handed over: give `region` or `selector` '
+    + 'framing only the part his step is in, judged from a screenshot you just took. Before that, do every step '
     + 'you can yourself (navigate to the page, fill what you know, click through to the step only he can do) '
     + 'so the screen already shows his step.';
 }
@@ -133,20 +130,17 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
   const bad = framingError(target, f);
   if (bad) throw new ValidationError(bad);
   const reg = f.region;
-  const suggest = (f.suggest || []).filter((v) => v && typeof v.text === 'string' && v.text)
-    .slice(0, 8).map((v) => ({ label: String(v.label || v.text).slice(0, 40), text: v.text.slice(0, 500) }));
   const sid = process.env.HUB_SESSION_ID;
   // A screen this session is already driving (drive_screen) is handed over in place: the same row becomes
   // his, with this note and framing, so his phone shows one handoff for one screen rather than a second
-  // copy of it. A refresh takes the screenshot again with the new framing, and the phone picks up the
-  // suggestions with it.
+  // copy of it. A refresh takes the screenshot again with the new framing.
   if (sid) await supersede(sid);
   const drivenId = sid ? await drivenScreen(sid, target, f.app || null) : null;
   if (drivenId) {
     const busy = await screenBusy(target);
     const { data: h, error } = await getClient().from('handoffs')
       .update({ driver: null, ...(busy ? { status: 'queued' } : {}), note: note.slice(0, 300), region: reg || null, selector: f.selector || null,
-        suggest: suggest.length ? suggest : null, updated_at: new Date().toISOString() })
+        updated_at: new Date().toISOString() })
       .eq('id', drivenId).eq('driver', 'session').in('status', ['new', 'open']).select('id,target,seq').maybeSingle();
     if (error) console.error(`[handoff] could not hand over driven screen ${drivenId}: ${error.message}`);
     if (h && busy) return QUEUED(h.id);
@@ -155,13 +149,13 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
         .insert({ handoff: h.id, target: h.target, seq: h.seq, full: true, source: 'session', kind: 'refresh' });
       if (ins) console.error(`[handoff] ${h.id} handed over, but its refresh failed: ${ins.message}`);
       return `Handed to Jared (handoff ${h.id}, the screen you were driving). End your turn now and do not wait for it: `
-        + `when he presses Done or Cancel, a message starting "[Handoff ${h.id}]" arrives saying how it ended, and that starts your next turn.`;
+        + `each time his input pauses, and when it ends, a message starting "[Handoff ${h.id}]" arrives and starts your next turn.`;
     }
     // It ended between the read and the update: a new handoff follows.
   }
   const { data, error } = await getClient().from('handoffs')
     .insert({ target, note: note.slice(0, 300), session: sid || null,
-      app: f.app || null, region: reg || null, selector: f.selector || null, suggest: suggest.length ? suggest : null })
+      app: f.app || null, region: reg || null, selector: f.selector || null })
     .select('id').single();
   if (error) throw new Error(`could not open the handoff: ${error.message}`);
   if (!sid) return endedMessage(await until(data.id, ended));
@@ -169,8 +163,8 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
   const r = await until(data.id, (x) => x.status !== 'new');
   if (ended(r)) return endedMessage(r);
   if (r.status === 'queued') return QUEUED(data.id);
-  return `Handed to Jared (handoff ${data.id}). End your turn now and do not wait for it: when he presses Done or `
-    + `Cancel, a message starting "[Handoff ${data.id}]" arrives saying how it ended, and that starts your next turn.`;
+  return `Handed to Jared (handoff ${data.id}). End your turn now and do not wait for it: each time his input pauses, `
+    + `and when it ends, a message starting "[Handoff ${data.id}]" arrives and starts your next turn.`;
 }
 
 /**
@@ -191,7 +185,7 @@ async function supersede(session: string, target?: string): Promise<void> {
     // cancel from the session is not reported back to it. One not on screen yet is simply ended.
     const { error: e } = h.status === 'open'
       ? await getClient().from('handoff_actions').insert({ handoff: h.id, target: h.target, seq: h.seq, source: 'session', kind: 'cancel', text: why })
-      : await getClient().from('handoffs').update({ status: 'cancelled', error: why, suggest: null, updated_at: new Date().toISOString() })
+      : await getClient().from('handoffs').update({ status: 'cancelled', error: why, updated_at: new Date().toISOString() })
         .eq('id', h.id).in('status', ['new', 'queued']);
     if (e) console.error(`[handoff] could not retire handoff ${h.id}: ${e.message}`);
   }
