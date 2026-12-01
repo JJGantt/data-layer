@@ -9,9 +9,16 @@
 //   hands focused                → {"app","role","secure","label","x","y","w","h"}: where typing goes now
 //   hands dialog                 → {"app","x","y","w","h"} of a system authentication dialog on screen, or nothing
 //   hands screen <x> <y>         → {"x","y","w","h"}: the whole display that point is on
-//   hands click <x> <y>          → a left click at that global point
+//   hands click <x> <y> [left|right] [count] [mods]
+//                                → a click at that global point: left by default, `count` 2 for a double
+//                                  click, `mods` held during it ('cmd', 'cmd+shift')
+//   hands move <x> <y>           → the pointer to that point (hover)
+//   hands scroll <x> <y> <dx> <dy> → the wheel at that point, by dx, dy points (positive: right, down —
+//                                  the way the view travels, so dy < 0 shows what is above)
+//   hands drag <x> <y> <x2> <y2> → press at the first point, move to the second, let go
 //   hands type                   → types stdin as it is (any characters; nothing is echoed)
-//   hands key enter|tab|backspace|escape
+//   hands key <combo>            → a key with any modifiers: 'enter', 'down', 'pagedown', 'cmd+a',
+//                                  'cmd+shift+z' (handoff.normalizeKey's form: modifiers, then the key)
 //   hands activate <pid>         → brings that process's app to the front, switching Space (one of two Chromes)
 //   hands chrome-tab <pid> <id>… → in the Chrome running as <pid>, makes the first of those tab ids
 //                                  still open (the extension's tab ids, in order of preference) the
@@ -58,8 +65,50 @@ func post(_ e: CGEvent?) {
     usleep(20_000)
 }
 
+/// The modifier flags named in 'cmd+shift' form; nil when one is not a modifier.
+func modifierFlags(_ names: [String]) -> CGEventFlags? {
+    var f = CGEventFlags()
+    for n in names {
+        switch n {
+        case "cmd": f.insert(.maskCommand)
+        case "ctrl": f.insert(.maskControl)
+        case "option": f.insert(.maskAlternate)
+        case "shift": f.insert(.maskShift)
+        default: return nil
+        }
+    }
+    return f
+}
+
+/// Virtual key codes (ANSI layout) for every key `hands key` presses.
+let keyCodes: [String: CGKeyCode] = [
+    "enter": 36, "tab": 48, "space": 49, "backspace": 51, "escape": 53, "delete": 117,
+    "home": 115, "end": 119, "pageup": 116, "pagedown": 121, "left": 123, "right": 124, "down": 125, "up": 126,
+    "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15,
+    "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29,
+    "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44,
+    "n": 45, "m": 46, ".": 47, "`": 50,
+]
+/// Keys a real keyboard sends with the function flag (and the arrows with the keypad flag too); some apps
+/// read those flags to tell an arrow from a letter.
+let fnKeys: Set<String> = ["home", "end", "pageup", "pagedown", "delete", "left", "right", "up", "down",
+                           "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"]
+
+func point(_ v: [String], _ at: Int, _ usage: String) -> CGPoint {
+    guard v.count > at + 1, let x = Double(v[at]), let y = Double(v[at + 1]) else { fail("usage: \(usage)") }
+    return CGPoint(x: x, y: y)
+}
+
+func mouse(_ type: CGEventType, _ p: CGPoint, _ button: CGMouseButton = .left, clicks: Int64 = 1, flags: CGEventFlags = []) {
+    let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: button)
+    e?.setIntegerValueField(.mouseEventClickState, value: clicks)
+    if !flags.isEmpty { e?.flags = flags }
+    post(e)
+}
+
 let args = CommandLine.arguments.dropFirst()
-guard let cmd = args.first else { fail("usage: hands windows|window app [title]|click x y|type|key name") }
+guard let cmd = args.first else { fail("usage: hands windows|window app [title]|click x y|move x y|scroll x y dx dy|drag x y x2 y2|type|key combo") }
 
 switch cmd {
 case "windows", "window":
@@ -164,12 +213,57 @@ case "chrome-tab":
     } else { print("missing") }
 
 case "click":
+    let usage = "hands click x y [left|right] [count] [mods]"
     let v = Array(args.dropFirst())
-    guard v.count == 2, let x = Double(v[0]), let y = Double(v[1]) else { fail("usage: hands click x y") }
-    let p = CGPoint(x: x, y: y)
-    post(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left))
-    post(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: p, mouseButton: .left))
-    post(CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: p, mouseButton: .left))
+    let p = point(v, 0, usage)
+    let right = v.count > 2 && v[2] == "right"
+    guard v.count <= 2 || ["left", "right"].contains(v[2]) else { fail("usage: \(usage)") }
+    let count = v.count > 3 ? Int64(v[3]) ?? 0 : 1
+    guard (1...3).contains(count) else { fail("usage: \(usage) (count 1-3)") }
+    guard let flags = modifierFlags(v.count > 4 ? v[4].split(separator: "+").map(String.init) : []) else { fail("usage: \(usage) (mods: cmd, ctrl, option, shift)") }
+    let (down, up, button): (CGEventType, CGEventType, CGMouseButton) = right ? (.rightMouseDown, .rightMouseUp, .right) : (.leftMouseDown, .leftMouseUp, .left)
+    mouse(.mouseMoved, p)
+    // A double click is a second click whose click state is 2, as the system numbers a real one.
+    for n in 1...count {
+        mouse(down, p, button, clicks: n, flags: flags)
+        mouse(up, p, button, clicks: n, flags: flags)
+    }
+
+case "move":
+    mouse(.mouseMoved, point(Array(args.dropFirst()), 0, "hands move x y"))
+
+case "scroll":
+    let usage = "hands scroll x y dx dy"
+    let v = Array(args.dropFirst())
+    let p = point(v, 0, usage)
+    guard v.count == 4, let dx = Double(v[2]), let dy = Double(v[3]) else { fail("usage: \(usage)") }
+    // The wheel scrolls whatever is under the pointer, so the pointer goes there first. A wheel event's
+    // positive value moves the view up/left, the opposite of dx/dy here. Sent in steps, as a trackpad
+    // does: a single huge delta is clamped or ignored by some scroll views.
+    mouse(.mouseMoved, p)
+    let step = 100.0
+    let n = max(1, Int((max(abs(dx), abs(dy)) / step).rounded(.up)))
+    for _ in 0..<n {
+        let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                        wheel1: Int32((-dy / Double(n)).rounded()), wheel2: Int32((-dx / Double(n)).rounded()), wheel3: 0)
+        post(e)
+        usleep(15_000)
+    }
+
+case "drag":
+    let usage = "hands drag x y x2 y2"
+    let v = Array(args.dropFirst())
+    let a = point(v, 0, usage), b = point(v, 2, usage)
+    mouse(.mouseMoved, a)
+    mouse(.leftMouseDown, a)
+    // Moved in steps with the button down, so the app sees a drag rather than a jump.
+    let steps = 15
+    for i in 1...steps {
+        let t = CGFloat(i) / CGFloat(steps)
+        mouse(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+        usleep(15_000)
+    }
+    mouse(.leftMouseUp, b)
 
 case "type":
     let text = String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8) ?? ""
@@ -186,10 +280,19 @@ case "type":
     }
 
 case "key":
-    let codes: [String: CGKeyCode] = ["enter": 36, "tab": 48, "backspace": 51, "escape": 53]
-    guard let name = args.dropFirst().first, let code = codes[name] else { fail("usage: hands key enter|tab|backspace|escape") }
-    post(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
-    post(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false))
+    let usage = "hands key [cmd+][ctrl+][option+][shift+]<key>"
+    guard let combo = args.dropFirst().first else { fail("usage: \(usage)") }
+    var parts = combo.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
+    let name = parts.removeLast()
+    guard let code = keyCodes[name] else { fail("unknown key \(name): \(usage)") }
+    guard var flags = modifierFlags(parts) else { fail("unknown modifier in \(combo): \(usage)") }
+    if fnKeys.contains(name) { flags.insert(.maskSecondaryFn) }
+    if ["left", "right", "up", "down"].contains(name) { flags.insert(.maskNumericPad) }
+    for down in [true, false] {
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+        e?.flags = flags
+        post(e)
+    }
 
 default:
     fail("unknown command \(cmd)")

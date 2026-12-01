@@ -49,10 +49,17 @@ type Ask = { id: string; target: string; app: string | null; region: Rect | null
   session?: string | null };
 interface Screen {
   shot(h: Ask): Promise<Frame>;
-  tap(h: Ask, rect: Rect, fx: number, fy: number): Promise<void>;
+  /** A click at a fraction of `rect`: `button` left or right, `clicks` 1 or 2, `modifiers` held. */
+  tap(h: Ask, rect: Rect, fx: number, fy: number, how?: Click): Promise<void>;
+  hover(h: Ask, rect: Rect, fx: number, fy: number): Promise<void>;
+  /** The wheel at a fraction of `rect`, `amount` screens (of `rect`) in `direction`. */
+  scroll(h: Ask, rect: Rect, fx: number, fy: number, direction: string, amount: number): Promise<void>;
+  drag(h: Ask, rect: Rect, fx: number, fy: number, fx2: number, fy2: number): Promise<void>;
   type(h: Ask, text: string): Promise<void>;
-  key(h: Ask, name: string): Promise<void>;
+  /** A key as handoff.normalizeKey writes it: modifiers then the key, joined by '+' ('cmd+shift+z'). */
+  key(h: Ask, combo: string): Promise<void>;
 }
+type Click = { button?: 'left' | 'right'; clicks?: number; modifiers?: string[] };
 
 /** A region the session gave, as fractions, clamped to the window or page; null when there is none. */
 function regionOf(h: Ask): Rect | null {
@@ -207,14 +214,25 @@ function macWindow(fixedApp?: string): Screen {
         w: Math.min(1, d.w / scr.w + 0.06), h: Math.min(1, d.h / scr.h + 0.06) } : regionOf(h);
       return { png, ...pngSize(png), rect: scr, focus };
     },
-    async tap(h, rect, fx, fy) {
+    async tap(h, rect, fx, fy, how = {}) {
       // Another app may have come to the front since the screenshot (he went to the Mac): the click is
       // meant for this app, so it is brought back first.
       await front(h);
-      await hands(['click', String(rect.x + fx * rect.w), String(rect.y + fy * rect.h)]);
+      await hands(['click', String(rect.x + fx * rect.w), String(rect.y + fy * rect.h), how.button || 'left',
+        String(how.clicks || 1), (how.modifiers || []).join('+')].filter(Boolean));
+    },
+    async hover(h, rect, fx, fy) { await front(h); await hands(['move', String(rect.x + fx * rect.w), String(rect.y + fy * rect.h)]); },
+    async scroll(h, rect, fx, fy, direction, amount) {
+      await front(h);
+      const [dx, dy] = scrollDelta(rect, direction, amount);
+      await hands(['scroll', String(rect.x + fx * rect.w), String(rect.y + fy * rect.h), String(dx), String(dy)]);
+    },
+    async drag(h, rect, fx, fy, fx2, fy2) {
+      await front(h);
+      await hands(['drag', String(rect.x + fx * rect.w), String(rect.y + fy * rect.h), String(rect.x + fx2 * rect.w), String(rect.y + fy2 * rect.h)]);
     },
     async type(h, text) { await front(h); await hands(['type'], text); },
-    async key(h, name) { await front(h); await hands(['key', name]); },
+    async key(h, combo) { await front(h); await hands(['key', combo]); },
   };
 }
 
@@ -248,10 +266,53 @@ async function cdp<T = any>(method: string, params: Record<string, unknown> = {}
   } finally { ws.close(); }
 }
 
-const KEYS: Record<string, { key: string; code: string; keyCode: number }> = {
-  enter: { key: 'Enter', code: 'Enter', keyCode: 13 }, tab: { key: 'Tab', code: 'Tab', keyCode: 9 },
-  backspace: { key: 'Backspace', code: 'Backspace', keyCode: 8 }, escape: { key: 'Escape', code: 'Escape', keyCode: 27 },
+/** How far a scroll moves, in the units of `rect` (points on the Mac, CSS pixels in the browser), as
+ *  [dx, dy] with positive meaning right and down: the direction the view travels over the content. */
+export function scrollDelta(rect: Rect, direction: string, amount: number): [number, number] {
+  const v = Math.round(rect.h * amount), w = Math.round(rect.w * amount);
+  switch (direction) {
+    case 'up': return [0, -v];
+    case 'down': return [0, v];
+    case 'left': return [-w, 0];
+    case 'right': return [w, 0];
+    default: throw new Error(`unknown scroll direction ${direction}`);
+  }
+}
+
+const NAMED: Record<string, { key: string; code: string; keyCode: number; text?: string }> = {
+  enter: { key: 'Enter', code: 'Enter', keyCode: 13, text: '\r' }, tab: { key: 'Tab', code: 'Tab', keyCode: 9 },
+  backspace: { key: 'Backspace', code: 'Backspace', keyCode: 8 }, delete: { key: 'Delete', code: 'Delete', keyCode: 46 },
+  escape: { key: 'Escape', code: 'Escape', keyCode: 27 }, space: { key: ' ', code: 'Space', keyCode: 32, text: ' ' },
+  up: { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38 }, down: { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 },
+  left: { key: 'ArrowLeft', code: 'ArrowLeft', keyCode: 37 }, right: { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39 },
+  pageup: { key: 'PageUp', code: 'PageUp', keyCode: 33 }, pagedown: { key: 'PageDown', code: 'PageDown', keyCode: 34 },
+  home: { key: 'Home', code: 'Home', keyCode: 36 }, end: { key: 'End', code: 'End', keyCode: 35 },
+  ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`f${i + 1}`, { key: `F${i + 1}`, code: `F${i + 1}`, keyCode: 112 + i }])),
 };
+/** Punctuation: its DevTools `code` and Windows virtual key code (US layout). */
+const PUNCT: Record<string, [string, number]> = { '`': ['Backquote', 192], '-': ['Minus', 189], '=': ['Equal', 187], '[': ['BracketLeft', 219],
+  ']': ['BracketRight', 221], '\\': ['Backslash', 220], ';': ['Semicolon', 186], "'": ['Quote', 222], ',': ['Comma', 188],
+  '.': ['Period', 190], '/': ['Slash', 191] };
+/** DevTools' modifier bits. */
+const CDP_MOD: Record<string, number> = { option: 1, ctrl: 2, cmd: 4, shift: 8 };
+
+/** One key combination (handoff.normalizeKey's form) as DevTools Input.dispatchKeyEvent fields: modifiers
+ *  as its bitmask, and `text` only when the key types a character (no ctrl or cmd held). */
+export function cdpKey(combo: string): { key: string; code: string; windowsVirtualKeyCode: number; modifiers: number; text?: string } {
+  const parts = combo.split('+');
+  const name = parts.pop()!;
+  const modifiers = parts.reduce((m, p) => m | (CDP_MOD[p] || 0), 0);
+  const typing = !(modifiers & (CDP_MOD.ctrl | CDP_MOD.cmd));
+  const named = NAMED[name];
+  if (named) return { key: named.key, code: named.code, windowsVirtualKeyCode: named.keyCode, modifiers, ...(typing && named.text ? { text: named.text } : {}) };
+  let code: string, vk: number;
+  if (/^[a-z]$/.test(name)) { code = `Key${name.toUpperCase()}`; vk = name.toUpperCase().charCodeAt(0); }
+  else if (/^[0-9]$/.test(name)) { code = `Digit${name}`; vk = name.charCodeAt(0); }
+  else if (PUNCT[name]) [code, vk] = PUNCT[name];
+  else throw new Error(`unknown key ${name}`);
+  const key = modifiers & CDP_MOD.shift && /^[a-z]$/.test(name) ? name.toUpperCase() : name;
+  return { key, code, windowsVirtualKeyCode: vk, modifiers, ...(typing ? { text: key } : {}) };
+}
 
 /** Margin around a selector's element, so the field's label and its button come with it. */
 const ELEMENT_MARGIN = 24;
@@ -283,20 +344,40 @@ function piBrowser(): Screen {
       const png = Buffer.from(data, 'base64');
       return { png, ...pngSize(png), rect: { x: 0, y: 0, w: f.vw, h: f.vh }, focus: f.focus };
     },
-    async tap(_h, rect, fx, fy) {
+    async tap(_h, rect, fx, fy, how = {}) {
       const x = rect.x + fx * rect.w, y = rect.y + fy * rect.h;
-      for (const type of ['mousePressed', 'mouseReleased']) {
-        await cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+      const button = how.button || 'left';
+      const modifiers = (how.modifiers || []).reduce((m, p) => m | (CDP_MOD[p] || 0), 0);
+      await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+      // A double click is two clicks, the second carrying clickCount 2, as a real one arrives.
+      for (let n = 1; n <= (how.clicks || 1); n++) {
+        for (const type of ['mousePressed', 'mouseReleased']) {
+          await cdp('Input.dispatchMouseEvent', { type, x, y, button, clickCount: n, modifiers });
+        }
       }
     },
-    async type(_h, text) { await cdp('Input.insertText', { text }); },
-    async key(_h, name) {
-      const k = KEYS[name];
-      if (!k) throw new Error(`unknown key ${name}`);
-      for (const type of ['keyDown', 'keyUp']) {
-        await cdp('Input.dispatchKeyEvent', { type, key: k.key, code: k.code, windowsVirtualKeyCode: k.keyCode,
-          ...(name === 'enter' && type === 'keyDown' ? { text: '\r' } : {}) });
+    async hover(_h, rect, fx, fy) { await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: rect.x + fx * rect.w, y: rect.y + fy * rect.h }); },
+    async scroll(_h, rect, fx, fy, direction, amount) {
+      const [deltaX, deltaY] = scrollDelta(rect, direction, amount);
+      await cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: rect.x + fx * rect.w, y: rect.y + fy * rect.h, deltaX, deltaY });
+    },
+    async drag(_h, rect, fx, fy, fx2, fy2) {
+      const x = rect.x + fx * rect.w, y = rect.y + fy * rect.h, x2 = rect.x + fx2 * rect.w, y2 = rect.y + fy2 * rect.h;
+      await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+      await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+      const STEPS = 10;
+      for (let i = 1; i <= STEPS; i++) {
+        await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + (x2 - x) * i / STEPS, y: y + (y2 - y) * i / STEPS, button: 'left', buttons: 1 });
       }
+      await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', buttons: 0, clickCount: 1 });
+    },
+    async type(_h, text) { await cdp('Input.insertText', { text }); },
+    async key(_h, combo) {
+      const k = cdpKey(combo);
+      // rawKeyDown for a shortcut, so the page sees the key without a character being inserted.
+      await cdp('Input.dispatchKeyEvent', { type: k.text ? 'keyDown' : 'rawKeyDown', ...k });
+      const { text: _t, ...up } = k;
+      await cdp('Input.dispatchKeyEvent', { type: 'keyUp', ...up });
     },
   };
 }
@@ -673,7 +754,8 @@ async function act(a: any): Promise<void> {
   // tapped), not to a spot it read off a screenshot, so they are not checked against one: a window that
   // keeps changing (a command's output) would otherwise refuse every keystroke. His are always checked,
   // and so is every tap, whose spot means something only on the screenshot it was measured on.
-  const checked = a.kind === 'tap' || ((a.kind === 'text' || a.kind === 'key') && h.driver !== 'session');
+  const pointed = ['tap', 'hover', 'scroll', 'drag'].includes(a.kind);
+  const checked = pointed || ((a.kind === 'text' || a.kind === 'key') && h.driver !== 'session');
   if (checked) {
     const before = shown.get(h.id);
     // No screenshot held for it here (this agent restarted while it was open): the action could not be
@@ -703,10 +785,14 @@ async function act(a: any): Promise<void> {
     }
   }
   try {
-    if (a.kind === 'tap') {
-      if (!(a.x >= 0 && a.x <= 1 && a.y >= 0 && a.y <= 1)) throw new Error('tap outside the screenshot');
+    if (pointed) {
+      if (!(a.x >= 0 && a.x <= 1 && a.y >= 0 && a.y <= 1)) throw new Error(`${a.kind} outside the screenshot`);
       const s = shown.get(h.id)!;
-      await screen.tap(h, a.full ? s.full : s.rect, a.x, a.y);
+      const rect = a.full ? s.full : s.rect, p = a.params || {};
+      if (a.kind === 'tap') await screen.tap(h, rect, a.x, a.y, { button: p.button, clicks: p.clicks, modifiers: p.modifiers });
+      else if (a.kind === 'hover') await screen.hover(h, rect, a.x, a.y);
+      else if (a.kind === 'scroll') await screen.scroll(h, rect, a.x, a.y, String(p.direction), Number(p.amount));
+      else await screen.drag(h, rect, a.x, a.y, Number(p.x2), Number(p.y2));
     } else if (a.kind === 'text') await screen.type(h, String(a.text || ''));
     else if (a.kind === 'key') await screen.key(h, String(a.key));
     else if (a.kind === 'view') {
@@ -719,7 +805,7 @@ async function act(a: any): Promise<void> {
     await finish({ error: String(e.message).slice(0, 300) });
   }
   if (a.kind !== 'refresh' && a.kind !== 'view') await new Promise((r) => setTimeout(r, SETTLE_MS));
-  const count = a.kind === 'tap' || a.kind === 'key' ? { taps: h.taps + 1 } : a.kind === 'text' ? { typed: h.typed + 1 } : {};
+  const count = pointed || a.kind === 'key' ? { taps: h.taps + 1 } : a.kind === 'text' ? { typed: h.typed + 1 } : {};
   try { await publish(h, count); }
   catch (e: any) { await fail(h.id, `could not screenshot ${h.target} after a ${a.kind}: ${e.message}`); }
 }

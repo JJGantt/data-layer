@@ -133,12 +133,12 @@ A screen exists on one machine, so there is no fallback: a handoff whose machine
 claimed, and `sweepMissed` reports it.
 
 **Tables:** `handoffs` (the screen, its newest screenshot and `seq`, status `new → (queued →) open → done |
-cancelled | failed`) and `handoff_actions` (each tap, text, key, refresh, done, cancel). Typed text is in
+cancelled | failed`) and `handoff_actions` (each tap, hover, scroll, drag, text, key, refresh, done, cancel). Typed text is in
 `handoff_actions.text` only until the agent has typed it; it is then nulled, and the session is told only
 how many times he typed.
 
 **The Mac needs two grants on `hands/bin/hands-launch`:** Screen Recording (window captures and titles)
-and Accessibility (posting the click and keys). macOS ties a grant to the binary's signature, so
+and Accessibility (posting clicks, scrolls, drags and keys). macOS ties a grant to the binary's signature, so
 `hands/build.sh` builds the launcher only when it is missing; rebuilding it voids both grants. `hands`
 (`hands/hands.swift`) is rebuilt freely: it runs as the launcher's descendant and uses its grants.
 
@@ -177,8 +177,16 @@ expires after 30 minutes untouched). The differences from `request_handoff`:
   read before the first action posts input of its own). A few minutes or less means he is at it.
 - A step on a screen that changed since the last screenshot is dropped and answered with the new
   screen, exactly as for his taps; the caller looks and retries.
-- Keys are those `hands key` posts: enter, tab, backspace, escape. Anything else is typed text, or a
-  command run in a Terminal.
+- **Everything a mouse and keyboard do:** `tap` (with `modifiers` held), `double_tap`, `right_tap`,
+  `hover`, `scroll` (`direction`, `amount` in screens of the screenshot, default 0.8, at the point given
+  or the middle), `drag` (x, y to x2, y2), `type`, and `key`: any named key (arrows, space, page up/down,
+  home/end, delete, f1-f12, …), letter, digit or punctuation mark, with modifiers joined by `+`
+  (`cmd+a`, `cmd+shift+z`). `handoff.ts` `normalizeKey` / `actionRow` decide what is valid and write the
+  row (`handoff_actions.params` carries a tap's button, clicks and modifiers, a scroll's direction and
+  amount, a drag's end, 00244); `hands click|move|scroll|drag|key` posts it on the Mac and DevTools
+  `Input.dispatch*` on the Pi (`cdpKey`). The Pi's browser is a Linux Chrome, so its shortcuts are `ctrl`
+  ones. A scroll, drag or hover is checked against the last screenshot like a tap; keys and typing from a
+  session are not.
 - **A Terminal it opens is a window of its own, and closes when the drive ends** (closed, failed or
   expired). The agent records the new window's shell tty at `open` and, at the end, asks the Mac
   orchestrator to close it (`close_window`), because the agent has no Automation grant for Terminal.
