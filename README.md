@@ -47,6 +47,7 @@ both call, which is why the MCP and the API can never disagree about what a writ
 | `switchbot.ts` | the front door (`front_door`): a SwitchBot Lock Ultra + Keypad Touch on a Hub Mini, through SwitchBot's cloud Open API v1.1 — status, lock, unlock, history. Runs on any machine; history is table `door_events`, written by the Bluetooth listener (`door/`) through `door_report()`. § The front door |
 | `homepods.ts` | the two HomePods (`homepods`): play songs, an album or a playlist on either or both, grouped; pause, resume, skip, seek, volume, shuffle, repeat, group and ungroup. The HomePod streams the music itself. A home-network job (`home_requests` kind `homepods`, below) run by `homepods/homepods.py`. § The HomePods |
 | `roomba.ts` | the Roomba i7+ (`roomba`): status, whole-house and room/zone cleans with per-clean passes and edge clean, the saved cleaning preferences, pause/resume/stop/dock/empty, over the robot's LOCAL MQTT (no iRobot cloud). A home-network job (`home_requests` kind `roomba`, below); home-map rooms and zones in table `roomba_rooms`. § The Roomba |
+| `thermostat.ts` | the apartment's thermostat, a meross MTS300 on a heat pump with electric aux heat (`thermostat`): status, mode, setpoints, fan, over LOCAL Matter (no meross cloud). A home-network job (`home_requests` kind `thermostat`); `bin/thermostat` (`thermostatCli.ts`) is the shell side. § The thermostat |
 | `feeder.ts` | the cat feeder (`feed_cats`, table `feeder_commands`): inserts a feed and awaits the Pi's `petlibro-collector` marking it done or failed. The feeder is LAN-only, so this relay is how a worker off the LAN (Fly) feeds; petlibro-mcp `CLAUDE.md` |
 | `youtube.ts` | public YouTube (`youtube` search / video / related / channel), parsed from the JSON YouTube embeds in its pages |
 | `youtubeApi.ts` | the owner's YouTube account through the YouTube Data API (OAuth): subscriptions, liked, playlists, and the writes — like, subscribe, make and add to playlists (§ YouTube) |
@@ -85,7 +86,7 @@ the targets, the agents and the Mac's grants.
 ## The home-network jobs
 
 Some things only a machine on the home network can do: wake the bedroom TV (Wake-on-LAN, adb), read
-the owner's YouTube account through a browser signed in as him, or drive the Roomba. The voice worker usually runs on Fly,
+the owner's YouTube account through a browser signed in as him, drive the Roomba, or set the thermostat. The voice worker usually runs on Fly,
 which can do neither. So the caller writes a row (`tv_commands`, `home_requests`) and a machine at
 home, subscribed to inserts, does the work and fills in the answer. Realtime both ways; nothing polls.
 
@@ -113,7 +114,8 @@ lists the rows inserted since its channel subscribed and compares them with the 
 down and rejoined.
 
 - **Pi**: inside data-http, so it costs one realtime socket and no extra process; data-http measures
-  about 75MB resident with it on. Switched on by `HOME_AGENT=1` in
+  about 75MB resident with it on, and about 160MB once the thermostat's Matter controller is up (it
+  connects at start, § The thermostat). Switched on by `HOME_AGENT=1` in
   `/etc/systemd/system/data-http.service.d/home-agent.conf`.
 - **Mac**: launchd `com.jaredgantt.home-agent`, from `launchd/com.jaredgantt.home-agent.plist`
   (copy it to `~/Library/LaunchAgents` and `launchctl bootstrap gui/$(id -u)` it). Log
@@ -261,6 +263,35 @@ uses for room-specific settings). The robot does not report per-clean params bac
 else that effect cannot be confirmed from its state.
 Its discovery host is `disc-prod.iot.irobotapi.com`; the older `disc-prod.irobotapi.com`
 no longer resolves.
+
+## The thermostat
+
+`thermostat.ts` controls the MTS300 over Matter, on the home network. Each machine that answers is its
+own Matter administrator, a separate fabric with its keys in `MATTER_STORAGE` (default `~/data/matter`;
+the Pi's is in the daily Pi backup). The device holds up to 6 administrators; `bin/thermostat fabrics`
+lists them (the meross app holds two, the Pi and the Mac one each).
+
+- **Pi**: data-http starts the controller when it starts (`homeRequests.start` → `warm()`), because
+  starting the Matter stack takes about 7s; after that a request is about 150ms. A connect failure at
+  start is reported, and the next request tries again.
+- **Mac**: the home agent starts it on its first request, so a fallback answer waits those 7s. The Mac
+  reaches the device over IPv4 only (IPv6 to it is unreachable from the Mac), and the library warns at
+  each start that it cannot join the IPv6 mDNS group on `en0`; both are harmless.
+- The library runs inside data-http and the home agent, so `runtime.signals`, `runtime.exitcode` and
+  `runtime.unhandlederrors` are off. With its defaults it traps SIGTERM, closes itself and leaves the
+  process running: systemd then SIGKILLs data-http after 90s, and requests in between fail with
+  `Cannot read properties of undefined (reading 'peerAddress')`.
+- Every write is read back. A setpoint counts as taken when it reads back as the same whole °F, because
+  the device stores half degrees Celsius (76°F is kept as 24.5°C).
+- `temp` means the setpoint of the mode it is in; in auto or off the caller must say `heat` or `cool`.
+  Naming both closer than the dead band (1°C) is refused; the device itself moves the other setpoint
+  when only one is set.
+
+To add an administrator (a replacement Pi, Apple Home), no meross app is needed: on a machine that is
+already one, `bin/thermostat share` opens a 15-minute window and prints a manual and a QR pairing code;
+on the new machine `bin/thermostat commission <code>`, or scan the QR in Apple Home. Do not run
+`bin/thermostat` on the Pi while data-http is up except for `share` and `fabrics`: both processes use
+the same storage.
 
 ## JaredBot switch
 
