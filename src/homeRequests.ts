@@ -1,4 +1,4 @@
-// Requests only a machine at home can answer (migration 00138): the owner's YouTube account, the Roomba, the HomePods and edits to their queue (musicQueueEdit.ts). `ask` is the caller's side, from any
+// Requests only a machine at home can answer (migration 00138): the owner's YouTube account, the Roomba, the thermostat, the HomePods and edits to their queue (musicQueueEdit.ts). `ask` is the caller's side, from any
 // machine; `start` is the answering side: data-http on the Pi (HOME_AGENT=1), and the Mac's home agent
 // (homeAgent.ts) as the fallback, which claims only what the Pi has not. Realtime both ways, like tv_commands.
 import { randomUUID } from 'crypto';
@@ -9,6 +9,8 @@ import * as roomba from './roomba.js';
 import * as homepods from './homepods.js';
 import * as musicApp from './musicApp.js';
 import * as musicQueueEdit from './musicQueueEdit.js';
+import * as thermostat from './thermostat.js';
+import { ValidationError } from './helpers.js';
 
 // A deep history or the full subscription list is several YouTube round trips from the Pi.
 const TIMEOUT_MS = 60_000;
@@ -16,14 +18,15 @@ const TIMEOUT_MS = 60_000;
 export async function ask(kind: string, args: Record<string, unknown>, timeoutMs = TIMEOUT_MS): Promise<string> {
   const sb = getClient();
   const id = randomUUID();
-  return new Promise<string>((resolve) => {
+  return new Promise<string>((resolve, reject) => {
     const ch = sb.channel(`home-${id}`)
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'home_requests', filter: `id=eq.${id}` },
         (p: any) => {
           if (!p.new?.done_at) return;
           sb.removeChannel(ch);
           const r = p.new.result || {};
-          resolve(r.ok ? String(r.text) : `Failed: ${r.error || 'no reason given'}`);
+          if (r.invalid) reject(new ValidationError(String(r.error)));   // the caller's to correct (mcpServer reports it as one)
+          else resolve(r.ok ? String(r.text) : `Failed: ${r.error || 'no reason given'}`);
         })
       .subscribe(async (status) => {
         if (status !== 'SUBSCRIBED') return;
@@ -54,10 +57,15 @@ async function answer(row: any): Promise<void> {
     } else if (row.kind === 'music_queue') {
       if (!musicQueueEdit.OPS.includes(op as musicQueueEdit.Op)) throw new Error(`unknown op ${op}`);
       result = { ok: true, text: await musicQueueEdit.local(op as musicQueueEdit.Op, row.args || {}) };
+    } else if (row.kind === 'thermostat') {
+      if (!thermostat.OPS.includes(op as thermostat.Op)) throw new Error(`unknown op ${op}`);
+      result = { ok: true, text: await thermostat.thermostat(op as thermostat.Op, row.args || {}) };
     } else throw new Error(`unknown kind ${row.kind}`);
   } catch (e: any) {
     result = { ok: false, error: String(e.message || e) };
-    console.error(`[home_requests] ${row.id} (${row.kind} ${row.args?.op ?? ''}) failed: ${result.error}`);
+    // A bad argument goes back to the caller as one, and is reported there; it is not this machine failing.
+    if (e instanceof ValidationError) { result.invalid = true; console.log(`[home_requests] ${row.id} (${row.kind} ${row.args?.op ?? ''}) refused: ${result.error}`); }
+    else console.error(`[home_requests] ${row.id} (${row.kind} ${row.args?.op ?? ''}) failed: ${result.error}`);
   }
   const { error } = await getClient().from('home_requests').update({ done_at: new Date().toISOString(), result }).eq('id', row.id);
   if (error) console.error('[home] answer failed', error.message);

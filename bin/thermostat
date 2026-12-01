@@ -1,0 +1,4 @@
+#!/bin/sh
+# The thermostat from a shell on this machine (src/thermostatCli.ts). Matter logs at warn and above;
+# MATTER_LOG_LEVEL overrides.
+cd "$(dirname "$0")/.." && exec node dist/thermostatCli.js "$@"

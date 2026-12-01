@@ -1,0 +1,222 @@
+/**
+ * The apartment's thermostat (meross MTS300, a heat pump with electric aux heat), controlled over
+ * LOCAL Matter: no meross cloud in the path.
+ *
+ * Each machine that answers is its own Matter administrator (its own fabric, its keys in
+ * MATTER_STORAGE, default ~/data/matter), so the Pi and the Mac never share a session. Only a machine
+ * on the home network can reach it, so the `thermostat` tool goes through home_requests
+ * (homeRequests.ts): data-http on the Pi answers, the Mac's home agent is the fallback.
+ *
+ * The controller starts on the first request and stays up for the life of the process, keeping one
+ * CASE session to the device (no subscription: every request reads what it needs). Each write is read
+ * back and compared before it is reported done.
+ *
+ * Adding another administrator (the Mac, Apple Home) needs no meross app: `share` opens a commissioning
+ * window from a machine that is already one and answers with the pairing code (bin/thermostat).
+ */
+import os from 'node:os';
+import path from 'node:path';
+import { ValidationError } from './helpers.js';
+
+export const OPS = ['status', 'mode', 'set', 'fan'] as const;
+export type Op = typeof OPS[number];
+
+export const MODES = ['off', 'heat', 'cool', 'auto'] as const;
+export type Mode = typeof MODES[number];
+const MODE_CODE: Record<Mode, number> = { off: 0, auto: 1, cool: 3, heat: 4 };
+const MODE_NAME: Record<number, string> = { 0: 'off', 1: 'auto', 3: 'cool', 4: 'heat', 5: 'emergency heat', 7: 'fan only' };
+
+// FanControl on this device has fanModeSequence 5 (Off/High): Off lets the fan run only with heating
+// or cooling, High forces it on.
+export const FANS = ['auto', 'on'] as const;
+export type Fan = typeof FANS[number];
+const FAN_CODE: Record<Fan, number> = { auto: 0, on: 3 };
+
+// Cluster and attribute ids (Matter 1.3): Thermostat 0x0201 on endpoint 1, humidity 0x0405 on
+// endpoint 1, FanControl 0x0202 on endpoint 2.
+const TH = 0x0201, HUM = 0x0405, FAN = 0x0202;
+const A = { local: 0, cool: 17, heat: 18, minHeat: 21, maxHeat: 22, minCool: 23, maxCool: 24, deadband: 25, mode: 28, running: 41 } as const;
+
+/** °F to the device's unit, hundredths of a degree Celsius. */
+export const toCenti = (f: number) => Math.round(((f - 32) * 5 / 9) * 100);
+/** Hundredths of a °C to whole °F, the way the thermostat's own screen shows it. */
+export const toF = (centi: number) => Math.round(centi / 100 * 9 / 5 + 32);
+
+export type State = {
+  mode: number; running: { heat?: boolean; cool?: boolean; fan?: boolean; heatStage2?: boolean; coolStage2?: boolean };
+  local: number | null; humidity: number | null; heat: number; cool: number; fan: number;
+  minHeat: number; maxHeat: number; minCool: number; maxCool: number; deadband: number;
+};
+
+export function describe(s: State): string {
+  const r = s.running || {};
+  const doing = [r.heat && (r.heatStage2 ? 'heating (with aux heat)' : 'heating'), r.cool && (r.coolStage2 ? 'cooling (stage 2)' : 'cooling'),
+    r.fan && !r.heat && !r.cool && 'fan running'].filter(Boolean).join(', ') || 'idle';
+  const set = s.mode === 4 ? `heat to ${toF(s.heat)}°F` : s.mode === 3 ? `cool to ${toF(s.cool)}°F`
+    : s.mode === 1 ? `keep between ${toF(s.heat)}°F and ${toF(s.cool)}°F` : `setpoints heat ${toF(s.heat)}°F, cool ${toF(s.cool)}°F`;
+  return [
+    `Mode ${MODE_NAME[s.mode] ?? `unknown (${s.mode})`}, ${set}. Now ${doing}.`,
+    `Inside ${s.local === null ? 'unknown' : `${(s.local / 100 * 9 / 5 + 32).toFixed(1)}°F`}${s.humidity === null ? '' : `, humidity ${Math.round(s.humidity / 100)}%`}.`,
+    `Fan ${s.fan === 0 ? 'auto' : 'on'}.`,
+  ].join('\n');
+}
+
+export type Args = { mode?: string; temp?: number; heat?: number; cool?: number; fan?: string };
+
+/** What a `set` call writes, in hundredths of °C, or an error a person can act on. Pure, so the rules
+ *  (which setpoint `temp` means, the limits, the dead band in auto) are tested without a device. */
+export function plan(s: State, a: Args): { heat?: number; cool?: number } {
+  let heat = a.heat, cool = a.cool;
+  if (a.temp !== undefined) {
+    if (heat !== undefined || cool !== undefined) throw new ValidationError('give `temp`, or `heat`/`cool`, not both');
+    if (s.mode === 4) heat = a.temp;
+    else if (s.mode === 3) cool = a.temp;
+    else throw new ValidationError(`the thermostat is in ${MODE_NAME[s.mode] ?? 'an unknown'} mode, so \`temp\` does not say which setpoint: give \`heat\` or \`cool\``);
+  }
+  if (heat === undefined && cool === undefined) throw new ValidationError('nothing to set: give `temp`, `heat` or `cool` in °F');
+  const out: { heat?: number; cool?: number } = {};
+  const check = (f: number, lo: number, hi: number, which: string) => {
+    if (!Number.isFinite(f)) throw new ValidationError(`${which} must be a number of °F`);
+    const c = toCenti(f);
+    if (c < lo || c > hi) throw new ValidationError(`${which} ${f}°F is outside what the thermostat allows (${toF(lo)}-${toF(hi)}°F)`);
+    return c;
+  };
+  if (heat !== undefined) out.heat = check(heat, s.minHeat, s.maxHeat, 'heat');
+  if (cool !== undefined) out.cool = check(cool, s.minCool, s.maxCool, 'cool');
+  const h = out.heat ?? s.heat, c = out.cool ?? s.cool;
+  // The device keeps cool at least `deadband` above heat by moving the OTHER setpoint itself; when he
+  // named both, say so rather than let it quietly change one.
+  if (out.heat !== undefined && out.cool !== undefined && c - h < s.deadband * 10)
+    throw new ValidationError(`cool must be at least ${(s.deadband / 10 * 9 / 5).toFixed(1)}°F above heat`);
+  return out;
+}
+
+// ---- the device ----
+
+let ctl: Promise<{ controller: any; node: any; ic: any; clusters: any }> | null = null;
+
+function storage() { return process.env.MATTER_STORAGE || path.join(os.homedir(), 'data', 'matter'); }
+
+async function controller() {
+  const { Environment, Logger } = await import('@matter/main');
+  // The library's warnings and errors reach console.warn / console.error, which the ops reporter
+  // forwards; its INFO chatter (every session, every read) stays out of the journal. Its one routine
+  // warning, that the controller's own BasicInformation uses placeholder values, is about this side,
+  // not the thermostat.
+  Logger.level = process.env.MATTER_LOG_LEVEL || 'warn';
+  Logger.facilityLevels = { BasicInformationServer: 'error' };
+  const { CommissioningController } = await import('@project-chip/matter.js');
+  const env = Environment.default;
+  env.vars.set('storage.path', storage());
+  const c = new CommissioningController({ environment: { environment: env, id: 'home' }, autoConnect: false, adminFabricLabel: `Home system (${os.hostname().split('.')[0]})` });
+  await c.start();
+  return c;
+}
+
+async function connect() {
+  const c = await controller();
+  const ids = c.getCommissionedNodes();
+  if (!ids.length) throw new Error(`this machine is not a Matter administrator of the thermostat (no node in ${storage()}); add it with bin/thermostat (README § The thermostat)`);
+  const node = await c.getNode(ids[0]);
+  node.connect({ autoSubscribe: false });
+  await new Promise<void>((resolve, reject) => {
+    if (node.initialized) return resolve();
+    const t = setTimeout(() => reject(new Error('the thermostat did not answer within 20s')), 20_000);
+    node.events.initialized.on(() => { clearTimeout(t); resolve(); });
+  });
+  const clusters = await import('@matter/main/clusters');
+  return { controller: c, node, ic: node.getInteractionClient(), clusters };
+}
+
+async function device() {
+  ctl ??= connect();
+  try { return await ctl; } catch (e) { ctl = null; throw e; }
+}
+
+async function read(): Promise<State> {
+  const { node } = await device();
+  const ic = await node.getInteractionClient();
+  const rows = await ic.getMultipleAttributes({ attributes: [
+    { endpointId: 1, clusterId: TH }, { endpointId: 1, clusterId: HUM, attributeId: 0 }, { endpointId: 2, clusterId: FAN, attributeId: 0 },
+  ] });
+  const v = (cluster: number, attr: number) => rows.find((r: any) => r.path.clusterId === cluster && r.path.attributeId === attr)?.value;
+  const s: State = {
+    mode: v(TH, A.mode), running: v(TH, A.running) ?? {}, local: v(TH, A.local) ?? null, humidity: v(HUM, 0) ?? null,
+    heat: v(TH, A.heat), cool: v(TH, A.cool), fan: v(FAN, 0),
+    minHeat: v(TH, A.minHeat), maxHeat: v(TH, A.maxHeat), minCool: v(TH, A.minCool), maxCool: v(TH, A.maxCool), deadband: v(TH, A.deadband) ?? 0,
+  };
+  if (typeof s.mode !== 'number' || typeof s.heat !== 'number' || typeof s.cool !== 'number')
+    throw new Error(`the thermostat answered without its mode or setpoints: ${JSON.stringify(rows.map((r: any) => r.path.attributeId))}`);
+  return s;
+}
+
+async function write(cluster: 'thermostat' | 'fan', attr: string, value: number) {
+  const { node, clusters } = await device();
+  const ep = node.getDeviceById(cluster === 'fan' ? 2 : 1);
+  const client = ep?.getClusterClient(cluster === 'fan' ? clusters.FanControl.Cluster : clusters.Thermostat.Cluster);
+  if (!client) throw new Error(`the thermostat has no ${cluster} cluster`);
+  await client.attributes[attr].set(value);
+}
+
+export async function thermostat(op: Op, a: Args = {}): Promise<string> {
+  const before = await read();
+  if (op === 'status') return describe(before);
+  if (op === 'mode') {
+    const m = a.mode as Mode;
+    if (!MODES.includes(m)) throw new ValidationError(`mode must be one of ${MODES.join(', ')}`);
+    await write('thermostat', 'systemMode', MODE_CODE[m]);
+    const after = await read();
+    if (after.mode !== MODE_CODE[m]) throw new Error(`the thermostat still reports ${MODE_NAME[after.mode] ?? after.mode} after being set to ${m}`);
+    return describe(after);
+  }
+  if (op === 'fan') {
+    const f = a.fan as Fan;
+    if (!FANS.includes(f)) throw new ValidationError(`fan must be one of ${FANS.join(', ')}`);
+    await write('fan', 'fanMode', FAN_CODE[f]);
+    const after = await read();
+    if (after.fan !== FAN_CODE[f]) throw new Error(`the fan still reports mode ${after.fan} after being set to ${f}`);
+    return describe(after);
+  }
+  const p = plan(before, a);
+  // Write in the order that keeps the pair valid in between: raising heat means cool goes first.
+  const order: Array<'heat' | 'cool'> = p.heat !== undefined && p.heat > before.heat ? ['cool', 'heat'] : ['heat', 'cool'];
+  for (const k of order) if (p[k] !== undefined) await write('thermostat', k === 'heat' ? 'occupiedHeatingSetpoint' : 'occupiedCoolingSetpoint', p[k]!);
+  const after = await read();
+  for (const k of order) if (p[k] !== undefined && toF(after[k]) !== toF(p[k]!))
+    throw new Error(`the ${k} setpoint reads ${toF(after[k])}°F after being set to ${toF(p[k]!)}°F`);
+  return describe(after);
+}
+
+/** Open a 15-minute commissioning window from this machine, for another administrator (the Mac, Apple
+ *  Home) to join. Answers with the manual and QR pairing codes. */
+export async function share(): Promise<{ manualPairingCode: string; qrPairingCode: string }> {
+  const { node } = await device();
+  return node.openEnhancedCommissioningWindow(900);
+}
+
+/** Join the thermostat as an administrator from this machine, with a code from `share` (or the meross
+ *  app's "Share with pairing code"). The device must be on this machine's network. */
+export async function commission(code: string): Promise<string> {
+  const { ManualPairingCodeCodec } = await import('@matter/main/types');
+  const { GeneralCommissioning } = await import('@matter/main/clusters');
+  const c = await controller();
+  const { shortDiscriminator, passcode } = ManualPairingCodeCodec.decode(code.replace(/\D/g, ''));
+  const id = await c.commissionNode({
+    commissioning: { regulatoryLocation: GeneralCommissioning.RegulatoryLocationType.IndoorOutdoor, regulatoryCountryCode: 'XX' },
+    discovery: { identifierData: { shortDiscriminator }, discoveryCapabilities: { onIpNetwork: true } },
+    passcode,
+  });
+  await c.close();
+  return String(id);
+}
+
+/** The administrators the thermostat has (fabric labels), read from this machine. */
+export async function fabrics(): Promise<string[]> {
+  const { node, clusters } = await device();
+  const oc = node.getRootClusterClient(clusters.OperationalCredentials.Cluster);
+  const list = await oc.attributes.fabrics.get(true, false);
+  const supported = await oc.attributes.supportedFabrics.get();
+  return [...list.map((f: any) => `#${f.fabricIndex} ${f.label || '(no label)'} vendor ${f.vendorId}`), `(${list.length} of ${supported} slots used)`];
+}
+
+export async function close() { if (ctl) { const { controller } = await ctl; ctl = null; await controller.close(); } }
