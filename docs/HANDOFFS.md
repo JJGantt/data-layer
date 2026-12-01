@@ -71,7 +71,7 @@ flipping `handoffs.whole`. A tap carries `full` when it was measured on `full_im
 the rectangle the newest screenshot showed, which the agent keeps in memory. It takes a fresh screenshot of every open handoff
 when it starts, and an action on one with no screenshot held is dropped and answered with the screen as
 it is now, so a restart never ends a handoff. A share asked while the agent restarts (nobody subscribed) is claimed and answered at start if it is under 20 s old. A restart does end every live screen share (its helper
-dies with the agent), so restart it with `bin/restart-handoff-agent`, which waits until no share is open.
+dies with the agent), so restart it with `bin/restart-handoff-agent`, which waits until no share is open. A bare `launchctl kickstart` of it is refused on the Mac by claude-config `mac/bin/restart-guard`.
 
 **An ask to Jared never expires.** It waits on his phone until he comes back to it, and an ask he is not
 touching never holds the screen: a newer ask on the same screen puts it back in the queue (`takeFront`).
