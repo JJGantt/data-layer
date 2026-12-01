@@ -47,7 +47,7 @@ both call, which is why the MCP and the API can never disagree about what a writ
 | `switchbot.ts` | the front door (`front_door`): a SwitchBot Lock Ultra + Keypad Touch on a Hub Mini, through SwitchBot's cloud Open API v1.1 — status, lock, unlock, history. Runs on any machine; history is table `door_events`, written by the Bluetooth listener (`door/`) through `door_report()`. § The front door |
 | `homepods.ts` | the two HomePods (`homepods`): play songs, an album or a playlist on either or both, grouped; pause, resume, skip, seek, volume, shuffle, repeat, group and ungroup. The HomePod streams the music itself. A home-network job (`home_requests` kind `homepods`, below) run by `homepods/homepods.py`. § The HomePods |
 | `roomba.ts` | the Roomba i7+ (`roomba`): status, whole-house and room/zone cleans with per-clean passes and edge clean, the saved cleaning preferences, pause/resume/stop/dock/empty, over the robot's LOCAL MQTT (no iRobot cloud). A home-network job (`home_requests` kind `roomba`, below); home-map rooms and zones in table `roomba_rooms`. § The Roomba |
-| `thermostat.ts` | the apartment's thermostat, a meross MTS300 on a heat pump with electric aux heat (`thermostat`): status, mode, setpoints, fan, over LOCAL Matter (no meross cloud). A home-network job (`home_requests` kind `thermostat`); `bin/thermostat` (`thermostatCli.ts`) is the shell side. § The thermostat |
+| `thermostat.ts` | the apartment's thermostat, a meross MTS300 on a heat pump with electric aux heat (`thermostat`): status, mode, setpoints, fan, over LOCAL Matter, with the meross cloud (`merossCloud.ts`) as the route when no machine at home answers. A home-network job (`home_requests` kind `thermostat`); `bin/thermostat` (`thermostatCli.ts`) and `bin/meross-login` (`merossLogin.ts`) are the shell side. § The thermostat |
 | `feeder.ts` | the cat feeder (`feed_cats`, table `feeder_commands`): inserts a feed and awaits the Pi's `petlibro-collector` marking it done or failed. The feeder is LAN-only, so this relay is how a worker off the LAN (Fly) feeds; petlibro-mcp `CLAUDE.md` |
 | `youtube.ts` | public YouTube (`youtube` search / video / related / channel), parsed from the JSON YouTube embeds in its pages |
 | `youtubeApi.ts` | the owner's YouTube account through the YouTube Data API (OAuth): subscriptions, liked, playlists, and the writes — like, subscribe, make and add to playlists (§ YouTube) |
@@ -95,6 +95,11 @@ home, subscribed to inserts, does the work and fills in the answer. Realtime bot
 (`dist/homeAgent.js`) waits `HOME_DEFER_MS` (4 s) before claiming, so while the Pi is up it always finds
 the row taken and does nothing; a row it does win means the Pi is down, and it reports that as an
 error. The Mac answers only while it is awake.
+
+**The thermostat has a third answerer: the caller, through the meross cloud.** When a `thermostat` row
+is still unclaimed 8 s after it was written (past the Mac's 4 s), `ask` claims it itself as
+`<host>:cloud` and answers it through meross's broker (§ The thermostat), which works from any machine,
+Fly included. Winning that claim means both the Pi and the Mac missed it, and it is reported.
 
 **A row inserted while no channel is subscribed is still answered.** A channel only hears inserts made
 after it subscribes, so a row written while the agent was starting or reconnecting is never pushed to it.
@@ -266,7 +271,14 @@ no longer resolves.
 
 ## The thermostat
 
-`thermostat.ts` controls the MTS300 over Matter, on the home network. Each machine that answers is its
+`thermostat.ts` controls the MTS300 by two routes with one set of rules (`run`): LOCAL Matter from a
+machine at home (`thermostat`), and the meross cloud from anywhere (`cloud`), which `homeRequests.ask`
+uses when neither the Pi nor the Mac claims the row in 8 s (§ The home-network jobs). Order: the Pi,
+then the Mac, then the cloud.
+
+### Over Matter
+
+Each machine that answers is its
 own Matter administrator, a separate fabric with its keys in `MATTER_STORAGE` (default `~/data/matter`;
 the Pi's is in the daily Pi backup). The device holds up to 6 administrators; `bin/thermostat fabrics`
 lists them (the meross app holds two, the Pi and the Mac one each).
@@ -292,6 +304,27 @@ already one, `bin/thermostat share` opens a 15-minute window and prints a manual
 on the new machine `bin/thermostat commission <code>`, or scan the QR in Apple Home. Do not run
 `bin/thermostat` on the Pi while data-http is up except for `share` and `fabrics`: both processes use
 the same storage.
+
+### Through the meross cloud
+
+The device keeps its own connection to meross's MQTT broker, so `merossCloud.ts` reaches it from
+anywhere: TLS to the broker as an app client, publishing to `/appliance/<uuid>/subscribe` and reading the
+reply on its own topic, in the device namespace `Appliance.Control.Thermostat.ModeC` (`fromModeC` maps it
+to the same state the Matter route reads; codes from krahabb/meross_lan). A request takes about 1s; a
+change with its read-back 2-5s, so a cloud answer arrives about 10-13s after the command.
+
+- It needs four values, `MEROSS_USERID`, `MEROSS_KEY`, `MEROSS_MQTT_DOMAIN`, `MEROSS_THERMOSTAT_UUID`, in
+  `.env` on the Mac and the Pi (`~/data-layer/.env`) and as secrets on Fly `jared-voice-worker` and
+  `jared-desk-fly`. `bin/meross-login` signs in once (the meross app's email and password; the password
+  is used for that sign-in only) and writes them to this checkout's `.env`; copy them from there. The key
+  lasts until the meross password changes, which replaces it: sign in again and copy it everywhere.
+- The header must be meross_lan's exactly (`triggerSrc: 'MerossClient'`, `timestampMs`, no `uuid`).
+  With `triggerSrc: 'CloudControl'` and a `uuid` field the device answers GET and silently drops SET.
+- The device drops a message now and then, nearly always the read sent in the second after a change.
+  Every request is a read or an absolute value, so `request` resends it every 1.5s until one is
+  answered (15s in all); a repeated SET sets the same thing twice.
+- ModeC carries no setpoint limits, so the cloud route uses the device's Matter ones (`LIMITS`), and a
+  `set` writes `work: 1` (manual), taking the thermostat off a meross schedule as its app does.
 
 ## JaredBot switch
 
