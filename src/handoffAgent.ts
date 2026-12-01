@@ -98,40 +98,11 @@ async function captureRect(rect: Rect): Promise<Buffer> {
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
-// A mac-chrome handoff shows THE TAB OF THE SESSION THAT ASKED, not whatever window Chrome has in front: a
-// session's Claude tabs live in their own group, often in a window behind his own, and bringing Chrome
-// forward put him on a YouTube tab while the sign-in waited elsewhere. Each session's Chrome tool results
-// are recorded on the Mac by claude-config `mac/bin/chrome-tabs` (~/.claude/chrome-tabs/<claude session id>,
-// a tab id a line, newest last), and Chrome's AppleScript tab ids are the extension's, so the newest one
-// recorded is selected and its window raised. With no record (a session that never used Chrome) it is
-// Chrome's front window, as before, and that is logged.
-const tabOf = new Map<string, number[]>();   // handoff id -> its session's tabs, looked up once
-
-/** The tab ids in a session's chrome-tabs record (first line its pid, then every id its Chrome tools
- *  reported, appended per call), distinct, most recently reported first. All of them, not only the last:
- *  the newest can already be closed (the session closed it, or he did) while an older one is still the
- *  page the session is working in. */
-export function recordedTabs(record: string): number[] {
-  const ids = record.split('\n').slice(1).map((l) => Number(l.trim())).filter((n) => Number.isInteger(n) && n > 0);
-  const seen = new Set<number>(); const out: number[] = [];
-  for (let i = ids.length - 1; i >= 0; i--) if (!seen.has(ids[i])) { seen.add(ids[i]); out.push(ids[i]); }
-  return out;
-}
-
-async function sessionTabs(h: Ask): Promise<number[]> {
-  if (tabOf.has(h.id)) return tabOf.get(h.id)!;
-  let tabs: number[] = [];
-  try {
-    if (h.session) {
-      const { data } = await getClient().from('desk_sessions').select('claude_session_id').eq('id', h.session).maybeSingle();
-      const csid = data?.claude_session_id;
-      if (csid) tabs = recordedTabs(await readFile(path.join(process.env.HOME || '', '.claude/chrome-tabs', csid), 'utf8'));
-    }
-  } catch (e: any) { if (e.code !== 'ENOENT') console.error(`[handoff] ${h.id}: reading its session's Chrome tabs failed: ${e.message}`); }
-  if (!tabs.length) console.warn(`[handoff] ${h.id}: no Chrome tab recorded for its session; showing Chrome's front window\nsession ${h.session}`);
-  tabOf.set(h.id, tabs);
-  return tabs;
-}
+// A mac-chrome handoff is his Chrome brought to the front AS IT STANDS, never a tab chosen for it. A page
+// he works through opens windows of its own (a card form, a 3-D Secure check) in front of the one he was
+// on; selecting a tab before each screenshot or tap would put the old window back over the new one, so he
+// would see the unchanged page and each tap would open another copy behind it. Putting the session's page
+// in front before asking is the session's job, done once, before the handoff.
 
 // TWO CHROMES CAN BE RUNNING: his own, which the Claude extension drives, and an on-demand one started with
 // its own --user-data-dir (the YouTube sign-in browser, data-layer youtubeAccount.ts). AppleScript's
@@ -165,16 +136,6 @@ function macWindow(fixedApp?: string): Screen {
     if (h.target === 'mac-chrome') {
       const pid = await mainChromePid();
       if (!pid) throw new Error('his Chrome is not running');
-      const tabs = await sessionTabs(h);
-      // The newest of the session's tabs still open is selected in THAT Chrome, by pid (`hands chrome-tab`).
-      // None open (a page the session opened with `open` rather than its Chrome tools is never recorded) is
-      // logged, and his Chrome is raised as it stands.
-      if (tabs.length) {
-        // Selecting a tab is an Apple Event, which macOS holds until he answers its one-time "control
-        // Google Chrome" prompt: 4 s and the handoff goes on without it rather than waiting on him.
-        const out = await hands(['chrome-tab', String(pid), ...tabs.map(String)], undefined, 4_000).catch((e: any) => String(e.message));
-        if (out.trim() !== 'ok') console.warn(`[handoff] ${h.id}: could not select any of its session's tabs (${out.trim().slice(0, 80)}); raising Chrome as it is\ntabs ${tabs.join(',')}, pid ${pid}`);
-      }
       await raisePid(pid);
     } else try {
       // `reopen` is what a click on the Dock icon sends: an app running with every window closed (Messages,

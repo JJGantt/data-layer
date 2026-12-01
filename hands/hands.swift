@@ -20,16 +20,10 @@
 //   hands key <combo>            → a key with any modifiers: 'enter', 'down', 'pagedown', 'cmd+a',
 //                                  'cmd+shift+z' (handoff.normalizeKey's form: modifiers, then the key)
 //   hands activate <pid>         → brings that process's app to the front, switching Space (one of two Chromes)
-//   hands chrome-tab <pid> <id>… → in the Chrome running as <pid>, makes the first of those tab ids
-//                                  still open (the extension's tab ids, in order of preference) the
-//                                  active tab of its window and that window the front one; "missing" on
-//                                  stdout when none is open. By pid, because
-//                                  AppleScript's "Google Chrome" means whichever copy it finds first
 //
 // Posting events needs Accessibility, which is held by the process that launched this (hands-launch),
 // so this is run only as that launcher's descendant. Every failure exits non-zero with a reason.
 import AppKit
-import ScriptingBridge
 import CoreGraphics
 import Foundation
 
@@ -193,24 +187,6 @@ case "activate":
     if AXUIElementSetAttributeValue(ax, kAXFrontmostAttribute as CFString, kCFBooleanTrue) != .success {
         guard app.activate(options: [.activateAllWindows]) else { fail("could not activate pid \(pid)") }
     }
-
-case "chrome-tab":
-    let v = Array(args.dropFirst())
-    guard v.count >= 2, let pid = Int32(v[0]), v.dropFirst().allSatisfy({ Int($0) != nil }),
-          let chrome = SBApplication(processIdentifier: pid) else { fail("usage: hands chrome-tab pid tabid...") }
-    // Every open tab's window and index, keyed by id. Chrome's scripting bridge answers the id as a string
-    // or a number depending on the call, so it is keyed by its text.
-    var open: [String: (NSObject, Int)] = [:]
-    for case let w as NSObject in (chrome.value(forKey: "windows") as? SBElementArray) ?? [] {
-        for (i, t) in ((w.value(forKey: "tabs") as? SBElementArray) ?? []).enumerated() {
-            if let tab = t as? NSObject, let id = tab.value(forKey: "id") { open["\(id)"] = (w, i + 1) }
-        }
-    }
-    if let (w, i) = v.dropFirst().compactMap({ open[String(Int($0)!)] }).first {
-        w.setValue(i, forKey: "activeTabIndex")
-        w.setValue(1, forKey: "index")
-        print("ok")
-    } else { print("missing") }
 
 case "click":
     let usage = "hands click x y [left|right] [count] [mods]"
