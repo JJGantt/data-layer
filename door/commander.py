@@ -29,6 +29,20 @@ from switchbot import parse_advertisement_data
 from switchbot.devices.lock import SwitchbotLockUltra
 
 log = logging.getLogger("door.cmd")
+
+
+def _short_reply_is_occurrence(record):
+    """pySwitchbot refreshes the lock in a background task after an advert's sequence bumps, and logs a
+    failed refresh at ERROR unless it was a BLE timeout or drop. A short status reply (the lock answered
+    with nothing while a command held the link) fails its parser with IndexError instead: the same
+    dropped exchange, healed by the next advert. Nothing here reads that refresh, so it is counted as an
+    occurrence (WARNING, which ops_report files as one) rather than raised."""
+    if record.levelno >= logging.ERROR and record.exc_info and isinstance(record.exc_info[1], IndexError):
+        record.levelno, record.levelname = logging.WARNING, "WARNING"
+    return True
+
+
+logging.getLogger("switchbot.helpers").addFilter(_short_reply_is_occurrence)
 KEY_FILE = pathlib.Path.home() / ".config/switchbot/lock-key.json"
 FRESH_S = 30          # an advertisement older than this means the lock is out of range of this machine
 COMMAND_TIMEOUT_S = 12

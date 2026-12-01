@@ -34,6 +34,11 @@ STATE = HOME / "Library/Application Support/textpin/state.json"
 HUB = os.environ.get("HUB_URL", "https://jared-status-hub.fly.dev")
 BACKSTOP_S = 60
 DIGITS = re.compile(r"^\d{4,12}$")
+# A PIN text is acted on only this soon after it was sent. Messages can write an old message into
+# chat.db again under a new ROWID and guid (an iCloud re-sync did, replaying two PIN texts from two
+# days earlier, and both unlocked the door), so neither the cursor nor the hub's guid dedupe stops it.
+MAX_AGE_S = 300
+APPLE_EPOCH = 978307200
 O_EVTONLY = 0x8000
 
 
@@ -83,13 +88,17 @@ def post(guid, sender, text):
 def check(last):
     """Hand over every new PIN-shaped text; the cursor after the last one handled."""
     rows = chatdb.query(
-        """select m.ROWID, m.guid, m.text, m.attributedBody, h.id
+        """select m.ROWID, m.guid, m.text, m.attributedBody, h.id, m.date
              from message m left join handle h on h.ROWID = m.handle_id
             where m.ROWID > ? and m.is_from_me = 0
             order by m.ROWID""", (last,))
-    for rowid, guid, text, attributed, sender in rows:
+    for rowid, guid, text, attributed, sender, date in rows:
         body = (chatdb.body(text, attributed) or "").strip()
-        if DIGITS.match(body):
+        sent = (date or 0) / 1e9 + APPLE_EPOCH
+        if DIGITS.match(body) and time.time() - sent > MAX_AGE_S:
+            log_error(f"text {rowid} from {sender} is a PIN-shaped text sent "
+                      f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(sent))}, only now in chat.db: not acted on")
+        elif DIGITS.match(body):
             try:
                 outcome = post(guid, sender, body)
             except Exception as exc:  # noqa: BLE001
