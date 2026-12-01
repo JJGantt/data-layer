@@ -14,6 +14,9 @@
 //     {"t":"click","x","y","button"?:"right"} {"t":"down"|"move"|"up","x","y"} {"t":"scroll","x","y","dx","dy"}
 //     {"t":"text","s"} {"t":"key","k","mods"?:["cmd","shift","alt","ctrl"]} {"t":"bye"}
 //   data channel (to the phone)  {"t":"display","w","h"} on open: the display's size in points
+//                                {"t":"end","why"} the moment it ends, so the phone stops sending into it;
+//                                why is "replaced" when the agent stopped it for a newer share from that phone
+//   stdin, later lines  {"replaced": true}  before stdin closes: the stop is for a newer share
 //
 // It ends on its own: "bye" from the phone, the connection failing or staying disconnected 10 s, no
 // connection 30 s after the answer, or stdin closing (the agent stopping it).
@@ -37,10 +40,15 @@ func log(_ s: String) { FileHandle.standardError.write(("[screenshare] " + s + "
 var ended = false
 var inputsReceived = 0
 var finalStats: (( @escaping ([String: Any]) -> Void) -> Void)? = nil
+var replacedByNewer = false
+var tellPhone: (([String: Any]) -> Void)? = nil
 func end(_ why: String) {
     if ended { return }
     ended = true
     log("ending: \(why)")
+    // The phone hears it at once: without this, a share stopped from here keeps showing its last picture
+    // on the phone until its connection times out, and every tap in that time goes nowhere.
+    tellPhone?(["t": "end", "why": why == "stopped" && replacedByNewer ? "replaced" : why])
     let finish = { (stats: [String: Any]) in
         var stats = stats
         stats["inputs"] = inputsReceived
@@ -64,7 +72,7 @@ let iceList = start["ice"] as? [[String: Any]] ?? []
 
 // stdin closing is the agent telling it to stop.
 DispatchQueue.global().async {
-    while readLine() != nil {}
+    while let l = readLine() { if l.contains("\"replaced\"") { replacedByNewer = true } }
     DispatchQueue.main.async { end("stopped") }
 }
 
@@ -279,6 +287,10 @@ func pathOf(_ pc: RTCPeerConnection, _ done: @escaping (String) -> Void) {
 }
 
 let peer = Peer()
+tellPhone = { m in
+    guard let dc = peer.channel, dc.readyState == .open, let d = try? JSONSerialization.data(withJSONObject: m) else { return }
+    dc.sendData(RTCDataBuffer(data: d, isBinary: false))
+}
 let config = RTCConfiguration()
 config.sdpSemantics = .unifiedPlan
 config.continualGatheringPolicy = .gatherOnce

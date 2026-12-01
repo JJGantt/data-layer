@@ -88,7 +88,7 @@ async function share(row: any): Promise<void> {
   // that one is ended here as `stopped` rather than left running beside the new one, where its teardown
   // would stop the new capture and its dead connection would end it as `failed`.
   for (const [old, src] of liveSource) {
-    if (row.source && src === row.source) { console.log(`[screen] ${old.slice(0, 8)} replaced by ${id.slice(0, 8)} from the same device`); replaced.add(old); live.get(old)?.stdin?.end(); }
+    if (row.source && src === row.source) { console.log(`[screen] ${old.slice(0, 8)} replaced by ${id.slice(0, 8)} from the same device`); replaced.add(old); const c = live.get(old); c?.stdin?.write(JSON.stringify({ replaced: true }) + '\n'); c?.stdin?.end(); }
   }
   if (live.size >= MAX_LIVE) {
     console.error(`[screen] ${id}: refused, ${live.size} shares already live`);
