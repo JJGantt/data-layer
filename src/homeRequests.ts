@@ -77,6 +77,10 @@ const MAC_ONLY = new Set(['music_app']);
 
 /** The Pi (`mac` false) answers everything but the Mac-only kinds; the Mac's home agent answers those
  *  at once and the rest only after `deferMs`, as the Pi's fallback. */
-export const start = (deferMs = 0, mac = false) => mac
-  ? onInserts('home_requests', answer, (row) => (MAC_ONLY.has(row.kind) ? 0 : deferMs))
-  : onInserts('home_requests', answer, deferMs, (row) => !MAC_ONLY.has(row.kind));
+export function start(deferMs = 0, mac = false) {
+  if (mac) return onInserts('home_requests', answer, (row) => (MAC_ONLY.has(row.kind) ? 0 : deferMs));
+  // The primary connects to the thermostat now, so the first command does not wait for the Matter stack
+  // to start (about 7s on the Pi). The Mac, a fallback that is often away from home, connects on demand.
+  thermostat.warm();
+  return onInserts('home_requests', answer, deferMs, (row) => !MAC_ONLY.has(row.kind));
+}

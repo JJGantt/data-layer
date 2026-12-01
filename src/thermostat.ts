@@ -7,7 +7,7 @@
  * on the home network can reach it, so the `thermostat` tool goes through home_requests
  * (homeRequests.ts): data-http on the Pi answers, the Mac's home agent is the fallback.
  *
- * The controller starts on the first request and stays up for the life of the process, keeping one
+ * The controller starts on the first request (on the Pi, when data-http starts) and stays up for the life of the process, keeping one
  * CASE session to the device (no subscription: every request reads what it needs). Each write is read
  * back and compared before it is reported done.
  *
@@ -218,5 +218,8 @@ export async function fabrics(): Promise<string[]> {
   const supported = await oc.attributes.supportedFabrics.get();
   return [...list.map((f: any) => `#${f.fabricIndex} ${f.label || '(no label)'} vendor ${f.vendorId}`), `(${list.length} of ${supported} slots used)`];
 }
+
+/** Connect now rather than on the first request; a failure is reported and the next request retries. */
+export function warm() { device().catch((e) => console.error(`[thermostat] cannot connect: ${e.message || e}`)); }
 
 export async function close() { if (ctl) { const { controller } = await ctl; ctl = null; await controller.close(); } }
