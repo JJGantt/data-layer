@@ -14,7 +14,11 @@ function apiKey(): string | undefined {
 
 export const configured = (): boolean => !!apiKey();
 
+// Error 33 refuses every method until the key's account has Pro, so after one the calls stop for an hour.
+let refusedUntil = 0, refusedMsg = '';
+
 async function call(method: string, params: Record<string, string | number>): Promise<any> {
+  if (Date.now() < refusedUntil) throw new Error(refusedMsg);
   const key = apiKey();
   if (!key) {
     const msg = 'Last.fm is not configured on this machine: no LASTFM_API_KEY and no ~/.config/music/lastfm.json';
@@ -34,7 +38,10 @@ async function call(method: string, params: Record<string, string | number>): Pr
     if (!(r.status >= 500 || [8, 11, 16, 29].includes(body.error))) break;
   }
   const msg = `Last.fm ${method} -> ${last}`;
-  console.error(`[lastfm] ${msg}`);
+  // Error 33: the API key's account has no Pro subscription, so every method is refused until it does.
+  // Callers fall back to Apple's similar artists; it is counted as an occurrence (health WATCHLIST).
+  if (/error 33:/.test(last)) { refusedUntil = Date.now() + 3600_000; refusedMsg = msg; console.warn(`[lastfm] ${msg}`); }
+  else console.error(`[lastfm] ${msg}`);
   throw new Error(msg);
 }
 

@@ -56,7 +56,7 @@ both call, which is why the MCP and the API can never disagree about what a writ
 | `tvGuide.ts` | the bedroom TV's TV Guide (`tv_guide`, tables `tv_shelves` and `tv_shelf_items`): titled shelves of items, read by the TV through the hub's `/api/tv/guide`; google-tv `docs/GUIDE.md` |
 | `catalog.ts` | what is streaming where (`catalog`), from JustWatch, with Android TV deep links |
 | `musicQueueEdit.ts` | edits to the queue on the HomePods from the hub's music pane: jump to a song, remove one (a skip), favorite one. A home-network job (`home_requests` kind `music_queue`). § Editing the queue |
-| `musicQueue.ts` | `play_music`: builds a queue by weighted draws (library, favorites, Last.fm similarity, popularity, skips) and plays it on the HomePods; `musicLibrary.ts` keeps the library copy it reads, `lastfm.ts` the similarity. § The queue builder |
+| `musicQueue.ts` | `play_music`: builds a queue by weighted draws (library, favorites, similarity from Last.fm or Apple, popularity, skips) and plays it on the HomePods; `musicLibrary.ts` keeps the library copy it reads, `lastfm.ts` the similarity. § The queue builder |
 | `appleMusic.ts` | his Apple Music account (`apple_music`): library, playlists, recent plays, the HomePod play log, catalog search, artists' top songs and albums, recommendations, and adding songs, albums, favorites and playlists; needs the `APPLE_MUSIC_*` variables (§ Apple Music) |
 | `homeRequests.ts` | reads only a machine at home can answer (table `home_requests`): any machine asks, the Pi answers, the Mac if the Pi does not |
 | `tvHome.ts` | the bedroom TV's home-network end (the Pi, the Mac as fallback): power over Wake-on-LAN and adb, remote keys over adb, and a wake before `open` / `launch` / `input` |
@@ -687,7 +687,7 @@ What it reads, all in Supabase:
 |---|---|---|
 | `music_library` | his library, one row per song with a catalog id; `favorite` = in Favorite Songs | three ways, below |
 | `music_sync_state` | when the copy was last brought current (whole re-read, recently-added check, Favorite Songs' modified date) | `musicLibrary` |
-| `music_artists` | per artist: Apple's popularity order (`ranking`) and Last.fm similar artists (`similar_artists`), each refetched after 30 days | on demand; `musicQueue.warm()` fetches every library artist's order up front |
+| `music_artists` | per artist: Apple's popularity order (`ranking`) and similar artists (`similar_artists`, Last.fm's or Apple's), each refetched after 30 days | on demand; `musicQueue.warm()` fetches every library artist's order up front |
 | `music_skips` | skips per song, the only penalty | the HomePod listener (§ The HomePod listener) |
 
 The library copy is kept current three ways (`src/musicLibrary.ts`):
@@ -706,8 +706,12 @@ A live recording (by title or album) is drawn from the catalog only when a song 
 artist is in his library (`keepVersion`); his library songs are always eligible.
 
 A Last.fm name becomes an Apple artist only on an exact name match (case and accents aside); an artist
-with no such match drops out of the draw. Modes that need similarity (song, artist_similar, discover, mix)
-fail without a Last.fm key (`src/lastfm.ts`: `LASTFM_API_KEY`, else `~/.config/music/lastfm.json`).
+with no such match drops out of the draw. Similarity (song, artist_similar, discover, mix) comes from
+Last.fm (`src/lastfm.ts`: `LASTFM_API_KEY`, else `~/.config/music/lastfm.json`) and, when Last.fm refuses
+or has no key, from Apple's similar-artists list for the artist (about 20, `match` falling evenly with
+Apple's order). Last.fm's error 33 ("Pro Required") refuses every method for a key whose account has no
+Pro subscription; it is reported as an occurrence and Last.fm is skipped for an hour after it. A list
+from either source is cached in `music_artists` for 30 days.
 
 | variable | value |
 |---|---|

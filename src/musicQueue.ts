@@ -202,11 +202,32 @@ export async function ranking(name: string, appleId?: string): Promise<{ id: str
   return list;
 }
 
-/** Last.fm's artists like this one, cached for 30 days. */
+/** Apple's similar artists for this one, most similar first. Apple gives no score, so `match` falls
+ *  evenly with the place in its order, from 1 down to 1/n. [] when Apple has no artist by this name. */
+async function appleSimilar(name: string, appleId?: string): Promise<{ name: string; match: number }[]> {
+  const id = appleId || await appleArtistId(name);
+  if (!id) return [];
+  const sf = await appleMusic.storefront();
+  let page = await appleMusic.call('GET', `/v1/catalog/${sf}/artists/${id}/view/similar-artists`, { limit: 30 });
+  const names: string[] = [];
+  for (;;) {
+    for (const a of page.data || []) if (a.attributes?.name) names.push(String(a.attributes.name));
+    if (!page.next) break;
+    page = await appleMusic.call('GET', page.next);
+  }
+  return names.map((n, i) => ({ name: n, match: (names.length - i) / names.length }));
+}
+
+/** Artists like this one, cached for 30 days: Last.fm's list, or Apple's when Last.fm refuses. */
 export async function similar(name: string): Promise<{ name: string; match: number }[]> {
   const row = await artistRow(name);
   if (row?.similar_artists && row.similar_at && Date.now() - Date.parse(row.similar_at) < STALE_MS) return row.similar_artists;
-  const list = await lastfm.similarArtists(name);
+  let list: { name: string; match: number }[];
+  try { list = await lastfm.similarArtists(name); }
+  catch (e: any) {
+    // Last.fm's refusal is already reported by lastfm.ts (as an occurrence when it is the Pro paywall).
+    list = await appleSimilar(name, row?.apple_id ?? undefined);
+  }
   await saveArtist({ key: key(name), name, apple_id: row?.apple_id ?? null, ranking: row?.ranking ?? null,
     ranking_at: row?.ranking_at ?? null, similar_artists: list, similar_at: new Date().toISOString() });
   return list;
@@ -258,7 +279,7 @@ export async function build(req: Request, rand: () => number = Math.random): Pro
   } });
   const libraryWeight = (k: string) => { const a = byArtist.get(k)!; return representation(a.rows.length, a.favorites, p); };
   const wholeLibrary = (): Group[] => [...byArtist.keys()].map((k) => libraryGroup(k, libraryWeight(k)));
-  /** Library artists like `seed` and artists like it he does not have, from Last.fm. */
+  /** Library artists like `seed` and artists like it he does not have, from `similar`. */
   const likeSeed = async (seed: string): Promise<{ lib: Group[]; out: Group[] }> => {
     const sims = await similar(seed);
     const match = new Map(sims.map((s) => [key(s.name), s.match]));
