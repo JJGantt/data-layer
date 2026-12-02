@@ -17,7 +17,9 @@ export const OPS = ['status', 'lock', 'unlock', 'history', 'lobby'] as const;
 export type Op = typeof OPS[number];
 // Device types the API reports for a lock (Lock, Lock Pro, Lock Ultra, Lock Lite).
 const LOCK_TYPE = /lock/i;
-const CONFIRM_MS = 15_000;
+// The lock acts on a cloud command 5-20s after it is sent (the Hub Mini relays it over Bluetooth;
+// 19s measured on 2026-12-02), so the confirm window is twice the slowest seen.
+const CONFIRM_MS = 30_000;
 
 function config(): { token: string; secret: string } {
   const missing = ['SWITCHBOT_TOKEN', 'SWITCHBOT_SECRET'].filter((k) => !process.env[k]);
@@ -81,19 +83,27 @@ export async function readState(): Promise<DoorState> {
 const describe = (s: DoorState) =>
   `${s.lock}${s.door ? `, door ${s.door}` : ''}${s.battery !== null ? `, battery ${s.battery}%` : ''}`;
 
-/** Lock or unlock, answered once the lock's own state shows it: the command, then status reads until
- *  the new state appears or CONFIRM_MS passes. No read goes before the command: one sent to a lock
- *  already in that state does nothing, and a read first adds its round trip to every command. A
- *  command SwitchBot accepted that never takes effect is an error. */
+/** Lock or unlock, answered once the lock's own state shows it: the command, then every 1.5s the
+ *  Bluetooth listeners' `door_events` row (about 2s after the lock moves) and the cloud status (which
+ *  can trail the lock by several seconds), until either shows the new state or CONFIRM_MS passes. No
+ *  read goes before the command: one sent to a lock already in that state does nothing, and a read
+ *  first adds its round trip to every command. A command SwitchBot accepted that never takes effect is
+ *  an error. */
 async function command(want: 'locked' | 'unlocked'): Promise<string> {
   const id = await findLock();
   await call('POST', `/devices/${id}/commands`, { command: want === 'locked' ? 'lock' : 'unlock', parameter: 'default', commandType: 'command' });
   const sent = Date.now();
+  const since = new Date(sent).toISOString();
+  const took = () => `${((Date.now() - sent) / 1000).toFixed(1)}s`;
   let s: DoorState | null = null;
   while (Date.now() - sent < CONFIRM_MS) {
     await new Promise((r) => setTimeout(r, 1500));
+    const { data, error } = await getClient().from('door_events').select('source')
+      .eq('event', want).gte('at', since).order('at', { ascending: false }).limit(1);
+    if (error) console.error(`[switchbot] door_events read failed while confirming ${want}: ${error.message}`);
+    else if (data?.length) return `Door ${want} (heard by ${data[0].source}), ${took()}.`;
     s = await readState();
-    if (s.lock === want) return `Door ${want} (${describe(s)}), ${((Date.now() - sent) / 1000).toFixed(1)}s.`;
+    if (s.lock === want) return `Door ${want} (${describe(s)}), ${took()}.`;
   }
   throw new Error(`Sent ${want === 'locked' ? 'lock' : 'unlock'}, but after ${CONFIRM_MS / 1000}s the lock reports ${s ? describe(s) : 'nothing'}`);
 }

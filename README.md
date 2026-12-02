@@ -741,9 +741,10 @@ Without the hub online, every call fails.
 
 - `status` reads the lock live: `lockState` (locked / unlocked / jammed), `doorState` (opened /
   closed, from the door-frame magnet calibrated in the SwitchBot app) and battery.
-- `lock` / `unlock` read the state first (already there is answered as such), send the command, then
-  read the status every 1.5s until the new state shows, about 5s in practice; not there after 15s is
-  an error. This is a bounded check of the command's effect, from any machine; the row itself comes
+- `lock` / `unlock` send the command, then every 1.5s check for a `door_events` row of the new state
+  (the Bluetooth listeners, below) and read the cloud status, until either shows it; not there after
+  30s is an error. The lock acts 5-20s after the command (the Hub Mini relays it), and the cloud
+  status can trail the lock itself, so a status read inside that gap still shows the old state. This is a bounded check of the command's effect, from any machine; the row itself comes
   from the Bluetooth listener.
 - `history` reads `door_events` (migration 00206), with which sources reported each change and how long
   after it was recorded (`door_event_sources`, below). SwitchBot's API has no history of its own; the
