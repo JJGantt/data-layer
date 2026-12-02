@@ -30,13 +30,19 @@ const CLOUD: Record<string, (args: Record<string, unknown>) => Promise<string>> 
 };
 const CLOUD_AFTER_MS = 8_000;
 
-/** A HomePods request the Pi failed because no speaker answered it on the network goes once to the Mac,
- *  whose own link to the speakers is separate: the Pi's Wi-Fi can lose both speakers for half a minute
- *  while the Mac stays connected to them (#974). Asked with `on: 'mac'`, which the Pi leaves alone and the
- *  Mac claims at once. */
+/** A HomePods request the Pi failed because it lost the speakers goes once to the Mac, whose own link to
+ *  them is separate: the Pi's Wi-Fi can lose both speakers for half a minute while the Mac stays
+ *  connected (#974). Two failures say that: no speaker answered the probe, or one answered the connect
+ *  and then went quiet mid-command (the TimeoutError, #976). After a timeout the command may have half
+ *  run, so only ops that are safe to send twice go to the Mac then: `add`, `next` and `previous` would
+ *  act twice. Asked with `on: 'mac'`, which the Pi leaves alone and the Mac claims at once. */
 const UNREACHED = 'no HomePod answered on the network';
+const TIMED_OUT = 'TimeoutError';
+const NOT_REPEATABLE = new Set(['add', 'next', 'previous']);
 export function retryOnMac(kind: string, args: Record<string, unknown>, result: Record<string, unknown>): boolean {
-  return kind === 'homepods' && args.on !== 'mac' && !result.ok && String(result.error || '').includes(UNREACHED);
+  if (kind !== 'homepods' || args.on === 'mac' || result.ok) return false;
+  const error = String(result.error || '');
+  return error.includes(UNREACHED) || (error.startsWith(TIMED_OUT) && !NOT_REPEATABLE.has(String(args.op)));
 }
 // How long the Mac has to claim the retry before the Pi's failure stands (it is asleep or away from home).
 const MAC_CLAIM_MS = 5_000;
@@ -46,7 +52,7 @@ export async function ask(kind: string, args: Record<string, unknown>, timeoutMs
   if (typeof answer === 'string') return answer;
   const { result, claimedBy } = answer;
   if (retryOnMac(kind, args, result)) {
-    console.error(`[home_requests] ${kind} ${args.op ?? ''}: ${claimedBy} reached no HomePod; asking the Mac instead`);
+    console.error(`[home_requests] ${kind} ${args.op ?? ''}: ${claimedBy} lost the HomePods (${result.error}); asking the Mac instead`);
     const again = await askOnce(kind, { ...args, on: 'mac' }, timeoutMs, MAC_CLAIM_MS);
     if (typeof again === 'string') return again;
     if (again.result.ok) return String(again.result.text);

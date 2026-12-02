@@ -228,9 +228,10 @@ because multicast does not cross a router that isolates its Wi-Fi clients: with 
 mid-reconnect, the request runs on the rest rather than failing with `no HomePod answered`. When none
 answers, the known addresses are probed again after 2, 4 and 8 s before the request fails. A request takes about 2-5 s, most of it connecting.
 
-**A request the Pi cannot reach any speaker for goes to the Mac.** The Pi's Wi-Fi can lose both
+**A request the Pi loses the speakers on goes to the Mac.** The Pi's Wi-Fi can lose both
 speakers for half a minute while the Mac stays connected to them, so when the Pi answers
-`no HomePod answered on the network`, the caller (`ask` in `homeRequests.ts`, `retryOnMac`) asks once
+`no HomePod answered on the network`, or `TimeoutError` (a speaker answered the connect and then went
+quiet mid-command) for any op but `add`, `next` and `previous` (which would act twice), the caller (`ask` in `homeRequests.ts`, `retryOnMac`) asks once
 more with `on: 'mac'` in the args: the Pi leaves such a row alone and the Mac's home agent claims it at
 once. A Mac that has not claimed it within 5 s (asleep or away) has it withdrawn, and the Pi's failure
 stands. The Pi's failure is still reported as its error, because the Pi missed the speakers.

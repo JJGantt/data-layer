@@ -13,7 +13,15 @@ test('only once, only HomePods, only that failure', () => {
   assert.equal(retryOnMac('homepods', { op: 'play', on: 'mac' }, unreached), false);
   assert.equal(retryOnMac('roomba', { op: 'start' }, unreached), false);
   assert.equal(retryOnMac('homepods', { op: 'play' }, { ok: true, text: 'playing' }), false);
-  assert.equal(retryOnMac('homepods', { op: 'play' }, { ok: false, error: 'TimeoutError (the HomePod did not answer in time)' }), false);
+  assert.equal(retryOnMac('homepods', { op: 'play' }, { ok: false, error: 'RuntimeError: Living Room accepted the queue but did not start it within 15s' }), false);
+});
+
+const timedOut = { ok: false, error: 'TimeoutError (the HomePod did not answer in time)' };
+
+test('a speaker that went quiet mid-command is retried on the Mac, for ops safe to send twice', () => {
+  for (const op of ['play', 'status', 'volume', 'pause', 'resume']) assert.equal(retryOnMac('homepods', { op }, timedOut), true, op);
+  for (const op of ['add', 'next', 'previous']) assert.equal(retryOnMac('homepods', { op }, timedOut), false, op);
+  assert.equal(retryOnMac('homepods', { op: 'play', on: 'mac' }, timedOut), false);
 });
 
 test('the Mac alone answers Mac-only kinds and rows sent to it', () => {
