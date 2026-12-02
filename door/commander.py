@@ -186,6 +186,9 @@ class Commander:
                             # A server close arrives as CLOSE (data is the int close code) or
                             # CLOSING/CLOSED; all are one event and share one message.
                             if msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED):
+                                # The code and reason go on their own line so the drop's message (its
+                                # fingerprint and watch) stays the same whatever the server sent.
+                                log.info("realtime close: %s code %s reason %r", msg.type.name, ws.close_code, msg.extra)
                                 raise ConnectionError("realtime socket CLOSED")
                             if msg.type == aiohttp.WSMsgType.ERROR:
                                 raise ConnectionError("realtime socket ERROR")
