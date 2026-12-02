@@ -183,8 +183,14 @@ class Commander:
                                     log.warning("door command backstop read failed: %s", e)
                             if msg is None:
                                 continue
-                            if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-                                raise ConnectionError(f"realtime socket {msg.type.name}")
+                            # A server close arrives as CLOSE (data is the int close code) or
+                            # CLOSING/CLOSED; all are one event and share one message.
+                            if msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED):
+                                raise ConnectionError("realtime socket CLOSED")
+                            if msg.type == aiohttp.WSMsgType.ERROR:
+                                raise ConnectionError("realtime socket ERROR")
+                            if msg.type != aiohttp.WSMsgType.TEXT:
+                                continue
                             d = json.loads(msg.data)
                             if d.get("event") == "postgres_changes":
                                 rec = ((d.get("payload") or {}).get("data") or {}).get("record")
