@@ -30,10 +30,42 @@ const CLOUD: Record<string, (args: Record<string, unknown>) => Promise<string>> 
 };
 const CLOUD_AFTER_MS = 8_000;
 
+/** A HomePods request the Pi failed because no speaker answered it on the network goes once to the Mac,
+ *  whose own link to the speakers is separate: the Pi's Wi-Fi can lose both speakers for half a minute
+ *  while the Mac stays connected to them (#974). Asked with `on: 'mac'`, which the Pi leaves alone and the
+ *  Mac claims at once. */
+const UNREACHED = 'no HomePod answered on the network';
+export function retryOnMac(kind: string, args: Record<string, unknown>, result: Record<string, unknown>): boolean {
+  return kind === 'homepods' && args.on !== 'mac' && !result.ok && String(result.error || '').includes(UNREACHED);
+}
+// How long the Mac has to claim the retry before the Pi's failure stands (it is asleep or away from home).
+const MAC_CLAIM_MS = 5_000;
+
 export async function ask(kind: string, args: Record<string, unknown>, timeoutMs = TIMEOUT_MS): Promise<string> {
+  const answer = await askOnce(kind, args, timeoutMs);
+  if (typeof answer === 'string') return answer;
+  const { result, claimedBy } = answer;
+  if (retryOnMac(kind, args, result)) {
+    console.error(`[home_requests] ${kind} ${args.op ?? ''}: ${claimedBy} reached no HomePod; asking the Mac instead`);
+    const again = await askOnce(kind, { ...args, on: 'mac' }, timeoutMs, MAC_CLAIM_MS);
+    if (typeof again === 'string') return again;
+    if (again.result.ok) return String(again.result.text);
+    if (again.result.error !== NOT_CLAIMED) return `Failed: ${again.result.error || 'no reason given'} (on the Mac, after ${claimedBy}: ${result.error})`;
+  }
+  return result.ok ? String(result.text) : `Failed: ${result.error || 'no reason given'}`;
+}
+
+const NOT_CLAIMED = 'not claimed';
+
+/** One request and its answer: the stored result and who answered it, or a string for an answer that
+ *  is final as it stands (nothing answered in time, the insert failed). With `claimWithinMs`, a row no
+ *  machine has claimed by then is withdrawn and answered as NOT_CLAIMED. A bad argument rejects. */
+async function askOnce(kind: string, args: Record<string, unknown>, timeoutMs: number, claimWithinMs = 0):
+  Promise<string | { result: Record<string, unknown>; claimedBy: string }> {
   const sb = getClient();
   const id = randomUUID();
-  return new Promise<string>((resolve, reject) => {
+  type Answer = string | { result: Record<string, unknown>; claimedBy: string };
+  return new Promise<Answer>((resolve, reject) => {
     const timers: NodeJS.Timeout[] = [];
     let settled = false;
     const finish = (f: () => void) => { if (settled) return; settled = true; timers.forEach(clearTimeout); sb.removeChannel(ch); f(); };
@@ -43,18 +75,31 @@ export async function ask(kind: string, args: Record<string, unknown>, timeoutMs
           if (!p.new?.done_at) return;
           const r = p.new.result || {};
           if (r.invalid) finish(() => reject(new ValidationError(String(r.error))));   // the caller's to correct (mcpServer reports it as one)
-          else finish(() => resolve(r.ok ? String(r.text) : `Failed: ${r.error || 'no reason given'}`));
+          else finish(() => resolve({ result: r, claimedBy: String(p.new.claimed_by || 'the home machine') }));
         })
       .subscribe(async (status) => {
         if (status !== 'SUBSCRIBED') return;
         const { error } = await sb.from('home_requests').insert({ id, kind, args });
         if (error) finish(() => resolve(`Failed: ${error.message}`));
       });
+    if (claimWithinMs) timers.push(setTimeout(() => withdraw(id).then(
+      (gone) => { if (gone) finish(() => resolve({ result: { ok: false, error: NOT_CLAIMED }, claimedBy: '' })); },
+      (e) => console.error(`[home_requests] ${id} (${kind}) withdrawing the unclaimed row failed: ${e.message || e}`)), claimWithinMs));
     if (CLOUD[kind]) timers.push(setTimeout(() => viaCloud(id, kind, args).then(
-      (r) => { if (r) finish(() => (r.invalid ? reject(new ValidationError(String(r.error))) : resolve(r.ok ? String(r.text) : `Failed: ${r.error}`))); },
+      (r) => { if (r) finish(() => (r.invalid ? reject(new ValidationError(String(r.error))) : resolve({ result: r, claimedBy: `${hostname()}:cloud` }))); },
       (e) => console.error(`[home_requests] ${id} (${kind}) cloud fallback could not claim: ${e.message || e}`)), CLOUD_AFTER_MS));
     timers.push(setTimeout(() => finish(() => resolve(`Failed: nothing answered in ${timeoutMs / 1000}s — ${MAC_ONLY.has(kind) ? 'the Mac (home agent) is asleep, away or not running' : 'neither the Pi (data-http) nor the Mac (home agent), or their browser hung'}.`)), timeoutMs));
   });
+}
+
+/** Close a row no machine has claimed, so none starts on it after the caller has moved on. True when
+ *  it was still unclaimed. */
+async function withdraw(id: string): Promise<boolean> {
+  const { data, error } = await getClient().from('home_requests')
+    .update({ claimed_by: 'withdrawn', done_at: new Date().toISOString(), result: { ok: false, error: NOT_CLAIMED } })
+    .eq('id', id).is('claimed_by', null).select('id');
+  if (error) throw new Error(error.message);
+  return !!data?.length;
 }
 
 /** The caller's own answer to a row no home machine took: claim it, run the cloud route, store the
@@ -115,13 +160,15 @@ async function answer(row: any): Promise<void> {
 /** Kinds only the Mac can answer: the Music app (musicApp.ts). The Pi leaves them unclaimed and the Mac
  *  takes them at once, with no wait for a primary that will never claim them. */
 const MAC_ONLY = new Set(['music_app']);
+/** A row only the Mac answers: a Mac-only kind, or one sent to the Mac because the Pi could not do it. */
+export const forMac = (row: any): boolean => MAC_ONLY.has(row.kind) || row.args?.on === 'mac';
 
 /** The Pi (`mac` false) answers everything but the Mac-only kinds; the Mac's home agent answers those
  *  at once and the rest only after `deferMs`, as the Pi's fallback. */
 export function start(deferMs = 0, mac = false) {
-  if (mac) return onInserts('home_requests', answer, (row) => (MAC_ONLY.has(row.kind) ? 0 : deferMs));
+  if (mac) return onInserts('home_requests', answer, (row) => (forMac(row) ? 0 : deferMs));
   // The primary connects to the thermostat now, so the first command does not wait for the Matter stack
   // to start (about 7s on the Pi). The Mac, a fallback that is often away from home, connects on demand.
   thermostat.warm();
-  return onInserts('home_requests', answer, deferMs, (row) => !MAC_ONLY.has(row.kind));
+  return onInserts('home_requests', answer, deferMs, (row) => !forMac(row));
 }
