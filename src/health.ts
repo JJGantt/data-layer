@@ -2,7 +2,7 @@ import { getClient } from './client.js';
 import { now, today, ensureEasternDate } from './helpers.js';
 import { dayOf } from './conversation.js';
 
-export interface WeightEntry { id: number; date: string; weight_lbs: number; logged_at: string; source?: string; }
+export interface WeightEntry { id: number; date: string; weight_lbs: number; logged_at: string; source?: string; counted?: boolean; }
 export interface NutritionTargetEntry { id: number; date: string; calories: number; protein_g: number; carbs_g: number; fat_g: number; logged_at: string; override: boolean; }
 
 export async function getProfile(): Promise<{ height_in: number | null; updated: string | null }> {
@@ -59,10 +59,17 @@ export async function updateWeight(id: number, patch: { weight_lbs?: number; dat
   return (data ?? null) as WeightEntry | null;
 }
 
+// Every reading, newest first, each marked with whether the weight trend counts it (view weight_trend,
+// migration 00251: the first of the day, and a scale reading only before 2pm).
 export async function recentWeights(limit = 5): Promise<WeightEntry[]> {
-  const { data } = await getClient().from('weight_log')
+  const sb = getClient();
+  const { data } = await sb.from('weight_log')
     .select('*').order('date', { ascending: false }).order('id', { ascending: false }).limit(limit);
-  return (data ?? []) as WeightEntry[];
+  const rows = (data ?? []) as WeightEntry[];
+  if (!rows.length) return rows;
+  const { data: t } = await sb.from('weight_trend').select('id').in('date', [...new Set(rows.map((r) => r.date))]);
+  const counted = new Set((t ?? []).map((r: { id: number }) => r.id));
+  return rows.map((r) => ({ ...r, counted: counted.has(r.id) }));
 }
 
 // The daily goal is the hub's: it rewrites each day's nutrition_targets row from its adaptive
@@ -88,7 +95,7 @@ const goalDay = (date?: string) => (date ? ensureEasternDate(date) : dayOf(new D
 export async function setTargetOverride(calories: number, date?: string): Promise<NutritionTargetEntry> {
   const d = goalDay(date);
   const db = getClient();
-  const { data: w } = await db.from('weight_log').select('weight_lbs')
+  const { data: w } = await db.from('weight_trend').select('weight_lbs')
     .lte('date', d).order('date', { ascending: false }).order('id', { ascending: false }).limit(1);
   const bw = w && w[0] ? Number(w[0].weight_lbs) : null;
   const del = await db.from('nutrition_targets').delete().eq('date', d).eq('override', true);
@@ -153,7 +160,7 @@ export function formatProfile(profile: { height_in: number | null }, weights: We
     // Each row's id, so a specific weigh-in can be targeted with update_weight / remove_weight.
     // Two on one date is the case that needs it, and the case the date cannot express.
     lines.push(`\nWeight log (last ${weights.length}, use the id to edit or remove one):`);
-    for (const e of weights) lines.push(`- \`${e.id}\` ${e.date}: ${e.weight_lbs} lbs${e.source === 'withings' ? ` (scale, ${e.logged_at.slice(11, 16)})` : ''}`);
+    for (const e of weights) lines.push(`- \`${e.id}\` ${e.date}: ${e.weight_lbs} lbs${e.source === 'withings' ? ` (scale, ${e.logged_at.slice(11, 16)})` : ''}${e.counted === false ? ' — not counted in the trend' : ''}`);
   } else {
     lines.push('Weight log: empty');
   }
