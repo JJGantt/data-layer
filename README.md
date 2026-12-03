@@ -647,9 +647,15 @@ through `music_skip()` (migration 00232), which the queue builder weighs. Nothin
   then fails pyatv's connect (`Failed to set up remote control channel`, a mini on a lossy Wi-Fi link):
   the listener opens with `Speakers.open(partial=True)`, so only every speaker failing is a failed
   connect. Commands still open strictly and need every speaker.
-- **Every ~20 minutes a HomePod drops the session** (`lost the connection to <name>: no response to POST
-  /feedback`), each speaker on its own clock, and the reconnect a few seconds later heals it. It is an
-  occurrence with a watch sized for that rate; a rate well above it is a real change. A drop worded
+- **The Pi loses its path to the HomePods for about a minute every ~20 minutes**, in episodes of several
+  hours with quiet days between (`lost the connection to <name>: no response to POST /feedback`, one or
+  both speakers). It is the home network, not the speakers or the listener: in that minute the Pi cannot
+  ping either speaker while it stays on the same access point and the router answers, and the Mac pings
+  both and keeps its own listener's connections the whole time. A reconnect that lands inside the minute
+  fails once (`connecting to the HomePods failed, retrying`) and the next heals it. Both are occurrences
+  with watches sized for an episode; a rate well above it is a real change. The Mac fallback does not
+  cover the gap (it takes over only on a 3-minute-stale beat), so a song change inside it is pieced
+  together from the state the speakers push on reconnect. A drop worded
   `no response to CSeq N (/feedback)` is often preceded by pyatv's `Got response without having a request`
   when the speaker's answer arrives after the timeout; `LateReply` rewrites that line to `a HomePod
   answered a request that had already timed out (…)`, because the raw one carries the response's Date
