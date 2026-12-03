@@ -2,7 +2,7 @@ import { getClient } from './client.js';
 import { now, today, ensureEasternDate } from './helpers.js';
 import { dayOf } from './conversation.js';
 
-export interface WeightEntry { id: number; date: string; weight_lbs: number; logged_at: string; }
+export interface WeightEntry { id: number; date: string; weight_lbs: number; logged_at: string; source?: string; }
 export interface NutritionTargetEntry { id: number; date: string; calories: number; protein_g: number; carbs_g: number; fat_g: number; logged_at: string; override: boolean; }
 
 export async function getProfile(): Promise<{ height_in: number | null; updated: string | null }> {
@@ -153,7 +153,7 @@ export function formatProfile(profile: { height_in: number | null }, weights: We
     // Each row's id, so a specific weigh-in can be targeted with update_weight / remove_weight.
     // Two on one date is the case that needs it, and the case the date cannot express.
     lines.push(`\nWeight log (last ${weights.length}, use the id to edit or remove one):`);
-    for (const e of weights) lines.push(`- \`${e.id}\` ${e.date}: ${e.weight_lbs} lbs`);
+    for (const e of weights) lines.push(`- \`${e.id}\` ${e.date}: ${e.weight_lbs} lbs${e.source === 'withings' ? ` (scale, ${e.logged_at.slice(11, 16)})` : ''}`);
   } else {
     lines.push('Weight log: empty');
   }
