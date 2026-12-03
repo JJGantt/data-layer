@@ -885,6 +885,17 @@ export async function transferSession(ref: string, machine: Machine, show = fals
       const saved = await deadLetter('transfer_session', { session: row.id, target: source, to: machine }, machine, why);
       return { ok: false as const, saved, error: `Nothing was moved: ${why}. The request is saved.` };
     }
+    // A session moving ITSELF is running the very tool call that asked. Closed now, that call is cut off:
+    // Claude Code records the close as the user rejecting it, and the process can run one more turn on
+    // the old machine obeying that. So its host moves it once this turn ends (move_after_turn,
+    // migration 00246), the way a session closing itself is closed (close_after_turn).
+    if (isSelf(row)) {
+      const { error } = await getClient().from('desk_sessions')
+        .update({ move_after_turn: { to: dest, show: show && dest === 'mac', at: new Date().toISOString() } }).eq('id', row.id);
+      if (error) return { ok: false as const, error: `could not mark it to move: ${error.message}` };
+      return { ok: true as const, self: true as const, id: row.id, repo: row.repo, machine: dest, live: true, confirmed: true,
+               rerouted: passed.length ? passed.join(', and ') : null };
+    }
     const id = uuid();
     const r = await settle(id, source, await dispatchConfirmed(id, 'transfer_session',
       { session: row.id, target: source, to: dest, ...(show && dest === 'mac' ? { show: true } : {}) }), deps);

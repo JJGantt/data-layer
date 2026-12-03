@@ -894,6 +894,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const where = `the ${desk.machineName(r.machine)}`;
       const instead = r.rerouted ? ` It went to ${where} instead of the machine asked for, because ${r.rerouted}.` : '';
       const pending = r.confirmed ? '' : ' Its machine took the request but has not confirmed it yet.';
+      // This session asked to move itself: nothing moves until this turn ends.
+      if ('self' in r && r.self) {
+        return text(`This session moves to ${where} as soon as this turn ends, with its whole conversation, and its next turn `
+          + `starts there by itself.${instead} End this turn now: say in one line that you are moving to ${where}, and stop. `
+          + `Do not start anything else here; anything still running on this machine is stopped by the move.`);
+      }
       return text((r.live
         ? `Closing the ${r.repo} session and picking it up on ${where} with its full conversation.`
         : `The machine it was on is not answering, so ${where} is resuming the ${r.repo} session from the mirrored transcript — everything up to its last upload.`)
