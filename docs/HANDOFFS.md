@@ -61,6 +61,10 @@ screenshot. Either way the session takes the screen to his step first (navigates
 knows, clicks through to the payment or the sign-in): he is asked only for what only he holds, a password,
 a code or a decision.
 
+**To do: a live view for `pi-browser` handoffs.** On the Pi he gets screenshots to tap, not a live screen,
+so while he types nothing visibly changes and the handoff reads as broken even when it is working. The
+Mac's live view (status-hub `docs/SCREEN.md`) is the shape it should have. Not started.
+
 "Pull up X" from him is a handoff too: he is rarely at the Mac when he says it, so a page opened there
 with `open` is in front of nobody. claude-config `mac/bin/open-guard` refuses that `open` at the moment
 a session tries it.
