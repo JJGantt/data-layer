@@ -31,9 +31,9 @@ const NORMAL = new Set(['bye', 'stopped', 'disconnected', 'closed']);
  * phone's page while it stays visible; the frozen viewer stops answering, so the helper sees a dead peer
  * and ends the share `failed`. The page measures that freeze itself and, once it thaws, posts it in
  * `phone_stats.frozen_ms` and counts it (status-hub public/screen.js). The viewer can also leave before
- * the connection is up (closed, or the app went to the background): its `bye` travels on the data channel,
- * which is not open yet, so the helper again sees only a dead peer, while the page's report says `why`
- * `closed` or `hidden`. A failure the phone has accounted for either way is counted here rather than
+ * the connection is up (closed, the app went to the background, or the app began recording, which a
+ * connecting share would interrupt): its `bye` travels on the data channel, which is not open yet, so the
+ * helper again sees only a dead peer, while the page's report says `why` `closed`, `hidden` or `recording`. A failure the phone has accounted for either way is counted here rather than
  * raised; one the phone has not reported by then, or reported for any other reason, is an error. The
  * report can only come once the page thaws, so the wait has to outlast the freeze itself: a 60 s freeze
  * posted its report 69 s after the Mac ended the share.
@@ -44,7 +44,7 @@ export function phoneAccounted(stats: unknown): string {
   const s = (stats || {}) as { frozen_ms?: unknown; why?: unknown };
   const f = Number(s.frozen_ms);
   if (Number.isFinite(f) && f > 0) return `the phone's page was frozen ${Math.round(f / 1000)}s`;
-  if (s.why === 'closed' || s.why === 'hidden') return `the phone left before it connected (${s.why})`;
+  if (s.why === 'closed' || s.why === 'hidden' || s.why === 'recording') return `the phone left before it connected (${s.why})`;
   return '';
 }
 
