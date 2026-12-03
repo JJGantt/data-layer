@@ -210,13 +210,13 @@ async function cdpPage(): Promise<WebSocket> {
   return ws;
 }
 
-async function cdp<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+async function cdp<T = any>(method: string, params: Record<string, unknown> = {}, waitMs = 20_000): Promise<T> {
   const ws = await cdpPage();
   try {
     const id = 1;
     ws.send(JSON.stringify({ id, method, params }));
     return await new Promise<T>((ok, bad) => {
-      const t = setTimeout(() => bad(new Error(`${method} got no answer`)), 20_000);
+      const t = setTimeout(() => bad(new Error(`${method} got no answer`)), waitMs);
       ws.on('message', (m) => {
         const msg = JSON.parse(String(m));
         if (msg.id !== id) return;
@@ -275,6 +275,9 @@ export function cdpKey(combo: string): { key: string; code: string; windowsVirtu
   return { key, code, windowsVirtualKeyCode: vk, modifiers, ...(typing ? { text: key } : {}) };
 }
 
+/** How long one screenshot of the Pi's browser may take before it is tried again (see piBrowser `shot`). */
+const CAPTURE_MS = 10_000;
+
 /** Margin around a selector's element, so the field's label and its button come with it. */
 const ELEMENT_MARGIN = 24;
 
@@ -298,12 +301,22 @@ function piBrowser(): Screen {
   }
   return {
     async shot(h) {
-      const f = await framing(h);
-      // The clip is in page coordinates, the framing in the viewport's: offset by the scroll.
-      const { data } = await cdp<{ data: string }>('Page.captureScreenshot', { format: 'png',
-        clip: { x: f.scrollX, y: f.scrollY, width: f.vw, height: f.vh, scale: 1 } });
-      const png = Buffer.from(data, 'base64');
-      return { png, ...pngSize(png), rect: { x: 0, y: 0, w: f.vw, h: f.vh }, focus: f.focus };
+      // A capture sent while the page navigates (a sign-in submitting) can be dropped by Chromium and never
+      // answered. A healthy one takes well under a second, so it is given CAPTURE_MS and tried once more,
+      // framing again, since the page it frames may have changed; both fit inside handoff.ts STEP_MS.
+      for (let attempt = 1; ; attempt++) {
+        const f = await framing(h);
+        try {
+          // The clip is in page coordinates, the framing in the viewport's: offset by the scroll.
+          const { data } = await cdp<{ data: string }>('Page.captureScreenshot', { format: 'png',
+            clip: { x: f.scrollX, y: f.scrollY, width: f.vw, height: f.vh, scale: 1 } }, CAPTURE_MS);
+          const png = Buffer.from(data, 'base64');
+          return { png, ...pngSize(png), rect: { x: 0, y: 0, w: f.vw, h: f.vh }, focus: f.focus };
+        } catch (e: any) {
+          if (attempt > 1 || !/got no answer/.test(e.message)) throw e;
+          console.warn(`[handoff] pi-browser capture got no answer in ${CAPTURE_MS / 1000}s; trying once more`);
+        }
+      }
     },
     async tap(_h, rect, fx, fy, how = {}) {
       const x = rect.x + fx * rect.w, y = rect.y + fy * rect.h;
