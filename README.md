@@ -49,7 +49,7 @@ both call, which is why the MCP and the API can never disagree about what a writ
 | `roomba.ts` | the Roomba i7+ (`roomba`): status, whole-house and room/zone cleans with per-clean passes and edge clean, the saved cleaning preferences, pause/resume/stop/dock/empty, over the robot's LOCAL MQTT (no iRobot cloud). A home-network job (`home_requests` kind `roomba`, below); home-map rooms and zones in table `roomba_rooms`. § The Roomba |
 | `thermostat.ts` | the apartment's thermostat, a meross MTS300 on a heat pump with electric aux heat (`thermostat`): status, mode, setpoints, fan, over LOCAL Matter, with the meross cloud (`merossCloud.ts`) as the route when no machine at home answers. A home-network job (`home_requests` kind `thermostat`); `bin/thermostat` (`thermostatCli.ts`) and `bin/meross-login` (`merossLogin.ts`) are the shell side. § The thermostat |
 | `feeder.ts` | the cat feeder (`feed_cats`, table `feeder_commands`): inserts a feed and awaits the Pi's `petlibro-collector` marking it done or failed. The feeder is LAN-only, so this relay is how a worker off the LAN (Fly) feeds; petlibro-mcp `CLAUDE.md` |
-| `youtube.ts` | public YouTube (`youtube` search / video / related / channel), parsed from the JSON YouTube embeds in its pages |
+| `youtube.ts` | public YouTube (`youtube` search / video / related / channel), parsed from the JSON YouTube embeds in its pages; `transcript` from the player API asked as the Android app (the web player's caption URLs come back empty), and `comments` from the `next` endpoint the watch page scrolls with — neither needs a key |
 | `youtubeApi.ts` | the owner's YouTube account through the YouTube Data API (OAuth): subscriptions, liked, playlists, and the writes — like, subscribe, make and add to playlists (§ YouTube) |
 | `youtubeAccount.ts` | the owner's YouTube account where the API has nothing (`youtube` history / home / subscription_feed / watch_later), signed in with a browser's cookies: the Pi's automation browser, or the Mac's on-demand one; also the fallback for the API's reads |
 | `ytParse.ts` | YouTube's renderer JSON, old and new shapes, flattened to rows; shared by the two above |
@@ -597,6 +597,9 @@ redirect on loopback and writes `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `Y
 to `.env`. Those three live in `.env` on the Mac and as Fly secrets on `jared-voice-worker`; the Pi's
 `.env` needs them copied in once it is back on the network. Quota is 10,000 units a day; a read costs 1,
 a write 50.
+
+`comments` does not use the Data API: `commentThreads` needs the `youtube.force-ssl` scope, which this
+grant does not have, so it reads the watch page's own `next` endpoint (`youtube.ts`) with no grant at all.
 
 ## Apple Music
 

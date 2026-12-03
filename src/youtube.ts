@@ -4,9 +4,12 @@
 // description, chapters or a real video id; parsing that JSON does, with no API key. Works from the
 // Mac, the Pi and Fly alike. The owner's own account (history, recommendations) is youtubeAccount.ts.
 //
-// Transcripts are NOT available this way: the caption URLs in the player response return an empty
-// body, and the transcript endpoint answers FAILED_PRECONDITION, because both now want a token only a
-// real browser's player mints.
+// Transcripts come from the player API asked as the Android app (`transcript`): the caption URLs in
+// the WEB player response return an empty body and the web transcript endpoint answers
+// FAILED_PRECONDITION, because both want a token only a real browser's player mints, while the
+// ANDROID client's caption URLs answer with the timed text, auto-generated tracks included.
+// Comments (`comments`) come from the `next` endpoint the watch page itself calls as it scrolls; the
+// Data API's commentThreads would need the force-ssl OAuth scope, which the account grant lacks.
 import { find, items, render, txt } from './ytParse.js';
 
 const HEADERS = {
@@ -90,4 +93,124 @@ export async function channel(channel: string, limit?: number): Promise<string> 
   const desc = data?.metadata?.channelMetadataRenderer?.description;
   return [`${name || path}${desc ? `\n${desc.slice(0, 400)}` : ''}`, '', 'Newest uploads:',
     render(items(data).filter((it) => it.kind === 'video').slice(0, clamp(limit, 15)))].join('\n');
+}
+
+const ANDROID = { clientName: 'ANDROID', clientVersion: '20.10.38', androidSdkVersion: 34, hl: 'en' };
+
+const unescape = (s: string) => s.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+
+/** Caption cues (seconds, text) out of YouTube's timedtext XML. The text is escaped twice. */
+export function cues(xml: string): { start: number; text: string }[] {
+  return [...xml.matchAll(/<text start="([\d.]+)"[^>]*>([\s\S]*?)<\/text>/g)]
+    .map((m) => ({ start: Number(m[1]), text: unescape(unescape(m[2])).replace(/\s+/g, ' ').trim() }))
+    .filter((c) => c.text);
+}
+
+/** Cues joined into timestamped lines: a new line at every speaker change (auto captions mark one
+ *  with `>>`) and otherwise every ~20 seconds, so a 70-minute video is a few hundred lines, not 2,400. */
+export function lines(cs: { start: number; text: string }[]): { start: number; text: string }[] {
+  const out: { start: number; text: string }[] = [];
+  for (const c of cs) {
+    const last = out[out.length - 1];
+    if (last && !c.text.startsWith('>>') && c.start - last.start < 20) last.text += ' ' + c.text;
+    else out.push({ ...c });
+  }
+  return out;
+}
+
+/** A video's captions as timestamped lines: the manual track in `lang` when there is one, else the
+ *  auto-generated one. `query` keeps only the lines containing it, each with a line either side. */
+export async function transcript(id: string, lang = 'en', query?: string): Promise<string> {
+  const v = videoId(id);
+  if (!v) return `Not a YouTube video id or URL: ${id}`;
+  const r = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'User-Agent': 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip' },
+    body: JSON.stringify({ context: { client: ANDROID }, videoId: v }),
+  });
+  if (!r.ok) throw new Error(`YouTube player API answered ${r.status} for ${v}`);
+  const player: any = await r.json();
+  const status = player.playabilityStatus?.status;
+  if (status !== 'OK') throw new Error(`YouTube will not play ${v} to the Android client: ${status} ${player.playabilityStatus?.reason || ''}`.trim());
+  const tracks: any[] = player.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
+  if (!tracks.length) return `${v} has no captions, manual or auto-generated.`;
+  const want = lang.toLowerCase();
+  const track = tracks.find((t) => t.languageCode === want && t.kind !== 'asr') || tracks.find((t) => t.languageCode === want);
+  const label = (t: any) => `${t.languageCode}${t.kind === 'asr' ? ' (auto)' : ''}`;
+  if (!track) return `${v} has no ${lang} captions. Tracks: ${tracks.map(label).join(', ')}`;
+  const xml = await (await fetch(String(track.baseUrl).replace(/&fmt=[^&]*/, ''))).text();
+  const ls = lines(cues(xml));
+  if (!ls.length) throw new Error(`the ${label(track)} caption track of ${v} came back empty (${xml.length} bytes)`);
+  const at = (l: { start: number; text: string }) => `${clock(Math.floor(l.start))} ${l.text}`;
+  const head = `${player.videoDetails?.title || v} | captions ${label(track)}${track.kind === 'asr' ? ': machine-transcribed, so names and words can be wrong, and `>>` marks a change of speaker without saying who' : ''}`;
+  if (!query) return `${head}\n\n${ls.map(at).join('\n')}`;
+  const q = query.toLowerCase();
+  const keep = new Set<number>();
+  ls.forEach((l, i) => { if (l.text.toLowerCase().includes(q)) [i - 1, i, i + 1].forEach((j) => j >= 0 && j < ls.length && keep.add(j)); });
+  if (!keep.size) return `${head}\n\nNo line contains "${query}".`;
+  let prev = -2;
+  const out = [...keep].sort((a, b) => a - b).map((i) => { const s = (i > prev + 1 ? '…\n' : '') + at(ls[i]); prev = i; return s; });
+  return `${head}\n\nLines containing "${query}", with one either side:\n${out.join('\n')}`;
+}
+
+const WEB = { clientName: 'WEB', clientVersion: '2.20251120.01.00', hl: 'en', gl: 'US' };
+
+async function next(body: object): Promise<any> {
+  const r = await fetch('https://www.youtube.com/youtubei/v1/next?prettyPrint=false', {
+    method: 'POST', headers: { ...HEADERS, 'Content-Type': 'application/json' }, body: JSON.stringify({ context: { client: WEB }, ...body }),
+  });
+  if (!r.ok) throw new Error(`YouTube next answered ${r.status}`);
+  return r.json();
+}
+
+const token = (o: any): string | undefined => { for (const x of find(o, 'continuationCommand')) return x.token; };
+
+type Comment = { id: string; author: string; text: string; likes: string; when: string; replies: number };
+
+/** One page of comments: each comment's text lives in a `commentEntityPayload` mutation, keyed by
+ *  comment id, and the renderers (in order) only point at it. */
+function commentPage(j: any): { comments: Comment[]; repliesToken: Map<string, string>; more?: string } {
+  const ents = new Map<string, any>();
+  for (const m of j?.frameworkUpdates?.entityBatchUpdate?.mutations || [])
+    if (m.payload?.commentEntityPayload) ents.set(m.payload.commentEntityPayload.properties.commentId, m.payload.commentEntityPayload);
+  const items: any[] = (j?.onResponseReceivedEndpoints || []).flatMap((e: any) =>
+    (e.reloadContinuationItemsCommand || e.appendContinuationItemsAction)?.continuationItems || []);
+  const comments: Comment[] = [], repliesToken = new Map<string, string>();
+  let more: string | undefined;
+  for (const it of items) {
+    if (it.continuationItemRenderer) { more = token(it.continuationItemRenderer); continue; }
+    const vm = it.commentThreadRenderer?.commentViewModel?.commentViewModel || it.commentViewModel;
+    const e = vm && ents.get(vm.commentId);
+    if (!e) continue;
+    comments.push({ id: vm.commentId, author: e.author?.displayName || '?', text: e.properties?.content?.content || '',
+      likes: String(e.toolbar?.likeCountNotliked || '').trim() || '0', when: e.properties?.publishedTime || '', replies: Number(e.toolbar?.replyCount || 0) });
+    const rt = token(it.commentThreadRenderer?.replies);
+    if (rt) repliesToken.set(vm.commentId, rt);
+  }
+  return { comments, repliesToken, more };
+}
+
+/** A video's top comments, YouTube's own "Top" order, each with the first page of its replies. */
+export async function comments(id: string, limit?: number): Promise<string> {
+  const v = videoId(id);
+  if (!v) return `Not a YouTube video id or URL: ${id}`;
+  const want = Math.max(1, Math.min(200, Math.round(limit || 30)));
+  const section = [...find(await next({ videoId: v }), 'itemSectionRenderer')].find((s: any) => s.sectionIdentifier === 'comment-item-section');
+  let tok = token(section);
+  if (!tok) return `No comments on ${v} (comments are off, or YouTube showed none).`;
+  const threads: Comment[] = [], replyTok = new Map<string, string>();
+  while (tok && threads.length < want) {
+    const p = commentPage(await next({ continuation: tok }));
+    threads.push(...p.comments); p.repliesToken.forEach((t, k) => replyTok.set(k, t));
+    tok = p.comments.length ? p.more : undefined;
+  }
+  const shown = threads.slice(0, want);
+  const replies = await Promise.all(shown.map(async (t) => {
+    const rt = replyTok.get(t.id);
+    return rt ? commentPage(await next({ continuation: rt })).comments : [];
+  }));
+  const one = (c: Comment, pad = '') => `${pad}${c.author} | ${c.likes} likes | ${c.when}\n${pad}${c.text.replace(/\n+/g, `\n${pad}`)}`;
+  return `Top ${shown.length} comments on ${v}, in YouTube's order:\n\n` + shown.map((t, i) => [one(t),
+    ...replies[i].map((r) => one(r, '    ↳ ')),
+    t.replies > replies[i].length ? `    (${t.replies - replies[i].length} more replies not shown)` : ''].filter(Boolean).join('\n')).join('\n\n');
 }
