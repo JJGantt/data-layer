@@ -1,0 +1,3 @@
+bleak==1.1.1
+dbus-fast==2.44.3
+ops-report @ https://github.com/JJGantt/ops-report/archive/refs/tags/v1.2.0.tar.gz

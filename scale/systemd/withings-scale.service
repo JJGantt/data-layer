@@ -1,0 +1,21 @@
+# The Withings Body scale over Bluetooth Classic: each weigh-in into weight_log (data-layer README,
+# The Withings scale). Needs ~/data-layer/scale/.venv (pip install -r requirements.txt),
+# ~/.config/withings/scale.json (fetch_kl.py) and a bond (pair.py). Install: sudo cp
+# scale/systemd/withings-scale.service /etc/systemd/system/ && sudo systemctl daemon-reload &&
+# sudo systemctl enable --now withings-scale
+[Unit]
+Description=Withings Body scale over Bluetooth into weight_log
+After=network-online.target bluetooth.target
+Wants=network-online.target bluetooth.target
+
+[Service]
+Type=simple
+User=jaredgantt
+WorkingDirectory=/home/jaredgantt/data-layer/scale
+Environment=OPS_MACHINE=pi
+ExecStart=/home/jaredgantt/data-layer/scale/.venv/bin/python -I /home/jaredgantt/data-layer/scale/bridge.py
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

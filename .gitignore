@@ -6,6 +6,7 @@ supabase/.temp/
 hands/bin/
 hands/vendor/
 door/.venv/
+scale/.venv/
 door/bin/
 homepods/.venv/
 __pycache__/

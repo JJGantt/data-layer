@@ -855,6 +855,34 @@ stays in case SwitchBot starts delivering.
 `bin/switchbot-webhook` registers the hub URL with SwitchBot (replacing any other) and checks
 SwitchBot reports it back. Rerun it whenever `SWITCHBOT_WEBHOOK_TOKEN` or the hub's address changes.
 
+## The Withings scale
+
+The Withings Body (WBS06) is read over Bluetooth by the Pi, with no Withings cloud: Withings charges a
+membership (Withings+) for sending readings to any other app or to Apple Health on accounts and devices
+from 13 October 2026, and the hub's cloud path (status-hub `routes/withings.js`, docs/HEALTH.md) sits idle
+behind it.
+
+    weigh-in ─▶ scale opens Bluetooth Classic RFCOMM to its bonded host ─▶ BlueZ Profile1 ─▶ scale/bridge.py ─▶ weight_log
+
+- `scale/bridge.py` (unit `withings-scale`) registers the scale's two RFCOMM service UUIDs with BlueZ and
+  waits. On each connection the WPP session proves both sides know the scale's key (`kl`) and reads every
+  measurement the scale holds; weights are written with `source = 'withings'` and `external_id =
+  wbs06:<user>:<epoch>`, unique, so the readings the scale resends on every connection land once (no
+  SYNC_OK is sent, so the scale keeps them). Readings from before `since` in the config, and readings the
+  scale could not attribute to a user (user 0, logged as a warning), are never written.
+- `scale/withings_local/` is the protocol code vendored from github.com/pierosavi/withings-local (MIT;
+  `UPSTREAM` has the commit). `pairing.py`'s exceptions are inlined; nothing else is changed.
+- Setup, once: the scale in Bluetooth mode (Withings app, scale page, Wi-Fi configuration, hold the
+  scale's button 3 s, Other options, I don't have a Wi-Fi); `fetch_kl.py` (his Withings email and password,
+  sent only to Withings) writes `~/.config/withings/scale.json` with `since` = now; `sudo
+  .venv/bin/python -I pair.py` while the scale's button is held 3 s. A battery change can lose the bond:
+  run `pair.py` again.
+- Range is a few meters, and only the Pi can hold the bond, so the scale has no fallback machine. If the
+  phone's Withings app reaches the scale first it uploads the readings and clears them from the scale, and
+  the Pi misses that weigh-in.
+- Cost on the Pi: about 27 MB resident at start, idle between weigh-ins.
+- Tests: `scale/.venv/bin/python -I scale/test_bridge.py`.
+
 ## Migrations
 
 Numbered SQL in `supabase/migrations/`, applied with `./migrate.sh` from whichever machine wrote them
