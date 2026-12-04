@@ -248,8 +248,16 @@ id = its BLID), reads the state it pushes on connect, publishes to `cmd`, then w
 `cleanMissionStatus` to show the effect: a command that is published but never takes effect is an
 error, not a success. Nothing stays connected between requests.
 
-`dock` during a running or paused clean is acknowledged by the robot and ignored, so the tool sends
-`stop` first, waits for the robot to report it stopped, then sends `dock`.
+`dock` during a running clean is acknowledged by the robot and ignored, so the tool sends `pause`
+first, waits for the robot to report it paused (phase `stop`, cycle still `clean`), then sends `dock`
+(the order Home Assistant's integration uses). Docked from a paused clean, the robot drives home on its
+map with the clean mission still open (measured once: on the base 40 s after `dock`, recalled 80 s into
+a whole-house clean). Never `stop` first: `stop` ends the mission, and a `dock` after it starts a
+dock-only mission (cycle `dock`) in which the robot searches for the base rather than navigating to it,
+racing around for minutes without getting there.
+
+The robot accepts one local MQTT connection at a time and refuses a second (`ECONNREFUSED`), so
+nothing may stay connected to it: a held connection locks every other request out.
 
 Each machine that answers needs `ROOMBA_IP`, `ROOMBA_BLID` and `ROOMBA_PASSWORD` in its
 `data-layer/.env`. The IP is DHCP; when it stops answering, the robot is found again by its UDP

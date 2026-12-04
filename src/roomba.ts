@@ -254,10 +254,10 @@ export async function roomba(op: Op, args: Record<string, any> = {}): Promise<st
       case 'resume': return await command(c, 'resume');
       case 'stop': return await command(c, 'stop');
       case 'dock': {
-        // The robot acknowledges `dock` during a running or paused clean and ignores it, so the clean
-        // is ended first; from `stop` the dock takes.
-        const phase = c.state.cleanMissionStatus?.phase;
-        if (phase === 'run' || phase === 'pause') await command(c, 'stop', {}, (m) => m.phase === 'stop');
+        // Mid-clean the robot ignores `dock`; paused, it takes it and drives home on the map with the
+        // clean mission still open (cycle stays `clean`). Never `stop` first: that ends the mission, and
+        // the dock that follows is a dock-only mission (cycle `dock`) that wanders looking for the base.
+        if (c.state.cleanMissionStatus?.phase === 'run') await command(c, 'pause');
         return await command(c, 'dock');
       }
       case 'empty_bin': return await command(c, 'evac');
