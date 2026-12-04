@@ -689,6 +689,8 @@ The whole queue is drawn before it is played (a 50-song draw takes up to about 2
 and inserting the rest behind it would be faster, but after any `add` (`InsertIntoPlaybackQueue`) the
 HomePod accepts every later `SetPlaybackQueue` and starts none of them until it is restarted (§ The
 HomePods). With `add` (`next` or `end`) the songs go into the queue already playing through homepods `add`: 15 unless `length` says otherwise, drawn without any song still to come in it (`exclude` in `assemble`), and played as a new queue when nothing is queued.
+A starting volume (`level` or `value`) goes into that play, which sets it before the queue starts (§ The
+HomePods, Volume levels); with an `add` to music already playing it is set before the songs are added.
 
 What it reads, all in Supabase:
 

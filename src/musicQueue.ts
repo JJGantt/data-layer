@@ -358,6 +358,9 @@ export const ADD_LENGTH = 15;
 export async function play(a: Record<string, any>): Promise<string> {
   const t = Date.now();
   const add = a.add === 'next' || a.add === 'end' ? a.add as 'next' | 'end' : null;
+  // The starting volume goes into the play itself, which sets it before the queue starts, never in a
+  // `volume` call after it: the music would be heard at the old level first.
+  const vol = { level: a.level, value: a.value };
   const req = { mode: a.mode, song_id: a.song_id, artist_id: a.artist_id };
   const why = (songs: Song[]) => songs.map((s) => ({ mode: a.mode, ...s.why, rank: s.rank, favorite: s.favorite, skips: s.skips }));
   const listed = (songs: Song[]) => songs.map((s, i) => `${i + 1}. ${s.artist} — ${s.name}`).join('\n');
@@ -367,15 +370,17 @@ export async function play(a: Record<string, any>): Promise<string> {
     if (!songs.length) throw new Error(`the ${a.mode} queue came out empty`);
     const head = `Queue (${songs.length} songs, ${note}), built in ${((Date.now() - t) / 1000).toFixed(1)}s:\n${listed(songs)}`;
     if (a.dry_run) return head;
+    // A volume asked for with an addition is set first: the music playing goes on at that level.
+    if (a.level != null || a.value != null) await homepods.homepods('volume', { speakers: a.speakers, ...vol });
     const state = await homepods.homepods('add', { song_ids: songs.map((s) => s.id), speakers: a.speakers, where: add, why: why(songs) });
     if (!state.startsWith(homepods.NOTHING_QUEUED)) return `${state}\n\n${head.replace(/^Queue/, `Added ${add === 'next' ? 'to play next' : 'to the end'}`)}`;
-    const played = await homepods.homepods('play', { song_ids: songs.map((s) => s.id), speakers: a.speakers, value: a.value, why: why(songs) });
+    const played = await homepods.homepods('play', { song_ids: songs.map((s) => s.id), speakers: a.speakers, ...vol, why: why(songs) });
     return `${played}\n\n${head}`;
   }
   // Not "fast first song" (one song, then the rest inserted behind it): after an InsertIntoPlaybackQueue
   // the HomePod accepts every later SetPlaybackQueue and starts none of them until it is restarted.
   const { songs, note } = await build({ ...req, length: a.length });
   if (!songs.length) throw new Error(`the ${a.mode} queue came out empty`);
-  const state = await homepods.homepods('play', { song_ids: songs.map((s) => s.id), speakers: a.speakers, value: a.value, why: why(songs) });
+  const state = await homepods.homepods('play', { song_ids: songs.map((s) => s.id), speakers: a.speakers, ...vol, why: why(songs) });
   return `${state}\n\nQueue (${songs.length} songs, ${note}), built in ${((Date.now() - t) / 1000).toFixed(1)}s:\n${listed(songs)}`;
 }
