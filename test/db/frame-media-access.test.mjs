@@ -1,4 +1,4 @@
-// Who may read the family frame's photos (migration 00240). A frame signs in as a Supabase Auth user
+// Who may read the Non-Local Frame's photos (migration 00240). A frame signs in as a Supabase Auth user
 // whose app_metadata.role is 'frame'; email sign-up is open on this project, so any other signed-in
 // user, and anon, must see nothing. A frame sees only finished photos.
 import { test, describe } from 'node:test';
