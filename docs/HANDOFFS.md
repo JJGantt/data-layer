@@ -92,8 +92,10 @@ timer is held in memory per drive and re-armed at start.
 
 **An ask nobody touches is reported.** `HANDOFF_STALE_MS` (3 h) after its last activity, an ask still open
 or queued is reported to the responder as an error, once (`checkStale`): never expiring means one whose
-step he did some other way would otherwise wait forever and come back to his phone. The incident agent
-looks at it, and tunes the threshold if it turns out to be noise.
+step he did some other way would otherwise wait forever and come back to his phone. The timer is held in
+memory and re-armed at start, so after a restart an ask that went stale before the process started is
+reported again as an occurrence, not an error: it stays counted without a fresh incident each restart.
+The incident agent looks at it, and tunes the threshold if it turns out to be noise.
 
 **A session has one ask open at a time.** A new `request_handoff` from a session cancels its earlier asks
 still open (`superseded: …`), and `drive_screen` `open` cancels its asks on that target: he answered the

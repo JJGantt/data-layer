@@ -409,8 +409,12 @@ async function expire(handoff: string): Promise<void> {
 // Mac, on another device) and whose session never closed it would otherwise wait forever and come back to
 // his phone the next time the screen frees up. STALE_MS after its last activity, an ask still open or
 // queued is reported as an error, once; the incident agent decides whether it is still needed. Held in
-// memory per ask and re-armed at start, like the drive expiry: the clock is the event.
+// memory per ask and re-armed at start, like the drive expiry: the clock is the event. Re-arming finds
+// an ask that went stale before this process started, which the process running then already reported
+// as an error: that repeat is an occurrence, so a restart does not open a fresh incident for the same
+// ask while it stays counted.
 const STALE_MS = Number(process.env.HANDOFF_STALE_MS || 3 * 60 * 60_000);
+const STARTED = Date.now();
 const staleTimers = new Map<string, NodeJS.Timeout>();
 function watchStale(handoff: string, last = Date.now()): void {
   clearTimeout(staleTimers.get(handoff));
@@ -423,7 +427,8 @@ async function checkStale(handoff: string): Promise<void> {
   if (!r || r.driver || !['open', 'queued'].includes(r.status)) return;
   const last = await lastActivity(handoff, r.created_at, r.active_at);
   if (Date.now() - last < STALE_MS) { watchStale(handoff, last); return; }
-  console.error(`[handoff] an ask has waited ${Math.round((Date.now() - last) / 3_600_000)} h untouched (${r.status}); `
+  (last + STALE_MS < STARTED ? console.warn : console.error)(
+    `[handoff] an ask has waited ${Math.round((Date.now() - last) / 3_600_000)} h untouched (${r.status}); `
     + `its step may be done or no longer needed\nhandoff ${r.id}, session ${r.session}, note ${JSON.stringify(r.note)}`);
 }
 
