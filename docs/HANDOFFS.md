@@ -84,9 +84,10 @@ dies with the agent), so restart it with `bin/restart-handoff-agent`, which wait
 touching never holds the screen: a newer ask on the same screen puts it back in the queue (`takeFront`).
 Ending it on a timer, or waking its session to say so, makes the session ask again while he is away, each
 turn re-reading its whole conversation. **A drive expires** (a session's own screen, `drive_screen`),
-silently, 30 minutes (`HANDOFF_EXPIRE_MS`) after its last activity: when it opened, its last action, or
+30 minutes (`HANDOFF_EXPIRE_MS`) after its last activity: when it opened, its last action, or
 his last input through a screen share of the Mac (`active_at`, which the screen agent writes and counts
-in `taps` / `typed`). A session that dies mid-drive otherwise leaves it open with nobody behind it.
+in `taps` / `typed`). A session that dies mid-drive otherwise leaves it open with nobody behind it. The expiry counts an
+occurrence (`[handoff] <id> expired: a drive untouched for N min`) and tells the session.
 Screenshots are not activity, so the fresh ones taken at start never keep a forgotten drive alive. The
 timer is held in memory per drive and re-armed at start.
 
