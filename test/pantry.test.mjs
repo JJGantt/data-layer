@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { servingsFor, labelIngredient, classify, pantryPatch, HOME_RADIUS_M } from '../dist/pantry.js';
+import { servingsFor, labelIngredient, acceptedUnits, itemLine, classify, pantryPatch, HOME_RADIUS_M } from '../dist/pantry.js';
 import { pickFixAt } from '../dist/location.js';
 
 const yumYum = { id: 1, product: "Terry Ho's Reduced Calorie Yum Yum Sauce", serving_amount: 2, serving_unit: 'tbsp', serving_g: 30,
@@ -19,6 +19,22 @@ test('a portion converts to label servings by unit kind', () => {
   assert.equal(servingsFor(bagel, 2, ''), 2, 'a bare count against a counted serving');
   assert.equal(servingsFor(bagel, 1, 'cup'), null, 'volume against a count cannot be related');
   assert.equal(servingsFor({ ...yumYum, serving_g: null }, 30, 'g'), null, 'no weight printed: grams cannot be related');
+});
+
+test('each item states the units it accepts, and those are exactly the ones that convert', () => {
+  const milk = { id: 21, names: ['milk'], product: 'Great Value Fat-Free Milk', serving_amount: 1, serving_unit: 'cup', serving_g: null,
+    calories: 90, protein_g: 8, carbs_g: 13, fat_g: 0, produce_type: null };
+  const oats = { ...yumYum, serving_amount: 40, serving_unit: 'g', serving_g: 40 };
+  for (const [item, ok, bad] of [[milk, ['ml', 'cup', 'serving'], ['g']], [yumYum, ['tsp', 'g', 'serving'], ['']], [bagel, ['bagel', 'g', 'serving'], ['cup']], [oats, ['g', 'oz', 'serving'], ['cup']]]) {
+    const text = acceptedUnits(item);
+    for (const u of ok) assert.notEqual(servingsFor(item, 1, u), null, `${item.product}: ${u} converts`);
+    for (const u of bad) assert.equal(servingsFor(item, 1, u), null, `${item.product}: ${u} does not`);
+    const claimsGrams = !/NOT grams/.test(text) && /grams|a weight/.test(text);
+    assert.equal(claimsGrams, servingsFor(item, 1, 'g') != null, `${item.product}: '${text}' offers grams only when grams convert`);
+  }
+  assert.match(acceptedUnits(milk), /NOT grams/);
+  assert.match(itemLine({ ...milk, retailer: null, notes: null, retired_at: null }), /amounts in: .*NOT grams/);
+  assert.throws(() => labelIngredient(milk, 321, 'g'), /accepts a volume .*NOT grams/);
 });
 
 test('the logged ingredient carries label macros scaled to the portion', () => {

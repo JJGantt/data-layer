@@ -52,7 +52,7 @@ const PRODUCE_TYPE_DESC = "Set ONLY for fruits and vegetables; pick exactly one,
 // The pantry (pantry.ts): the branded products he owns, with label nutrition. Every tool that writes
 // food carries this, because the location rule lives in get_pantry's answer and nowhere else.
 const PANTRY_NOTE = "PANTRY: he keeps a pantry of the specific branded products he owns. Whenever the food includes anything packaged or store-bought — a sauce, tofu, bread, cereal, yogurt, milk, a frozen food — call get_pantry FIRST (with `at` when he ate it earlier than now) and do what it says: at home, a food of his named without a brand IS his pantry product, sent as an ingredient carrying its `pantry_id` with amount and unit and NO macros, which the server fills from the label; away from home, a generic estimate unless he named the brand. ";
-const PANTRY_ID_PROP = { type: 'number', description: "A pantry item's id from get_pantry, when this ingredient is that product. Send it with amount + unit (the label's unit, another unit of the same kind, grams, or 'serving') and leave food and the macros out: the server fills them from the label." };
+const PANTRY_ID_PROP = { type: 'number', description: "A pantry item's id from get_pantry, when this ingredient is that product. Send it with amount + unit, in one of the units get_pantry lists for that item under 'amounts in' (grams only where it lists them; for a liquid weighed in grams whose label is a volume, convert to ml yourself first) and leave food and the macros out: the server fills them from the label." };
 
 const server = new Server({ name: 'data', version: '2.0.0' }, { capabilities: { tools: { listChanged: true } } });
 

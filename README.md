@@ -536,7 +536,10 @@ replay would skip and so silently score at nothing. `lists.checkCompletedAt` dec
 prints a weight). A food-writing tool (log, stage, both edits, `save_recipe`) takes an ingredient as
 `pantry_id` + amount + unit, and `applyPantry` replaces it with the label macros scaled to that portion:
 the label's own unit, any volume to a volume label, any weight to a weight label or through `serving_g`,
-or `serving`. Units that cannot be related are refused rather than given an invented density.
+or `serving`. Units that cannot be related are refused rather than given an invented density. Each
+`get_pantry` line states the units its item accepts (`amounts in: …`, from `acceptedUnits`, which the
+refusal also quotes), so a liquid he weighs in grams against a volume-only label (milk) is converted by
+the model before its first call instead of after a refusal.
 
 The brands apply only AT HOME. `get_pantry` answers with whether he was home at the moment he ate (`at`,
 else now): the last location fix at or before it (`location.fixAt`), home within `HOME_RADIUS_M` of the

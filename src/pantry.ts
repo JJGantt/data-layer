@@ -67,14 +67,26 @@ export function servingsFor(item: Pick<PantryItem, 'serving_amount' | 'serving_u
   return null;
 }
 
+/** The units servingsFor can relate to this row's label, in words a caller can act on. */
+export function acceptedUnits(item: Pick<PantryItem, 'serving_unit' | 'serving_g'>): string {
+  const su = normUnit(item.serving_unit);
+  const parts: string[] = [];
+  if (VOLUME_TSP[su]) parts.push('a volume (tsp, tbsp, cup, fl oz, ml)');
+  else if (MASS_G[su]) parts.push('a weight (g, oz, lb, kg)');
+  else parts.push(su ? `${item.serving_unit}` : 'a bare count');
+  if (item.serving_g && !MASS_G[su]) parts.push('grams');
+  parts.push("'serving'");
+  const noGrams = !MASS_G[su] && !item.serving_g ? '; NOT grams (the label prints no gram weight)' : '';
+  return `${parts.join(', ')}${noGrams}`;
+}
+
 /** One logged ingredient built from a pantry row's label, scaled to the portion eaten. */
 export function labelIngredient(item: PantryItem, amount: number, unit: string): Record<string, unknown> {
   if (!isFiniteNumber(amount) || amount <= 0) throw new ValidationError(`pantry #${item.id} (${item.product}): give a positive numeric 'amount'.`);
   const f = servingsFor(item, amount, unit);
   if (f == null) {
     throw new ValidationError(`pantry #${item.id} (${item.product}): can't convert '${unit || '(no unit)'}' to its label serving of ` +
-      `${servingText(item)}. Give the amount in ${item.serving_unit}${item.serving_g ? ', grams' : ''}, another ` +
-      `${VOLUME_TSP[normUnit(item.serving_unit)] ? 'volume (tsp, tbsp, cup, fl oz, ml)' : 'unit of the same kind'}, or 'serving'.`);
+      `${servingText(item)}. It accepts ${acceptedUnits(item)}.`);
   }
   const out: Record<string, unknown> = {
     food: item.product, amount, unit: (unit || '').trim(),
@@ -145,7 +157,8 @@ export function itemLine(i: PantryItem): string {
   const src = i.retailer ? ` · ${i.retailer}${i.item_id ? ` ${i.item_id}` : ''}` : '';
   const retired = i.retired_at ? ` · RETIRED ${i.retired_at.slice(0, 10)}${i.replaced_by ? ` → #${i.replaced_by}` : ''}` : '';
   return `  #${i.id}  ${i.names.join(' / ')} — ${i.product} · per ${servingText(i)}: ${Number(i.calories)} cal, ` +
-    `${Number(i.protein_g)}P/${Number(i.carbs_g)}C/${Number(i.fat_g)}F${i.produce_type ? ` · ${i.produce_type}` : ''}${src}` +
+    `${Number(i.protein_g)}P/${Number(i.carbs_g)}C/${Number(i.fat_g)}F${i.produce_type ? ` · ${i.produce_type}` : ''}` +
+    ` · amounts in: ${acceptedUnits(i)}${src}` +
     `${i.notes ? ` · ${i.notes}` : ''}${retired}`;
 }
 
