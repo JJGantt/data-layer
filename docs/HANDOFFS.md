@@ -166,7 +166,9 @@ expires after 30 minutes untouched). The differences from `request_handoff`:
 - **Jared is pushed but not asked.** The hub sends the usual handoff push, so he sees a session working
   that screen and can watch it; its note says what the session is doing. Nothing waits on him.
 - **A session ends its own handoff when it can see the step is done** (`drive_screen` `close` with the
-  handoff's id; `look` too, for any handoff whose `session` is the caller's). It is told when to look: each
+  handoff's id; `look` too, for any handoff whose `session` is the caller's). Ownership is by conversation
+  (`ownsHandoff`): an ask raised before a resume, eviction or transfer is still the session's, though its
+  `HUB_SESSION_ID` changed. It is told when to look: each
   time his input on an open ask (tap screen or live share) goes quiet for 5 s, the agent sends it one
   `[Handoff <id>]` message (`nudge`, `activityMessage`), so a typed code or a page that moves on is seen
   without him pressing Done or saying so. A shell `until` loop on the Mac's Chrome tabs is no substitute:

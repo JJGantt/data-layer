@@ -362,6 +362,22 @@ function within<T>(p: Promise<T>, what: string): Promise<T> {
     .finally(() => clearTimeout(t));
 }
 
+/**
+ * Whether the calling session may look at or close a handoff it gave him. Ownership is by CONVERSATION, not by
+ * desk row: a resume, an eviction or a transfer gives the same conversation a new `HUB_SESSION_ID`, and an ask
+ * raised under the old one must stay closable by the session that raised it, or it waits on his phone for a
+ * step already done. `rows` are the desk_sessions rows of the handoff's session and the caller.
+ */
+export function ownsHandoff(op: string, handoffSession: string | null | undefined, callerSession: string | undefined,
+  rows: { id: string; claude_session_id: string | null }[]): boolean {
+  if (op !== 'close' && op !== 'look') return false;
+  if (!handoffSession || !callerSession) return false;
+  if (handoffSession === callerSession) return true;
+  const conv = (id: string) => rows.find((r) => r.id === id)?.claude_session_id || null;
+  const a = conv(handoffSession), b = conv(callerSession);
+  return !!a && a === b;
+}
+
 export async function driveScreen(op: DriveOp, a: { id?: string; target?: string; app?: string; x?: number; y?: number;
   x2?: number; y2?: number; direction?: string; amount?: number; modifiers?: string[]; text?: string; key?: string; note?: string }): Promise<Shot> {
   if (!(DRIVE_OPS as readonly string[]).includes(op)) throw new ValidationError(`op must be one of ${DRIVE_OPS.join(', ')}`);
@@ -383,7 +399,14 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
   if (error || !h) throw new ValidationError(`no handoff ${a.id}`);
   // A handoff this session gave him can be looked at and ended by it too: when the session can see the step
   // is done (a file written, a page moved on), it closes the handoff rather than asking him to press Done.
-  const ownHandoff = (op === 'close' || op === 'look') && !!h.session && h.session === process.env.HUB_SESSION_ID;
+  const sid = process.env.HUB_SESSION_ID;
+  let rows: { id: string; claude_session_id: string | null }[] = [];
+  if ((op === 'close' || op === 'look') && h.session && sid && h.session !== sid) {
+    const { data, error: rerr } = await getClient().from('desk_sessions').select('id,claude_session_id').in('id', [h.session, sid]);
+    if (rerr) console.error(`[handoff] reading the sessions of ${h.id}: ${rerr.message}`);
+    rows = data || [];
+  }
+  const ownHandoff = ownsHandoff(op, h.session, sid, rows);
   if (h.driver !== 'session' && !ownHandoff) throw new ValidationError(`handoff ${a.id} was handed to Jared; drive only a screen you opened with drive_screen`);
   if (['done', 'cancelled', 'failed'].includes(h.status)) throw new ValidationError(`handoff ${a.id} has already ended (${h.status}); open a new one`);
   const row: Record<string, unknown> = { handoff: h.id, target: h.target, seq: h.seq, full: true, source: 'session' };

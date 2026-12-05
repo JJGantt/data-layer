@@ -2,7 +2,7 @@
 // turns it into DevTools input (src/handoffAgent.ts cdpKey, scrollDelta).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeKey, actionRow } from '../dist/handoff.js';
+import { normalizeKey, actionRow, ownsHandoff } from '../dist/handoff.js';
 import { cdpKey, scrollDelta } from '../dist/handoffAgent.js';
 
 describe('normalizeKey', () => {
@@ -83,5 +83,32 @@ describe('cdpKey', () => {
   test('punctuation and function keys have their codes', () => {
     assert.equal(cdpKey('/').code, 'Slash');
     assert.equal(cdpKey('f12').windowsVirtualKeyCode, 123);
+  });
+});
+
+describe('ownsHandoff', () => {
+  const rows = [
+    { id: 'mac-old', claude_session_id: 'conv-1' },
+    { id: 'mac-new', claude_session_id: 'conv-1' },
+    { id: 'pi-other', claude_session_id: 'conv-2' },
+    { id: 'mac-nofile', claude_session_id: null },
+  ];
+  test('the session that asked may look at and close its ask', () => {
+    assert.equal(ownsHandoff('close', 'mac-old', 'mac-old', []), true);
+    assert.equal(ownsHandoff('look', 'mac-old', 'mac-old', []), true);
+  });
+  test('the same conversation under a new desk id after a resume or eviction still owns it', () => {
+    assert.equal(ownsHandoff('close', 'mac-old', 'mac-new', rows), true);
+    assert.equal(ownsHandoff('look', 'mac-old', 'mac-new', rows), true);
+  });
+  test('another conversation does not, nor rows with no conversation recorded', () => {
+    assert.equal(ownsHandoff('close', 'mac-old', 'pi-other', rows), false);
+    assert.equal(ownsHandoff('close', 'mac-nofile', 'mac-unknown', rows), false);
+    assert.equal(ownsHandoff('close', 'mac-old', 'mac-unknown', rows), false);
+  });
+  test('only look and close; no session on either side owns nothing', () => {
+    assert.equal(ownsHandoff('tap', 'mac-old', 'mac-old', rows), false);
+    assert.equal(ownsHandoff('close', null, 'mac-old', rows), false);
+    assert.equal(ownsHandoff('close', 'mac-old', undefined, rows), false);
   });
 });
