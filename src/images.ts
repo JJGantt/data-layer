@@ -53,9 +53,36 @@ export async function storeImage(src: { path?: string; url?: string }): Promise<
   if (!bytes.length) throw new ValidationError('the image is empty');
   if (bytes.length > MAX_BYTES) throw new ValidationError(`the image is ${(bytes.length / 1048576).toFixed(1)} MB; the limit is 15 MB — shrink it first`);
   const name = uuid() + EXT[type];
-  const { error } = await getClient().storage.from(BUCKET).upload(name, bytes, { contentType: type, upsert: false });
-  if (error) throw new Error(`could not store the image: ${error.message}`);
+  await putWithRetry(name, () => getClient().storage.from(BUCKET).upload(name, bytes, { contentType: type, upsert: false }));
   return name;
+}
+
+type PutError = { name?: string; message: string; status?: number | string } | null;
+
+/** A failure the network or the server may not repeat: no answer at all (the Mac's link stalls for a
+ *  few seconds at a time) or a 5xx. A 4xx is the request itself and is never retried. */
+function transient(e: NonNullable<PutError>): boolean {
+  const status = Number(e.status);
+  return !status || status >= 500;
+}
+
+/** Upload, retrying a transient failure after each of `delays` ms. A retry answered 409 means the
+ *  earlier attempt landed and only its answer was lost, which is success. A failure the retry heals is
+ *  an occurrence (console.warn); one that outlasts every retry is thrown, and the tool reports it. */
+export async function putWithRetry(name: string, put: () => Promise<{ error: PutError }>, delays = [1000, 3000]): Promise<void> {
+  let first: NonNullable<PutError> | null = null;
+  for (let attempt = 0; ; attempt++) {
+    const { error } = await put();
+    if (!error || (first && Number(error.status) === 409)) {
+      if (first) console.warn(`[images] storing ${name} failed (${first.message}); stored on try ${attempt + 1}`);
+      return;
+    }
+    first ??= error;
+    if (!transient(error) || attempt >= delays.length) {
+      throw new Error(`could not store the image: ${error.message}${attempt ? ` (after ${attempt + 1} tries)` : ''}`);
+    }
+    await new Promise((r) => setTimeout(r, delays[attempt]));
+  }
 }
 
 /** Upload one image → the markdown line that shows it. */
