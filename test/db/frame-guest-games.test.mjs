@@ -254,7 +254,7 @@ describe('frame_guest_games', () => {
     await assert.rejects(as(c, 'authenticated', slyters, `select frame_lobby_answer($1, 'p-stuart', true)`, [gid]), /not invited/,
       'withdrawn');
     await assert.rejects(invite(host, [{ id: 'p-jared', household: 'jared' }]), /invalid invitations/, 'the host is not invited');
-    const start = (who, players) => as(c, 'authenticated', who, 'select frame_lobby_start($1, $2)', [gid, { players, turn: players[0], own: true }]);
+    const start = (who, players) => as(c, 'authenticated', who, 'select frame_lobby_start($1, $2)', [gid, { players, turn: players[0] }]);
     await assert.rejects(start(gantts, ['p-jared', 'gantt']), /only the host/);
     await assert.rejects(start(host, ['p-jared', 'gantt', 'p-megan']), /not the host and those who accepted/, 'Megan is still invited');
     await assert.rejects(start(host, ['gantt']), /not the host and those who accepted/, 'the host plays');
