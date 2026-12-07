@@ -1,4 +1,4 @@
-// Starting a Non-Local Frame game by invitation, and its guest sessions (migrations 00280-00282). A game waits for
+// Starting a Non-Local Frame game by invitation, and its guest sessions (migrations 00280, 00281 and 00285). A game waits for
 // its players in a frame_games row of its own, written only through the frame_lobby_* functions: the host's device
 // invites, starts and cancels; the invited household's frame or phones, or the invited person's phone or household
 // frame, answer. Nothing else starts while it waits. No frame user reads or writes frame_guest_games: the game
@@ -31,7 +31,7 @@ const emulator = { role: 'authenticated', app_metadata: { role: 'frame', frame: 
 const phone = { role: 'authenticated', app_metadata: { role: 'frame', frame: 'phone-jared', person: 'p-jared' } };
 const user = { role: 'authenticated', app_metadata: {} };
 
-// A guest session as frame_guest_create leaves it: on its host's waiting game (00282), where Alyssa has accepted.
+// A guest session as frame_guest_create leaves it: on its host's waiting game (00285), where Alyssa has accepted.
 // No other game is on.
 async function seed(c, status = 'lobby', kind = 'ghost') {
   await c.query('update frame_games set active = false where active');
