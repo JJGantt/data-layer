@@ -1,3 +1,4 @@
+import { hostname } from 'node:os';
 import { getClient } from './client.js';
 import { ValidationError } from './helpers.js';
 import { BUCKET } from './images.js';
@@ -364,6 +365,11 @@ export function agentHint(target: string): string {
     : 'is the Mac awake?';
 }
 
+/** The update ending a drive whose open no agent answered: failed, and claimed so the sweep skips it. */
+export function unansweredOpenEnd(error: string, host: string, now = new Date()) {
+  return { status: 'failed', error, claimed_by: `${host}:unanswered`, updated_at: now.toISOString() };
+}
+
 function within<T>(p: Promise<T>, what: string, target: string): Promise<T> {
   let t: NodeJS.Timeout;
   return Promise.race([p, new Promise<T>((_, no) => { t = setTimeout(() => no(new Error(`${what}: no answer from the screen's agent in ${STEP_MS / 1000}s (${agentHint(target)})`)), STEP_MS); })])
@@ -409,10 +415,16 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
     try {
       r = await within(until(data.id, (x) => x.status !== 'new', DRIVE_BACKSTOP_MS), 'open', target);
     } catch (e) {
-      // No agent claimed it: end the row here, so the never-claimed sweep does not report this same miss again.
-      const { error: uerr } = await getClient().from('handoffs').update({ status: 'failed', error: (e as Error).message,
-        updated_at: new Date().toISOString() }).eq('id', data.id).eq('status', 'new');
-      if (uerr) console.error(`[handoff] could not end unclaimed drive ${data.id}: ${uerr.message}`);
+      // No agent answered: end the row here. Claiming it as well is what keeps the never-claimed sweep
+      // (realtime.ts sweepMissed, which reads only claimed_by) from reporting this same miss a second time.
+      const sb = getClient();
+      const { data: ended, error: uerr } = await sb.from('handoffs').update(unansweredOpenEnd((e as Error).message, hostname()))
+        .eq('id', data.id).eq('status', 'new').is('claimed_by', null).select('id');
+      // An agent claimed it but never answered: end it without taking its claim.
+      const { error: lerr } = ended?.length || uerr ? { error: null } : await sb.from('handoffs')
+        .update({ status: 'failed', error: (e as Error).message, updated_at: new Date().toISOString() })
+        .eq('id', data.id).eq('status', 'new');
+      if (uerr || lerr) console.error(`[handoff] could not end unanswered drive ${data.id}: ${(uerr || lerr)!.message}`);
       throw e;
     }
     if (r.status === 'failed') throw new Error(`the screen could not be opened: ${r.error}`);

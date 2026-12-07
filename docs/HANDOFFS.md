@@ -138,7 +138,9 @@ caret or a small animation; a scrolled, navigated or covered page is stopped. On
 brought to the front before every action, since another app may have come forward since the screenshot.
 
 A screen exists on one machine, so there is no fallback: a handoff whose machine is down is never
-claimed, and `sweepMissed` reports it.
+claimed, and `sweepMissed` reports it. A `drive_screen` open that waits out its 30 s already raised
+the error itself, so it ends its row `failed` and sets `claimed_by` (`<host>:unanswered`): the sweep reads
+only `claimed_by`, and a row left unclaimed would be reported a second time.
 
 **Tables:** `handoffs` (the screen, its newest screenshot and `seq`, status `new → (queued →) open → done |
 cancelled | failed`) and `handoff_actions` (each tap, hover, scroll, drag, text, key, refresh, done, cancel). Typed text is in

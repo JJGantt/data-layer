@@ -2,7 +2,7 @@
 // turns it into DevTools input (src/handoffAgent.ts cdpKey, scrollDelta).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeKey, actionRow, ownsHandoff, closesOnTheRow, agentHint } from '../dist/handoff.js';
+import { normalizeKey, actionRow, ownsHandoff, closesOnTheRow, agentHint, unansweredOpenEnd } from '../dist/handoff.js';
 import { cdpKey, scrollDelta } from '../dist/handoffAgent.js';
 
 describe('normalizeKey', () => {
@@ -129,5 +129,17 @@ describe('agentHint', () => {
   test("the Pi's browser points at the Pi's data-http and at mac-chrome as the way through", () => {
     assert.match(agentHint('pi-browser'), /data-http.*Pi/);
     assert.match(agentHint('pi-browser'), /mac-chrome/);
+  });
+});
+
+describe('unansweredOpenEnd', () => {
+  test('ends the row failed with the timeout message', () => {
+    const u = unansweredOpenEnd('open: no answer', 'pi', new Date('2026-12-07T12:15:53Z'));
+    assert.equal(u.status, 'failed');
+    assert.equal(u.error, 'open: no answer');
+    assert.equal(u.updated_at, '2026-12-07T12:15:53.000Z');
+  });
+  test('claims the row, so the never-claimed sweep (claimed_by is null) does not report the same miss', () => {
+    assert.equal(unansweredOpenEnd('x', 'raspberrypi').claimed_by, 'raspberrypi:unanswered');
   });
 });
