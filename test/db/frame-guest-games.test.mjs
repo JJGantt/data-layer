@@ -1,7 +1,10 @@
-// Guest game sessions for the Non-Local Frame (migrations 00280, 00281). No frame user reads or writes
-// frame_guest_games: the game server (signed in as the emulator frame user) reaches a session only through the
-// security-definer functions, each gated on a link secret's hash; and the trigger on frame_games runs after every
-// game write, so it must never fail an ordinary family game.
+// Starting a Non-Local Frame game by invitation, and its guest sessions (migrations 00280, 00281 and 00285). A game waits for
+// its players in a frame_games row of its own, written only through the frame_lobby_* functions: the host's device
+// invites, starts and cancels; the invited household's frame or phones, or the invited person's phone or household
+// frame, answer. Nothing else starts while it waits. No frame user reads or writes frame_guest_games: the game
+// server (signed in as the emulator frame user) reaches a session only through the security-definer functions,
+// each gated on a link secret's hash; and the trigger on frame_games runs after every game write, so it must never
+// fail an ordinary family game.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { withRollback } from './db.mjs';
@@ -10,6 +13,8 @@ const as = async (c, role, claims, sql, params = []) => {
   await c.query('savepoint s');
   await c.query(`set local role ${role}`);
   await c.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claims)]);
+  // auth.uid() reads the older single setting in some Supabase images.
+  await c.query("select set_config('request.jwt.claim.sub', $1, true)", [claims.sub || '']);
   try {
     const r = await c.query(sql, params);
     await c.query('release savepoint s');
@@ -26,12 +31,28 @@ const emulator = { role: 'authenticated', app_metadata: { role: 'frame', frame: 
 const phone = { role: 'authenticated', app_metadata: { role: 'frame', frame: 'phone-jared', person: 'p-jared' } };
 const user = { role: 'authenticated', app_metadata: {} };
 
-async function seed(c, status = 'lobby') {
+// A guest session as frame_guest_create leaves it: on its host's waiting game (00285), where Alyssa has accepted.
+// No other game is on.
+async function seed(c, status = 'lobby', kind = 'ghost') {
+  await c.query('update frame_games set active = false where active');
   const { rows: [u] } = await c.query(`insert into auth.users (id, email) values (gen_random_uuid(), 'host@test') returning id`);
   const { rows: [g] } = await c.query(`insert into frame_guest_games
       (host_user_id, kind, mode, host_player, host_person, family_players, invite_hash, host_hash, status)
-    values ($1, 'ghost', 'individual', 'p-jared', 'p-jared', '["p-jared"]', 'ih', 'hh', $2) returning id`, [u.id, status]);
+    values ($1, $3, 'invite', 'p-jared', 'p-jared', '["p-jared"]', 'ih', 'hh', $2) returning id`, [u.id, status, kind]);
+  if (status === 'lobby') {
+    const { rows: [l] } = await c.query(`insert into frame_games (kind, state) values ($1, $2) returning id`, [kind,
+      { lobby: true, startedBy: 'jared', host: 'p-jared', host_person: 'p-jared', host_user: u.id, guest_session_id: g.id,
+        invites: { 'p-alyssa': { household: 'nash', status: 'accepted' }, 'p-justin': { household: 'nash', status: 'invited' } } }]);
+    await c.query('update frame_guest_games set game_id = $1 where id = $2', [l.id, g.id]);
+  }
   return g.id;
+}
+// A signed-in device: a frame of `household`, or with `person` that person's phone.
+async function device(c, household, person) {
+  const { rows: [u] } = await c.query(`insert into auth.users (id, email) values (gen_random_uuid(), $1 || gen_random_uuid() || '@test') returning id`, [household]);
+  await c.query('insert into frame_households (user_id, household) values ($1, $2)', [u.id, household]);
+  return { sub: u.id, role: 'authenticated',
+           app_metadata: { role: 'frame', frame: person ? `phone-${person.slice(2)}` : household, ...(person ? { person } : {}) } };
 }
 const row = async (c, id) => (await c.query('select * from frame_guest_games where id = $1', [id])).rows[0];
 
@@ -85,10 +106,12 @@ describe('frame_guest_games', () => {
     await assert.rejects(go('ih', [j.guest_id]), /cannot be started/);
     await assert.rejects(go('hh', ['guest:Eve:x']), /guest not in this session/);
     await assert.rejects(go('hh', [j.guest_id], []), /invalid players/);
+    await assert.rejects(go('hh', [j.guest_id], ['p-jared', 'p-justin']), /not the host and those who accepted/, 'Justin has not accepted');
+    const lobby = (await row(c, id)).game_id;
     const { rows: [{ gid }] } = await go('hh', [j.guest_id]);
     const r = await row(c, id);
     assert.equal(r.status, 'playing');
-    assert.equal(r.game_id, gid);
+    assert.equal(gid, lobby, 'the waiting game\'s own row becomes the game');
     assert.deepEqual(r.family_players, ['p-jared', 'p-alyssa']);
     assert.deepEqual(r.removed, [k.guest_id], 'Bob joined but was not selected');
     const { rows: [g] } = await c.query('select kind, state, active from frame_games where id = $1', [gid]);
@@ -98,6 +121,7 @@ describe('frame_guest_games', () => {
     assert.equal(g.state.host_person, 'p-jared');
     assert.deepEqual(g.state.players, ['p-jared', 'p-alyssa', j.guest_id]);
     assert.deepEqual(g.state.player_names, { [j.guest_id]: 'Ann' });
+    for (const k of ['lobby', 'invites', 'host_user']) assert.equal(k in g.state, false, k);
   }));
 
   test('Go needs no guest to have joined, and one joining later is placed in the game', () => withRollback(async (c) => {
@@ -115,16 +139,16 @@ describe('frame_guest_games', () => {
     const { rows: [{ j }] } = await as(c, 'authenticated', emulator, `select frame_guest_join($1, 'ih', 'Ann') j`, [id]);
     const { rows: [{ gid }] } = await as(c, 'authenticated', emulator, `select frame_guest_start($1, 'hh', $2, '["p-jared"]', $3) gid`,
       [id, { players: ['p-jared', j.guest_id], letters: { 'p-jared': 0, [j.guest_id]: 0 } }, JSON.stringify([j.guest_id])]);
+    const { rows: [{ rev }] } = await c.query('select rev from frame_games where id = $1', [gid]);
     const { rows: [{ k }] } = await as(c, 'authenticated', emulator, `select frame_guest_join($1, 'ih', 'Bob') k`, [id]);
     const { rows: [g] } = await c.query('select state, rev from frame_games where id = $1', [gid]);
     assert.deepEqual(g.state.players, ['p-jared', j.guest_id, k.guest_id]);
     assert.equal(g.state.letters[k.guest_id], 0);
-    assert.equal(g.rev, 1);
+    assert.equal(g.rev, rev + 1, 'the join is a change to the game');
   }));
 
   test('a guest joining Codenames under way waits for the next round', () => withRollback(async (c) => {
-    const id = await seed(c);
-    await c.query(`update frame_guest_games set kind = 'clue' where id = $1`, [id]);
+    const id = await seed(c, 'lobby', 'clue');
     const { rows: [{ j }] } = await as(c, 'authenticated', emulator, `select frame_guest_join($1, 'ih', 'Ann') j`, [id]);
     const { rows: [{ gid }] } = await as(c, 'authenticated', emulator, `select frame_guest_start($1, 'hh', $2, '["p-jared"]', $3) gid`,
       [id, { teams: { a: ['p-jared'], b: [j.guest_id] }, pending_players: [] }, JSON.stringify([j.guest_id])]);
@@ -137,8 +161,83 @@ describe('frame_guest_games', () => {
     const id = await seed(c);
     assert.equal((await as(c, 'authenticated', emulator, `select frame_guest_cancel($1, 'ih') ok`, [id])).rows[0].ok, false);
     assert.equal((await as(c, 'authenticated', emulator, `select frame_guest_cancel($1, 'hh') ok`, [id])).rows[0].ok, true);
-    assert.equal((await row(c, id)).status, 'cancelled');
+    const r = await row(c, id);
+    assert.equal(r.status, 'cancelled');
+    assert.equal((await c.query('select active from frame_games where id = $1', [r.game_id])).rows[0].active, false,
+      'its waiting game ends with it');
     await assert.rejects(as(c, 'authenticated', emulator, `select frame_guest_join($1, 'ih', 'Ann')`, [id]), /no longer available/);
+  }));
+
+  test('a waiting game holds who started it, the host and each invitation, and nothing else starts', () => withRollback(async (c) => {
+    await c.query('update frame_games set active = false where active');
+    const host = await device(c, 'jared', 'p-jared');
+    const open = (kind = 'clue') => as(c, 'authenticated', host, `select frame_lobby_open($1, 'p-jared', 'jared', 'p-jared',
+      '[{"id":"nash","household":"nash"},{"id":"p-patti","household":"gantt"},{"id":"p-jim","household":"gantt"}]') gid`, [kind]);
+    const { rows: [{ gid }] } = await open();
+    const { rows: [g] } = await c.query('select kind, state from frame_games where id = $1', [gid]);
+    assert.deepEqual(g.state, { lobby: true, startedBy: 'jared', host: 'p-jared', host_person: 'p-jared', host_user: host.sub,
+      invites: { nash: { household: 'nash', status: 'invited' }, 'p-patti': { household: 'gantt', status: 'invited' },
+                 'p-jim': { household: 'gantt', status: 'invited' } } });
+    await assert.rejects(open('ghost'), /in progress/);
+    await assert.rejects(as(c, 'authenticated', await device(c, 'slyter'), `insert into frame_games (kind, state) values ('ghost', '{}')`),
+      /waiting for its players/);
+    await assert.rejects(c.query(`insert into frame_games (kind, state) values ('telephone', '{}')`), /waiting for its players/,
+      'whoever writes it');
+  }));
+
+  test('an invitation is answered by its household\'s frame or phones, or the person\'s phone or frame', () => withRollback(async (c) => {
+    await c.query('update frame_games set active = false where active');
+    const host = await device(c, 'jared', 'p-jared');
+    const { rows: [{ gid }] } = await as(c, 'authenticated', host, `select frame_lobby_open('clue', 'p-jared', 'jared', 'p-jared',
+      '[{"id":"nash","household":"nash"},{"id":"p-patti","household":"gantt"},{"id":"p-jim","household":"gantt"}]') gid`);
+    const answer = (who, p, yes) => as(c, 'authenticated', who, 'select frame_lobby_answer($1, $2, $3) r', [gid, p, yes]).then((x) => x.rows[0].r);
+    const gantts = await device(c, 'gantt'), jim = await device(c, 'gantt', 'p-jim'), alyssa = await device(c, 'nash', 'p-alyssa');
+    assert.equal(await answer(gantts, 'p-patti', true), 'accepted', 'a person, from their household\'s frame');
+    await assert.rejects(answer(gantts, 'nash', true), /not yours/);
+    await assert.rejects(answer(jim, 'p-patti', false), /not yours/, 'a phone answers only for its own person');
+    assert.equal(await answer(jim, 'p-jim', false), 'declined');
+    assert.equal(await answer(alyssa, 'nash', true), 'accepted', 'a household, from either of its people\'s phones');
+    await assert.rejects(answer(alyssa, 'p-alyssa', true), /not invited/);
+    const { rows: [g] } = await c.query('select state from frame_games where id = $1', [gid]);
+    assert.deepEqual(Object.fromEntries(Object.entries(g.state.invites).map(([k, v]) => [k, v.status])),
+      { nash: 'accepted', 'p-patti': 'accepted', 'p-jim': 'declined' });
+  }));
+
+  test('the host invites, withdraws, starts with those who accepted, and cancels; nobody else may', () => withRollback(async (c) => {
+    await c.query('update frame_games set active = false where active');
+    const host = await device(c, 'jared', 'p-jared'), gantts = await device(c, 'gantt'), slyters = await device(c, 'slyter');
+    const { rows: [{ gid }] } = await as(c, 'authenticated', host, `select frame_lobby_open('ghost', 'p-jared', 'jared', 'p-jared',
+      '[{"id":"gantt","household":"gantt"}]') gid`);
+    const invite = (who, list) => as(c, 'authenticated', who, 'select frame_lobby_invite($1, $2) r', [gid, JSON.stringify(list)]);
+    await assert.rejects(invite(gantts, []), /only the host/);
+    await as(c, 'authenticated', gantts, `select frame_lobby_answer($1, 'gantt', true)`, [gid]);
+    const { rows: [{ r }] } = await invite(host, [{ id: 'gantt', household: 'gantt' }, { id: 'p-megan', household: 'slyter' },
+                                                  { id: 'p-stuart', household: 'slyter' }]);
+    assert.deepEqual(r.gantt.status, 'accepted', 'an answer survives the host inviting more');
+    await invite(host, [{ id: 'gantt', household: 'gantt' }, { id: 'p-megan', household: 'slyter' }]);
+    await assert.rejects(as(c, 'authenticated', slyters, `select frame_lobby_answer($1, 'p-stuart', true)`, [gid]), /not invited/,
+      'withdrawn');
+    await assert.rejects(invite(host, [{ id: 'p-jared', household: 'jared' }]), /invalid invitations/, 'the host is not invited');
+    const start = (who, players) => as(c, 'authenticated', who, 'select frame_lobby_start($1, $2)', [gid, { players, turn: players[0] }]);
+    await assert.rejects(start(gantts, ['p-jared', 'gantt']), /only the host/);
+    await assert.rejects(start(host, ['p-jared', 'gantt', 'p-megan']), /not the host and those who accepted/, 'Megan is still invited');
+    await assert.rejects(start(host, ['gantt']), /not the host and those who accepted/, 'the host plays');
+    await assert.rejects(as(c, 'authenticated', gantts, 'select frame_lobby_cancel($1)', [gid]), /only the host/);
+    await start(host, ['p-jared', 'gantt']);
+    const { rows: [g] } = await c.query('select state, active from frame_games where id = $1', [gid]);
+    assert.equal(g.active, true);
+    assert.deepEqual(g.state, { players: ['p-jared', 'gantt'], turn: 'p-jared', startedBy: 'jared', host_person: 'p-jared' },
+      'the game, with no lobby, invitations or host user left on it');
+    await assert.rejects(as(c, 'authenticated', host, 'select frame_lobby_cancel($1)', [gid]), /no game is waiting/);
+  }));
+
+  test('cancelling a waiting game ends it, and its guest session', () => withRollback(async (c) => {
+    const id = await seed(c);
+    const { rows: [g] } = await c.query('select game_id from frame_guest_games where id = $1', [id]);
+    const { rows: [u] } = await c.query('select host_user_id from frame_guest_games where id = $1', [id]);
+    await as(c, 'authenticated', { ...phone, sub: u.host_user_id }, 'select frame_lobby_cancel($1)', [g.game_id]);
+    assert.equal((await c.query('select active from frame_games where id = $1', [g.game_id])).rows[0].active, false);
+    assert.equal((await row(c, id)).status, 'cancelled');
   }));
 
   test('no frame user reads or writes the table, the emulator user included; anon sees nothing', () => withRollback(async (c) => {
@@ -170,18 +269,22 @@ describe('frame_guest_games', () => {
     await assert.rejects(read(phone, 'frame_guest_host_session', 'hh'), /not the game server/);
   }));
 
-  test('only the server creates a session, Household or Individual', () => withRollback(async (c) => {
-    const { rows: [u] } = await c.query(`insert into auth.users (id, email) values (gen_random_uuid(), 'host@test') returning id`);
-    const make = (who, mode, kind = 'clue') => as(c, 'authenticated', who,
-      `select frame_guest_create($1, $2, $3, 'jared', 'p-jared', '["jared","nash"]', 'ih2', 'hh2') r`, [u.id, kind, mode]);
-    const { rows: [{ r }] } = await make(emulator, 'household');
+  test('only the server creates a guest session, on its host\'s waiting game', () => withRollback(async (c) => {
+    await c.query('update frame_games set active = false where active');
+    const host = await device(c, 'jared', 'p-jared');
+    const { rows: [{ gid }] } = await as(c, 'authenticated', host,
+      `select frame_lobby_open('clue', 'p-jared', 'jared', 'p-jared', '[{"id":"nash","household":"nash"}]') gid`);
+    const make = (who, user, game) => as(c, 'authenticated', who, `select frame_guest_create($1, $2, 'ih2', 'hh2') r`, [user, game]);
+    await assert.rejects(make(host, host.sub, gid), /not the game server/);
+    const other = await device(c, 'gantt');
+    await assert.rejects(make(emulator, other.sub, gid), /no game of this host/, 'another user\'s waiting game');
+    const { rows: [{ r }] } = await make(emulator, host.sub, gid);
     assert.equal(r.status, 'lobby');
+    assert.equal(r.game_id, gid);
     const stored = await row(c, r.id);
-    assert.equal(stored.mode, 'household');
-    assert.equal(stored.host_user_id, u.id);
-    assert.deepEqual(stored.family_players, ['jared', 'nash']);
-    await assert.rejects(make(emulator, 'invite'), /unsupported game/);
-    await assert.rejects(make(emulator, 'individual', 'telephone'), /unsupported game/);
-    await assert.rejects(make(phone, 'individual'), /not the game server/);
+    assert.deepEqual([stored.kind, stored.mode, stored.host_user_id, stored.host_player], ['clue', 'invite', host.sub, 'p-jared']);
+    const { rows: [g] } = await c.query('select state from frame_games where id = $1', [gid]);
+    assert.equal(g.state.guest_session_id, r.id);
+    await assert.rejects(make(emulator, host.sub, gid), /already invited/);
   }));
 });
