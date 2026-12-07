@@ -135,7 +135,7 @@ async function noteInCopy(fn: 'noteAdded' | 'noteFavorite', ...args: any[]): Pro
 
 /** Name, artist and album of catalog songs, in the order given; an id the catalog does not know is
  *  returned with only its id. */
-export async function songInfo(songIds: string[]): Promise<{ id: string; name?: string; artist?: string; album?: string }[]> {
+export async function songInfo(songIds: string[]): Promise<{ id: string; name?: string; artist?: string; album?: string; genre_names?: string[]; media_kind?: string }[]> {
   const found = new Map<string, any>();
   for (let i = 0; i < songIds.length; i += 300) {
     const r = await call('GET', `/v1/catalog/${await storefront()}/songs`, { ids: songIds.slice(i, i + 300).join(',') });
@@ -143,7 +143,8 @@ export async function songInfo(songIds: string[]): Promise<{ id: string; name?: 
   }
   return songIds.map((id) => {
     const a = found.get(id);
-    return a ? { id, name: a.name, artist: a.artistName, album: a.albumName } : { id };
+    return a ? { id, name: a.name, artist: a.artistName, album: a.albumName,
+      genre_names: Array.isArray(a.genreNames) ? a.genreNames : [], media_kind: a.mediaKind } : { id };
   });
 }
 

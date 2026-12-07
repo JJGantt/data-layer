@@ -115,7 +115,13 @@ export async function params(): Promise<Params> {
   return { ...DEFAULTS, ...(data?.params || {}) };
 }
 
-interface LibRow { catalog_id: string; name: string; artist: string; favorite: boolean }
+interface LibRow { catalog_id: string; name: string; artist: string; favorite: boolean; genre_names?: string[]; media_kind?: string }
+/** Exclude spoken-word library entries and catalog results before any mode can draw them. */
+export function isNonMusic(item: { name?: string; album?: string; genre_names?: string[]; media_kind?: string }): boolean {
+  const labels = [...(item.genre_names || []), item.media_kind || ''].map((s) => s.toLowerCase());
+  return labels.some((s) => /audiobook|spoken\s*word|books\s*(?:&|and)\s*spoken|podcast|audio\s*book/.test(s))
+    || /\b(audiobook|unabridged|abridged)\b/i.test(`${item.name || ''} ${item.album || ''}`);
+}
 let libCache: { stamp: string; rows: LibRow[] } | null = null;
 /** The library copy, held in memory between builds and re-read when a sync has stamped it since. */
 async function libraryRows(): Promise<LibRow[]> {
@@ -127,7 +133,7 @@ async function libraryRows(): Promise<LibRow[]> {
   if (libCache && libCache.stamp === stamp) return libCache.rows;
   const out: LibRow[] = [];
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await sb.from('music_library').select('catalog_id,name,artist,favorite').range(from, from + 999);
+    const { data, error } = await sb.from('music_library').select('catalog_id,name,artist,favorite,genre_names,media_kind').range(from, from + 999);
     if (error) throw new Error(`music_library: ${error.message}`);
     out.push(...(data as LibRow[]));
     if (!data || data.length < 1000) break;
@@ -176,14 +182,15 @@ async function appleArtistId(name: string): Promise<string | undefined> {
 
 /** An artist's songs in Apple's popularity order, one entry per title, cached for 30 days. [] when Apple
  *  has no artist by that exact name. */
-export async function ranking(name: string, appleId?: string): Promise<{ id: string; name: string; album?: string }[]> {
+export async function ranking(name: string, appleId?: string): Promise<{ id: string; name: string; album?: string; genre_names?: string[]; media_kind?: string }[]> {
   const row = await artistRow(name);
-  if (row?.ranking && row.ranking_at && Date.now() - Date.parse(row.ranking_at) < STALE_MS) return row.ranking;
+  if (row?.ranking && row.ranking_at && Date.now() - Date.parse(row.ranking_at) < STALE_MS
+      && (!row.ranking.length || row.ranking.every((s: any) => Array.isArray(s.genre_names)))) return row.ranking;
   // A credit naming several artists ("Danger Mouse & Sparklehorse") is no catalog artist of its own: its
   // songs are ranked within the first artist named, when no artist has the whole credit as its name.
   const primary = name.split(/\s*(?:,|&|\band\b|\bfeaturing\b|\bfeat\.?|\bwith\b)\s*/i)[0].trim();
   const id = appleId || row?.apple_id || await appleArtistId(name) || (primary && primary !== name ? await appleArtistId(primary) : undefined);
-  let list: { id: string; name: string; album?: string }[] = [];
+  let list: { id: string; name: string; album?: string; genre_names?: string[]; media_kind?: string }[] = [];
   if (id) {
     const sf = await appleMusic.storefront();
     let page = await appleMusic.call('GET', `/v1/catalog/${sf}/artists/${id}/view/top-songs`, { limit: 100 });
@@ -191,7 +198,11 @@ export async function ranking(name: string, appleId?: string): Promise<{ id: str
     for (;;) {
       for (const s of page.data || []) {
         const t = titleKey(s.attributes?.name || '');
-        if (s.attributes?.playParams && !titles.has(t)) { titles.add(t); list.push({ id: String(s.id), name: s.attributes.name, album: s.attributes.albumName }); }
+        if (s.attributes?.playParams && !isNonMusic({ name: s.attributes.name, album: s.attributes.albumName,
+          genre_names: s.attributes.genreNames, media_kind: s.attributes.mediaKind }) && !titles.has(t)) {
+          titles.add(t); list.push({ id: String(s.id), name: s.attributes.name, album: s.attributes.albumName,
+            genre_names: s.attributes.genreNames || [], media_kind: s.attributes.mediaKind });
+        }
       }
       if (!page.next) break;
       page = await appleMusic.call('GET', page.next);
@@ -243,7 +254,7 @@ export async function build(req: Request, rand: () => number = Math.random): Pro
   // Fold in anything added or favorited since the last look, alongside reading the copy; the copy is read
   // again only when that found something.
   const [changed, firstRead, skips] = await Promise.all([musicLibrary.refresh(), libraryRows(), skipCounts()]);
-  const lib = changed === 'nothing new' ? firstRead : await libraryRows();
+  const lib = (changed === 'nothing new' ? firstRead : await libraryRows()).filter((r) => !isNonMusic(r));
 
   // His library by artist.
   const byArtist = new Map<string, { name: string; rows: LibRow[]; favorites: number }>();

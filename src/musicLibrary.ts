@@ -52,6 +52,7 @@ function rowOf(s: any, favorites: Set<string>, stamp: string): Record<string, un
   const id = catalogId(s), a = s.attributes || {};
   if (!id || !a.name || !a.artistName) return undefined;   // an upload with no catalog id cannot play on a HomePod
   return { catalog_id: id, library_id: s.id, name: a.name, artist: a.artistName, album: a.albumName ?? null,
+    genre_names: Array.isArray(a.genreNames) ? a.genreNames : [], media_kind: a.mediaKind ?? null,
     added_at: a.dateAdded ?? null, favorite: favorites.has(id), synced_at: stamp };
 }
 
@@ -140,6 +141,7 @@ export async function noteAdded(songIds: string[], albumIds: string[]): Promise<
   const had = new Map((data || []).map((r: any) => [r.catalog_id, r]));
   await upsert(info.filter((s) => s.name && s.artist).map((s) => ({ catalog_id: s.id, library_id: had.get(s.id)?.library_id ?? null,
     name: s.name, artist: s.artist, album: s.album ?? null, added_at: had.get(s.id)?.added_at ?? stamp,
+    genre_names: s.genre_names ?? [], media_kind: s.media_kind ?? null,
     favorite: had.get(s.id)?.favorite ?? false, synced_at: stamp })));
 }
 
