@@ -378,6 +378,13 @@ export function ownsHandoff(op: string, handoffSession: string | null | undefine
   return !!a && a === b;
 }
 
+/**
+ * A drive no agent ever claimed (`new`: the agent's realtime was deaf, or its machine was down when it was opened)
+ * has no agent to carry a close, which would wait out the backstop and fail. It is ended on the row itself, as
+ * supersede ends one not on screen yet.
+ */
+export const closesOnTheRow = (op: string, status: string): boolean => op === 'close' && status === 'new';
+
 export async function driveScreen(op: DriveOp, a: { id?: string; target?: string; app?: string; x?: number; y?: number;
   x2?: number; y2?: number; direction?: string; amount?: number; modifiers?: string[]; text?: string; key?: string; note?: string }): Promise<Shot> {
   if (!(DRIVE_OPS as readonly string[]).includes(op)) throw new ValidationError(`op must be one of ${DRIVE_OPS.join(', ')}`);
@@ -409,6 +416,14 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
   const ownHandoff = ownsHandoff(op, h.session, sid, rows);
   if (h.driver !== 'session' && !ownHandoff) throw new ValidationError(`handoff ${a.id} was handed to Jared; drive only a screen you opened with drive_screen`);
   if (['done', 'cancelled', 'failed'].includes(h.status)) throw new ValidationError(`handoff ${a.id} has already ended (${h.status}); open a new one`);
+  if (closesOnTheRow(op, h.status)) {
+    const { data: gone, error: uerr } = await getClient().from('handoffs')
+      .update({ status: 'cancelled', error: 'closed before any agent claimed it', updated_at: new Date().toISOString() })
+      .eq('id', h.id).eq('status', 'new').select('id');
+    if (uerr) throw new Error(`could not close ${h.id}: ${uerr.message}`);
+    if (gone?.length) return { ...(await shot(h.id)), png: null };
+    // claimed in the meantime: an agent has it now, so the close goes through it as usual
+  }
   const row: Record<string, unknown> = { handoff: h.id, target: h.target, seq: h.seq, full: true, source: 'session' };
   if (op === 'close') row.kind = 'done';
   else if (op === 'look') row.kind = 'refresh';

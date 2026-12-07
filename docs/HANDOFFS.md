@@ -161,7 +161,9 @@ Mac's Claude login from Fly when that login has expired.
 It rides the handoff machinery: `open` inserts a `handoffs` row with `driver = 'session'`, and each
 `tap` / `type` / `key` / `look` inserts a `handoff_actions` row and returns the agent's next
 screenshot, as an image. `close` ends it, and the session must close what it opens (an unclosed one
-expires after 30 minutes untouched). The differences from `request_handoff`:
+expires after 30 minutes untouched). A drive no agent ever claimed (still `new`: the agent's realtime was
+deaf when it was opened) has no agent to carry a `close`, so `close` marks that row `cancelled` itself
+(`closesOnTheRow`); an agent that claims it later finds it ended. The differences from `request_handoff`:
 
 - **Jared is pushed but not asked.** The hub sends the usual handoff push, so he sees a session working
   that screen and can watch it; its note says what the session is doing. Nothing waits on him.

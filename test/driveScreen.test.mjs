@@ -2,7 +2,7 @@
 // turns it into DevTools input (src/handoffAgent.ts cdpKey, scrollDelta).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeKey, actionRow, ownsHandoff } from '../dist/handoff.js';
+import { normalizeKey, actionRow, ownsHandoff, closesOnTheRow } from '../dist/handoff.js';
 import { cdpKey, scrollDelta } from '../dist/handoffAgent.js';
 
 describe('normalizeKey', () => {
@@ -26,6 +26,14 @@ describe('normalizeKey', () => {
     assert.throws(() => normalizeKey('cmd'), /unknown key/);
     assert.throws(() => normalizeKey('hyper+a'), /unknown modifier/);
     assert.throws(() => normalizeKey('ab'), /unknown key/);
+  });
+});
+
+describe('closesOnTheRow', () => {
+  test('only a close of a drive no agent has claimed is ended on the row', () => {
+    assert.equal(closesOnTheRow('close', 'new'), true);
+    assert.equal(closesOnTheRow('close', 'open'), false);
+    assert.equal(closesOnTheRow('look', 'new'), false);
   });
 });
 
