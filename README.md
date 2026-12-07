@@ -707,7 +707,7 @@ What it reads, all in Supabase:
 
 | table | what | filled by |
 |---|---|---|
-| `music_library` | his library, one row per song with a catalog id; `favorite` = in Favorite Songs | three ways, below |
+| `music_library` | his library, one row per song with a catalog id; genres and media kind are retained so spoken-word items can be excluded; `favorite` = in Favorite Songs | three ways, below |
 | `music_sync_state` | when the copy was last brought current (whole re-read, recently-added check, Favorite Songs' modified date) | `musicLibrary` |
 | `music_artists` | per artist: Apple's popularity order (`ranking`) and similar artists (`similar_artists`, Last.fm's or Apple's), each refetched after 30 days | on demand; `musicQueue.warm()` fetches every library artist's order up front |
 | `music_skips` | skips per song, the only penalty | the HomePod listener (§ The HomePod listener) |
@@ -725,7 +725,12 @@ The library copy is kept current three ways (`src/musicLibrary.ts`):
   otherwise runs it and reports that the Pi missed it. Both under `ops-job`.
 
 A live recording (by title or album) is drawn from the catalog only when a song of that title by that
-artist is in his library (`keepVersion`); his library songs are always eligible.
+artist is in his eligible music library (`keepVersion`).
+
+Apple Music entries classified as Audiobooks, Spoken Word, Books & Spoken or Podcasts are excluded from
+every queue mode, both from the library copy and from catalog artist rankings. `musicLibrary` sync retains
+Apple's `genreNames` and `mediaKind` for that decision; the weekly full sync refreshes existing library
+rows, and the next catalog ranking read refreshes cached rankings that predate this classification.
 
 A Last.fm name becomes an Apple artist only on an exact name match (case and accents aside); an artist
 with no such match drops out of the draw. Similarity (song, artist_similar, discover, mix) comes from
