@@ -163,7 +163,10 @@ It rides the handoff machinery: `open` inserts a `handoffs` row with `driver = '
 screenshot, as an image. `close` ends it, and the session must close what it opens (an unclosed one
 expires after 30 minutes untouched). A drive no agent ever claimed (still `new`: the agent's realtime was
 deaf when it was opened) has no agent to carry a `close`, so `close` marks that row `cancelled` itself
-(`closesOnTheRow`). The differences from `request_handoff`:
+(`closesOnTheRow`). An `open` no agent claims within 30 s marks its own row `failed` and throws an
+error naming the machine that serves the target (`agentHint`): for `pi-browser` that is data-http on the
+Pi, which is stopped whenever the Pi's services are, and `mac-chrome` holds the same signed-in accounts.
+The differences from `request_handoff`:
 
 - **Jared is pushed but not asked.** The hub sends the usual handoff push, so he sees a session working
   that screen and can watch it; its note says what the session is doing. Nothing waits on him.

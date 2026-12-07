@@ -2,7 +2,7 @@
 // turns it into DevTools input (src/handoffAgent.ts cdpKey, scrollDelta).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeKey, actionRow, ownsHandoff, closesOnTheRow } from '../dist/handoff.js';
+import { normalizeKey, actionRow, ownsHandoff, closesOnTheRow, agentHint } from '../dist/handoff.js';
 import { cdpKey, scrollDelta } from '../dist/handoffAgent.js';
 
 describe('normalizeKey', () => {
@@ -118,5 +118,16 @@ describe('ownsHandoff', () => {
     assert.equal(ownsHandoff('tap', 'mac-old', 'mac-old', rows), false);
     assert.equal(ownsHandoff('close', null, 'mac-old', rows), false);
     assert.equal(ownsHandoff('close', 'mac-old', undefined, rows), false);
+  });
+});
+
+describe('agentHint', () => {
+  test('a Mac screen that never answers points at the Mac', () => {
+    assert.equal(agentHint('mac-screen'), 'is the Mac awake?');
+    assert.equal(agentHint('mac-chrome'), 'is the Mac awake?');
+  });
+  test("the Pi's browser points at the Pi's data-http and at mac-chrome as the way through", () => {
+    assert.match(agentHint('pi-browser'), /data-http.*Pi/);
+    assert.match(agentHint('pi-browser'), /mac-chrome/);
   });
 });

@@ -356,9 +356,17 @@ async function shot(id: string): Promise<Shot> {
   return { id: r.id, seq: r.seq || 0, status: r.status, error: r.error, width: r.width, height: r.height, idle_s: r.idle_s, png };
 }
 
-function within<T>(p: Promise<T>, what: string): Promise<T> {
+/** Where the agent serving `target` lives, for the timeout message: the Pi's browser is served by its data-http,
+ * and his Chrome on the Mac holds the same signed-in accounts, so a session sent there instead can still finish. */
+export function agentHint(target: string): string {
+  return target === 'pi-browser'
+    ? "is data-http running on the Pi? mac-chrome is signed in to the same accounts"
+    : 'is the Mac awake?';
+}
+
+function within<T>(p: Promise<T>, what: string, target: string): Promise<T> {
   let t: NodeJS.Timeout;
-  return Promise.race([p, new Promise<T>((_, no) => { t = setTimeout(() => no(new Error(`${what}: no answer from the screen's agent in ${STEP_MS / 1000}s (is the Mac awake?)`)), STEP_MS); })])
+  return Promise.race([p, new Promise<T>((_, no) => { t = setTimeout(() => no(new Error(`${what}: no answer from the screen's agent in ${STEP_MS / 1000}s (${agentHint(target)})`)), STEP_MS); })])
     .finally(() => clearTimeout(t));
 }
 
@@ -397,7 +405,16 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
     const { data, error } = await getClient().from('handoffs').insert({ target, app: a.app || null, driver: 'session',
       note: (a.note || 'Driven by a session').slice(0, 300), session: sid || null }).select('id').single();
     if (error) throw new Error(`could not open the screen: ${error.message}`);
-    const r = await within(until(data.id, (x) => x.status !== 'new', DRIVE_BACKSTOP_MS), 'open');
+    let r;
+    try {
+      r = await within(until(data.id, (x) => x.status !== 'new', DRIVE_BACKSTOP_MS), 'open', target);
+    } catch (e) {
+      // No agent claimed it: end the row here, so the never-claimed sweep does not report this same miss again.
+      const { error: uerr } = await getClient().from('handoffs').update({ status: 'failed', error: (e as Error).message,
+        updated_at: new Date().toISOString() }).eq('id', data.id).eq('status', 'new');
+      if (uerr) console.error(`[handoff] could not end unclaimed drive ${data.id}: ${uerr.message}`);
+      throw e;
+    }
     if (r.status === 'failed') throw new Error(`the screen could not be opened: ${r.error}`);
     return shot(data.id);
   }
@@ -430,7 +447,7 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
   else Object.assign(row, actionRow(op, a));
   const { data: act, error: ins } = await getClient().from('handoff_actions').insert(row).select('id').single();
   if (ins) throw new Error(`could not send the ${op}: ${ins.message}`);
-  const r = await within(until(h.id, (x) => (x.seq || 0) > h.seq || ended(x), DRIVE_BACKSTOP_MS), op);
+  const r = await within(until(h.id, (x) => (x.seq || 0) > h.seq || ended(x), DRIVE_BACKSTOP_MS), op, h.target);
   if (op === 'close') return { ...(await shot(h.id)), png: null };
   if (r.status === 'failed') throw new Error(`the screen failed: ${r.error}`);
   // A new screenshot arrives whether the step was done or refused; only the action row says which.
