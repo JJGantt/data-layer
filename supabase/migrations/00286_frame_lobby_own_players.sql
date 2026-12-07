@@ -1,8 +1,8 @@
 -- A game started on a frame locks in no one: the frame's household plays as one, or one or more of its people play
 -- on their own, whichever the host picks on the Players list (Non-Local Frame docs/games.md § Starting a game). Those
--- picks are the host's own, never invitations, and are kept on the waiting game as `own`: [<player id>], each the
+-- picks are the host's own, never invitations, and are kept on the waiting game as `host_players`: [<player id>], each the
 -- host household or one of its people, never both. A game started on a phone keeps its person as the host, with no
--- `own`. At Go the players are the host's own (a frame) or the host (a phone), and those who accepted; a frame's
+-- `host_players`. At Go the players are the host's own (a frame) or the host (a phone), and those who accepted; a frame's
 -- game needs at least one of its own.
 
 -- p_own: [{id, household}], the host frame's own picks. Each is of the host's household; the household and its
@@ -11,7 +11,7 @@ create or replace function public.frame_lobby_own(p_state jsonb, p_own jsonb) re
 language plpgsql immutable as $$
 declare out jsonb := '[]'::jsonb; e jsonb; pid text; host text := p_state ->> 'host';
 begin
-  if p_own is null then return coalesce(p_state -> 'own', '[]'::jsonb); end if;
+  if p_own is null then return coalesce(p_state -> 'host_players', '[]'::jsonb); end if;
   if jsonb_typeof(p_own) <> 'array' then raise exception 'invalid players' using errcode = '22023'; end if;
   if jsonb_array_length(p_own) > 0 and coalesce(p_state ->> 'host_person', '') <> '' then
     raise exception 'invalid players' using errcode = '22023';
@@ -57,7 +57,7 @@ begin
   st := coalesce(p_extra, '{}'::jsonb) || jsonb_build_object('lobby', true, 'startedBy', p_started_by, 'host', p_host,
     'host_person', coalesce(p_host_person, ''), 'host_user', auth.uid()::text);
   st := st || jsonb_build_object('invites', public.frame_lobby_invites('{}'::jsonb, p_invites, p_host, frame_host),
-    'own', public.frame_lobby_own(st, coalesce(p_own, '[]'::jsonb)));
+    'host_players', public.frame_lobby_own(st, coalesce(p_own, '[]'::jsonb)));
   insert into public.frame_games (kind, state) values (p_kind, st) returning id into gid;
   return gid;
 end $$;
@@ -71,7 +71,7 @@ begin
   g := public.frame_lobby_hosted(p_id);
   inv := public.frame_lobby_invites(g.state -> 'invites', p_invites, g.state ->> 'host',
     coalesce(g.state ->> 'host_person', '') = '');
-  update public.frame_games set state = state || jsonb_build_object('invites', inv, 'own', public.frame_lobby_own(state, p_own)),
+  update public.frame_games set state = state || jsonb_build_object('invites', inv, 'host_players', public.frame_lobby_own(state, p_own)),
     rev = rev + 1, updated_at = now() where id = p_id;
   return inv;
 end $$;
@@ -79,7 +79,7 @@ end $$;
 -- Who a game's first state may hold: the host's own (a frame) or the host (a phone), and every invitation accepted.
 create or replace function public.frame_lobby_family(p_state jsonb) returns jsonb
 language sql immutable as $$
-  select (case when coalesce(p_state ->> 'host_person', '') = '' then coalesce(p_state -> 'own', '[]'::jsonb)
+  select (case when coalesce(p_state ->> 'host_person', '') = '' then coalesce(p_state -> 'host_players', '[]'::jsonb)
                else jsonb_build_array(p_state ->> 'host') end)
     || coalesce((select jsonb_agg(key order by key) from jsonb_each(p_state -> 'invites')
                  where value ->> 'status' = 'accepted'), '[]'::jsonb)
@@ -93,13 +93,13 @@ begin
   g := public.frame_lobby_hosted(p_id);
   if g.state ? 'guest_session_id' then raise exception 'start it with its guests' using errcode = '22023'; end if;
   fam := public.frame_lobby_family(g.state);
-  mine := case when coalesce(g.state ->> 'host_person', '') = '' then coalesce(g.state -> 'own', '[]'::jsonb)
+  mine := case when coalesce(g.state ->> 'host_person', '') = '' then coalesce(g.state -> 'host_players', '[]'::jsonb)
                else jsonb_build_array(g.state ->> 'host') end;
   if exists (select 1 from public.frame_game_players(g.kind, p_state) p where not fam ? p)
      or not exists (select 1 from public.frame_game_players(g.kind, p_state) p where mine ? p) then
     raise exception 'the players are not the host and those who accepted' using errcode = '22023';
   end if;
-  update public.frame_games set state = (p_state - 'lobby' - 'invites' - 'host_user' - 'own')
+  update public.frame_games set state = (p_state - 'lobby' - 'invites' - 'host_user' - 'host_players')
       || jsonb_build_object('startedBy', g.state ->> 'startedBy', 'host_person', g.state ->> 'host_person'),
     rev = rev + 1, updated_at = now() where id = p_id;
   return p_id;
