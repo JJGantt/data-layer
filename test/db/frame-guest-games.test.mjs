@@ -144,7 +144,7 @@ describe('frame_guest_games', () => {
     const { rows: [g] } = await c.query('select state, rev from frame_games where id = $1', [gid]);
     assert.deepEqual(g.state.players, ['p-jared', j.guest_id, k.guest_id]);
     assert.equal(g.state.letters[k.guest_id], 0);
-    assert.equal(g.rev, rev);
+    assert.equal(g.rev, rev + 1, 'the join is a change to the game');
   }));
 
   test('a guest joining Codenames under way waits for the next round', () => withRollback(async (c) => {

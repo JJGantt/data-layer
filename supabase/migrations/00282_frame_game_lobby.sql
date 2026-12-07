@@ -33,7 +33,7 @@ declare g public.frame_games%rowtype;
 begin
   if not public.is_frame() then raise exception 'not a frame' using errcode = '42501'; end if;
   select * into g from public.frame_games where id = p_id and active for update;
-  if not found or g.state -> 'lobby' <> 'true'::jsonb then
+  if not found or g.state -> 'lobby' is distinct from 'true'::jsonb then
     raise exception 'no game is waiting' using errcode = '22023';
   end if;
   if g.state ->> 'host_user' is distinct from auth.uid()::text then
@@ -102,7 +102,7 @@ declare g public.frame_games%rowtype; inv jsonb; me text; ours boolean;
 begin
   if not public.is_frame() then raise exception 'not a frame' using errcode = '42501'; end if;
   select * into g from public.frame_games where id = p_id and active for update;
-  if not found or g.state -> 'lobby' <> 'true'::jsonb then raise exception 'no game is waiting' using errcode = '22023'; end if;
+  if not found or g.state -> 'lobby' is distinct from 'true'::jsonb then raise exception 'no game is waiting' using errcode = '22023'; end if;
   inv := g.state -> 'invites' -> p_player;
   if inv is null then raise exception 'not invited' using errcode = '22023'; end if;
   me := auth.jwt() -> 'app_metadata' ->> 'person';
@@ -177,7 +177,7 @@ declare g public.frame_guest_games%rowtype; lobby public.frame_games%rowtype;
 begin
   if not public.frame_guest_server() then raise exception 'not the game server' using errcode = '42501'; end if;
   select * into lobby from public.frame_games where id = p_game_id and active for update;
-  if not found or lobby.state -> 'lobby' <> 'true'::jsonb or lobby.state ->> 'host_user' is distinct from p_host_user_id::text
+  if not found or lobby.state -> 'lobby' is distinct from 'true'::jsonb or lobby.state ->> 'host_user' is distinct from p_host_user_id::text
      or coalesce(lobby.state ->> 'host_person', '') = '' then
     raise exception 'no game of this host is waiting' using errcode = '22023';
   end if;
@@ -214,7 +214,7 @@ begin
     raise exception 'this game cannot be started' using errcode = '42501';
   end if;
   select * into lobby from public.frame_games where id = g.game_id and active for update;
-  if not found or lobby.state -> 'lobby' <> 'true'::jsonb then
+  if not found or lobby.state -> 'lobby' is distinct from 'true'::jsonb then
     raise exception 'this game cannot be started' using errcode = '42501';
   end if;
   if jsonb_typeof(p_family_players) <> 'array' or jsonb_array_length(p_family_players) < 1
