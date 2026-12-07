@@ -2,9 +2,9 @@
 // migration that fails to apply fails the run, so a migration that only works on the live project is
 // caught here.
 //
-// The one thing provided first is a stub of the `storage` schema, which belongs to Supabase's storage
-// service rather than to Postgres; this image does not run it, and four migrations insert buckets
-// and policies into it. The stub has only the columns those migrations use.
+// Provided first: a stub of the `storage` schema, which belongs to Supabase's storage service rather
+// than to Postgres; this image does not run it, and four migrations insert buckets and policies into
+// it. The stub has only the columns those migrations use. Likewise auth.jwt() and realtime.send().
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,6 +52,17 @@ await client.query(`
         'select coalesce(nullif(current_setting(''request.jwt.claims'', true), ''''), ''{}'')::jsonb';
       grant usage on schema auth to anon, authenticated, service_role;
       grant execute on function auth.jwt() to anon, authenticated, service_role;
+    end if;
+  end $$;
+  -- Supabase Realtime's realtime.send(), which functions broadcast through (00271, 00280); the Realtime
+  -- service creates it, so where this image lacks it a no-op stands in.
+  create schema if not exists realtime;
+  do $$ begin
+    if to_regprocedure('realtime.send(jsonb, text, text, boolean)') is null then
+      create function realtime.send(payload jsonb, event text, topic text, private boolean default true)
+        returns void language sql as 'select';
+      grant usage on schema realtime to anon, authenticated, service_role;
+      grant execute on function realtime.send(jsonb, text, text, boolean) to anon, authenticated, service_role;
     end if;
   end $$;
 `);
