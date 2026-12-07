@@ -13,6 +13,8 @@ const as = async (c, role, claims, sql, params = []) => {
   await c.query('savepoint s');
   await c.query(`set local role ${role}`);
   await c.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify(claims)]);
+  // auth.uid() reads the older single setting in some Supabase images.
+  await c.query("select set_config('request.jwt.claim.sub', $1, true)", [claims.sub || '']);
   try {
     const r = await c.query(sql, params);
     await c.query('release savepoint s');
@@ -47,7 +49,7 @@ async function seed(c, status = 'lobby', kind = 'ghost') {
 }
 // A signed-in device: a frame of `household`, or with `person` that person's phone.
 async function device(c, household, person) {
-  const { rows: [u] } = await c.query(`insert into auth.users (id, email) values (gen_random_uuid(), $1) returning id`, [`${household}@test`]);
+  const { rows: [u] } = await c.query(`insert into auth.users (id, email) values (gen_random_uuid(), $1 || gen_random_uuid() || '@test') returning id`, [household]);
   await c.query('insert into frame_households (user_id, household) values ($1, $2)', [u.id, household]);
   return { sub: u.id, role: 'authenticated',
            app_metadata: { role: 'frame', frame: person ? `phone-${person.slice(2)}` : household, ...(person ? { person } : {}) } };
@@ -137,11 +139,12 @@ describe('frame_guest_games', () => {
     const { rows: [{ j }] } = await as(c, 'authenticated', emulator, `select frame_guest_join($1, 'ih', 'Ann') j`, [id]);
     const { rows: [{ gid }] } = await as(c, 'authenticated', emulator, `select frame_guest_start($1, 'hh', $2, '["p-jared"]', $3) gid`,
       [id, { players: ['p-jared', j.guest_id], letters: { 'p-jared': 0, [j.guest_id]: 0 } }, JSON.stringify([j.guest_id])]);
+    const { rows: [{ rev }] } = await c.query('select rev from frame_games where id = $1', [gid]);
     const { rows: [{ k }] } = await as(c, 'authenticated', emulator, `select frame_guest_join($1, 'ih', 'Bob') k`, [id]);
     const { rows: [g] } = await c.query('select state, rev from frame_games where id = $1', [gid]);
     assert.deepEqual(g.state.players, ['p-jared', j.guest_id, k.guest_id]);
     assert.equal(g.state.letters[k.guest_id], 0);
-    assert.equal(g.rev, 1);
+    assert.equal(g.rev, rev);
   }));
 
   test('a guest joining Codenames under way waits for the next round', () => withRollback(async (c) => {
