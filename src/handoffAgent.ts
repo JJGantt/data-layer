@@ -26,6 +26,7 @@ import { BUCKET } from './images.js';
 import { cropPng, diffFraction } from './pngDiff.js';
 import { activityMessage, endedMessage, requeuedMessage } from './handoff.js';
 import { followUp } from './desk.js';
+import { judgeShot, pauseVerdict, type Look } from './handoffOutcome.js';
 
 const run = promisify(execFile);
 
@@ -616,11 +617,13 @@ async function endDrives(session: string, ask: string, target: string): Promise<
   }
 }
 
-// THE SESSION WATCHES THROUGH HIS INPUT. A step he finishes on the screen (a code typed, a sign-in, a card
-// entered) usually shows no end the session could wait on from a shell, and he should never have to press
-// Done or say so himself. So once his input on an ask goes quiet for QUIET_MS, the session that asked is
-// told once (activityMessage): it looks at the screen and ends the handoff itself when the step is done.
-// One message per burst of input, never a timer of its own: no input, no message.
+// THE SESSION IS WOKEN BY THE OUTCOME, NOT BY HIS INPUT. A step he finishes on the screen (a code typed, a
+// sign-in, a card entered) usually shows no end the session could wait on from a shell, and he should never
+// have to press Done or say so himself. So once his input on an ask goes quiet for QUIET_MS, this agent
+// checks the outcome the ask named (`done_when` / `done_url`, handoffOutcome.ts) and tells the session
+// (activityMessage) only when it shows, or when it cannot be checked. A pause before the outcome shows
+// wakes nobody: a session woken at every pause re-reads its whole context each time. One check per burst
+// of input, never a timer of its own: no input, no check.
 const QUIET_MS = 5_000;
 const nudges = new Map<string, ReturnType<typeof setTimeout>>();
 function nudge(handoff: string): void {
@@ -629,13 +632,47 @@ function nudge(handoff: string): void {
     nudges.delete(handoff);
     (async () => {
       const { data: r, error } = await getClient().from('handoffs')
-        .select('id,status,taps,typed,note,session,driver').eq('id', handoff).single();
+        .select(`${ASK},status,taps,typed,note,done_when,done_url`).eq('id', handoff).single();
       if (error || !r) throw new Error(error?.message || 'row gone');
       if (r.status !== 'open' || !r.session || r.driver === 'session') return;
-      const sent = await followUp(activityMessage(r), r.session);
+      const v = await pauseVerdict(r, lookAt(r));
+      if (v.urlError) console.warn(`[handoff] ${handoff}: the page address could not be read (${v.urlError}); the screenshot decided`);
+      if (v.how === 'url unread' || v.how === 'judge failed') {
+        console.error(`[handoff] ${handoff}: his input paused and its outcome could not be checked (${v.how}: ${v.why}); waking the session to look`);
+      }
+      if (!v.wake) { console.log(`[handoff] ${handoff}: his input paused; outcome not shown yet (${v.how}: ${v.why})`); return; }
+      const { data: still } = await getClient().from('handoffs').select('status').eq('id', handoff).single();
+      if (still?.status !== 'open') return;   // it ended during the check: its end message is the one he needs
+      const sent = await followUp(activityMessage(r, v), r.session);
       if (!sent.ok) throw new Error(sent.error);
     })().catch((e: any) => console.error(`[handoff] ${handoff}: his input went quiet but the session was not told to look: ${e.message || e}`));
   }, QUIET_MS));
+}
+
+/** What the outcome check looks at for one ask. On the Mac it captures the screen as it stands, raising no
+ *  app: he is working it live. */
+function lookAt(h: Ask): Look {
+  return {
+    async url() {
+      if (h.target === 'pi-browser') {
+        const { result } = await cdp<any>('Runtime.evaluate', { returnByValue: true, expression: 'location.href' });
+        return String(result?.value || '') || null;
+      }
+      if (h.target === 'mac-chrome') {
+        const { stdout } = await run('/usr/bin/osascript', ['-e', 'tell application "Google Chrome" to get URL of active tab of front window'], { timeout: 10_000 });
+        return stdout.trim() || null;
+      }
+      return null;
+    },
+    async shot() {
+      if (h.target.startsWith('mac-')) {
+        const full = shown.get(h.id)?.full || JSON.parse(await hands(['screen', '1', '1'])) as Rect;
+        return captureRect(full);
+      }
+      return (await screenFor(h.target).shot(h)).png;
+    },
+    judge: judgeShot,
+  };
 }
 
 /** The session that asked is not waiting on the handoff (handoff.ts): this message is what wakes it. Every

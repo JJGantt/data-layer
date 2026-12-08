@@ -106,6 +106,20 @@ export interface Framing {
   region?: { x: number; y: number; w: number; h: number };
   /** pi-browser: the element to show (plus a margin), followed as the page changes. */
   selector?: string;
+  /** The outcome that ends his step, in plain words ('the Walmart account page shows "Hi, Jared"'). The
+   *  agent checks it each time his input pauses and wakes the session only once it shows (handoffOutcome.ts). */
+  done_when?: string;
+  /** Part of the address the page reaches when the step is done ('/checkout/thank-you'), checked
+   *  without a model on the browser targets. */
+  done_url?: string;
+}
+
+/** Why a handoff's outcome is refused, or null when one is given. */
+export function outcomeError(f: Framing): string | null {
+  if ((f.done_when || '').trim()) return null;
+  return 'Not handed over: give `done_when`, the visible end state that means his step is done '
+    + '(\'Walmart shows "Hi, Jared" in the header\', \'the order confirmation page\'), and `done_url` too when the page '
+    + 'reaches a known address. You are woken only once that outcome shows, or when the handoff ends.';
 }
 
 /** Why a handoff's framing is refused, or null when it is fine. A Mac handoff needs none: his phone shows
@@ -128,8 +142,9 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
   if (!(TARGETS as readonly string[]).includes(target)) {
     throw new ValidationError(`target must be one of ${TARGETS.join(', ')}`);
   }
-  const bad = framingError(target, f);
+  const bad = framingError(target, f) || outcomeError(f);
   if (bad) throw new ValidationError(bad);
+  const outcome = { done_when: (f.done_when || '').trim().slice(0, 500) || null, done_url: (f.done_url || '').trim().slice(0, 300) || null };
   const reg = f.region;
   const sid = process.env.HUB_SESSION_ID;
   // A screen this session is already driving (drive_screen) is handed over in place: the same row becomes
@@ -140,7 +155,7 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
   if (drivenId) {
     const busy = await screenBusy(target);
     const { data: h, error } = await getClient().from('handoffs')
-      .update({ driver: null, ...(busy ? { status: 'queued' } : {}), note: note.slice(0, 300), region: reg || null, selector: f.selector || null,
+      .update({ driver: null, ...(busy ? { status: 'queued' } : {}), note: note.slice(0, 300), region: reg || null, selector: f.selector || null, ...outcome,
         updated_at: new Date().toISOString() })
       .eq('id', drivenId).eq('driver', 'session').in('status', ['new', 'open']).select('id,target,seq').maybeSingle();
     if (error) console.error(`[handoff] could not hand over driven screen ${drivenId}: ${error.message}`);
@@ -150,13 +165,13 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
         .insert({ handoff: h.id, target: h.target, seq: h.seq, full: true, source: 'session', kind: 'refresh' });
       if (ins) console.error(`[handoff] ${h.id} handed over, but its refresh failed: ${ins.message}`);
       return `Handed to Jared (handoff ${h.id}, the screen you were driving). End your turn now and do not wait for it: `
-        + `each time his input pauses, and when it ends, a message starting "[Handoff ${h.id}]" arrives and starts your next turn.`;
+        + `once the outcome you named shows, and when it ends, a message starting "[Handoff ${h.id}]" arrives and starts your next turn.`;
     }
     // It ended between the read and the update: a new handoff follows.
   }
   const { data, error } = await getClient().from('handoffs')
     .insert({ target, note: note.slice(0, 300), session: sid || null,
-      app: f.app || null, region: reg || null, selector: f.selector || null })
+      app: f.app || null, region: reg || null, selector: f.selector || null, ...outcome })
     .select('id').single();
   if (error) throw new Error(`could not open the handoff: ${error.message}`);
   if (!sid) return endedMessage(await until(data.id, ended));
@@ -164,7 +179,7 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
   const r = await until(data.id, (x) => x.status !== 'new');
   if (ended(r)) return endedMessage(r);
   if (r.status === 'queued') return QUEUED(data.id);
-  return `Handed to Jared (handoff ${data.id}). End your turn now and do not wait for it: each time his input pauses, `
+  return `Handed to Jared (handoff ${data.id}). End your turn now and do not wait for it: once the outcome you named shows, `
     + `and when it ends, a message starting "[Handoff ${data.id}]" arrives and starts your next turn.`;
 }
 
@@ -222,14 +237,19 @@ export function endedMessage(r: Row & { note?: string | null }): string {
   return `[Handoff ${r.id}] The handoff failed${what}: ${r.error || 'no reason given'} (${did}).`;
 }
 
-/** Sent to the asking session once his input on an open ask goes quiet (handoffAgent `nudge`). */
-export function activityMessage(r: { id: string; taps: number; typed: number; note?: string | null }): string {
+/** Sent to the asking session when his input on an open ask goes quiet and the check of its outcome
+ *  (handoffOutcome.ts `pauseVerdict`) says to look: the outcome shows (`seen`), or it could not be checked. */
+export function activityMessage(r: { id: string; taps: number; typed: number; note?: string | null },
+  check?: { how: string; why: string }): string {
   const did = `${r.taps} tap${r.taps === 1 ? '' : 's'}${r.typed ? `, typed ${r.typed} time${r.typed === 1 ? '' : 's'}` : ''}`;
   const what = r.note ? ` ("${r.note}")` : '';
-  return `[Handoff ${r.id}] Jared has been working the handoff${what} and has paused (${did} so far); it is still open. ` +
+  const seen = check && (check.how === 'url' || check.how === 'judge')
+    ? `the outcome you named looks reached (${check.why}). `
+    : check && check.how !== 'no outcome' ? `the outcome you named could not be checked (${check.why}). ` : '';
+  return `[Handoff ${r.id}] Jared has been working the handoff${what} and has paused (${did} so far); it is still open, and ${seen}` +
     `Look at the screen now (drive_screen look with this id, or your Chrome tools on his Chrome). If the step is done, ` +
     `end the handoff yourself with drive_screen close and this id and carry on; never ask him to press Done or to tell you. ` +
-    `If it is not done yet, end your turn without replying: another message comes when he pauses again.`;
+    `If it is not done yet, end your turn without replying: another message comes when the outcome shows or the handoff ends.`;
 }
 
 /** Sent to the asking session when its ask, which he had left alone, is put back in the queue so another

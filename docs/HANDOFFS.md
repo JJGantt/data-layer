@@ -25,7 +25,8 @@ waits until no screen share is live).
 | One row per screen per session: driving a screen ends its asks on that target, asking for a screen ends its drives there | agent `opened` (`retireOlder`, `endDrives`) |
 | One ask on a screen at a time; one he is not touching makes way | agent `takeFront` / `promote` (`queued`) |
 | An ask put back in the queue is checked by its session before it returns to him | agent `takeFront` → `requeuedMessage` |
-| The session looks when his input pauses, and closes the ask itself; he is never asked to press Done | agent `nudge` → `activityMessage` |
+| An ask names the outcome that ends his step (`done_when`, optionally `done_url`) | `outcomeError`, refused at the call |
+| The session is woken when that outcome shows, not at every pause, and closes the ask itself; he is never asked to press Done | agent `nudge` → `pauseVerdict` → `activityMessage` |
 | An ask never expires; one untouched for hours is reported | agent `checkStale` (`HANDOFF_STALE_MS`) |
 | A session's drive left open expires | agent `expire` (`HANDOFF_EXPIRE_MS`) |
 | A tap lands only on the screen he saw | agent `act` (`diffFraction`) |
@@ -175,10 +176,24 @@ The differences from `request_handoff`:
 - **A session ends its own handoff when it can see the step is done** (`drive_screen` `close` with the
   handoff's id; `look` too, for any handoff whose `session` is the caller's). Ownership is by conversation
   (`ownsHandoff`): an ask raised before a resume, eviction or transfer is still the session's, though its
-  `HUB_SESSION_ID` changed. It is told when to look: each
-  time his input on an open ask (tap screen or live share) goes quiet for 5 s, the agent sends it one
-  `[Handoff <id>]` message (`nudge`, `activityMessage`), so a typed code or a page that moves on is seen
-  without him pressing Done or saying so. A shell `until` loop on the Mac's Chrome tabs is no substitute:
+  `HUB_SESSION_ID` changed. It is told when to look by
+  the OUTCOME it named, not by each step he takes. `request_handoff` requires `done_when` (the end state as
+  it shows on screen) and takes `done_url` (part of the address the page reaches). Each time his input on an
+  open ask (tap screen or live share) goes quiet for 5 s, the agent checks that outcome itself
+  (`src/handoffOutcome.ts` `pauseVerdict`): the page address against `done_url` with no model (pi-browser
+  over CDP, mac-chrome through `osascript`), else a screenshot judged against `done_when` by `claude -p
+  --model haiku` on the subscription, with no CLAUDE.md, settings or MCP servers loaded (about 5k tokens and
+  3 s a verdict). Only a reached outcome sends the session its `[Handoff <id>]` message (`activityMessage`,
+  saying what the check saw). A pause before it shows wakes nobody and logs `outcome not shown yet`: a
+  session woken at every pause re-read its whole context (about 250k tokens) each time, up to 14 times for
+  one handoff. On the Mac the check captures the screen as it stands (the rect last shown, else the main
+  display) and raises no app, since he is working it live. A check that cannot be made (the judge fails,
+  the address cannot be read and nothing else is given) wakes the session as before and is logged as an
+  error, so it reaches the responder; an unreadable address with a screenshot to fall back on is a warning.
+  An ask from before these fields existed has neither and wakes at every pause. The check runs only on a
+  pause: an outcome that appears after his last input with nothing more from him (a slow page) is seen when
+  the handoff ends or by `checkStale`, so `done_when` names the state his last action produces, loading
+  included (the judge counts a page still loading after the final action as reached). A shell `until` loop on the Mac's Chrome tabs is no substitute:
   `osascript` lists no tab the Claude extension is driving. The check runs in the MCP process, so a
   session whose MCP server started before an ownership change still refuses until it is restarted.
 - **Driving a screen ends the session's asks on that target**, and **asking him for a screen ends the
