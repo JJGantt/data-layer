@@ -362,4 +362,21 @@ describe('frame_guest_games', () => {
     const stored = await row(c, r.id);
     assert.deepEqual([stored.host_user_id, stored.host_player, stored.host_person], [patti.sub, 'gantt', '']);
   }));
+
+  test('a photo a frame lands on, not apart, is broadcast to every guest session on a screen (00297)', () => withRollback(async (c) => {
+    await c.query('update frame_games set active = false where active');
+    const host = await device(c, 'jared', 'p-jared');
+    const { rows: [{ gid }] } = await as(c, 'authenticated', host,
+      `select frame_lobby_open('clue', 'p-jared', 'jared', 'p-jared', '[{"id":"nash","household":"nash"}]') gid`);
+    const { rows: [{ r }] } = await as(c, 'authenticated', emulator, `select frame_guest_create($1, $2, 'ih4', 'hh4') r`, [host.sub, gid]);
+    const sent = async () => (await c.query(
+      `select payload->>'guid' guid from realtime.messages where topic = $1 and event = 'photo' order by inserted_at`,
+      ['guest-session:' + r.id])).rows.map((m) => m.guid);
+    const nash = { role: 'authenticated', app_metadata: { role: 'frame', frame: 'frame-nash' } };
+    await as(c, 'authenticated', nash, "select frame_set_shown('g1', false)");
+    await as(c, 'authenticated', nash, "select frame_set_shown('g1', false)");     // the same photo again: nothing
+    await as(c, 'authenticated', nash, "select frame_set_shown('g2', true)");      // apart: nothing
+    await as(c, 'authenticated', nash, "select frame_set_shown('g3', false)");
+    assert.deepEqual(await sent(), ['g1', 'g3']);
+  }));
 });
