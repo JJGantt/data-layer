@@ -1268,7 +1268,7 @@ export function formatSessions(numbered: (DeskSession & { n: number; pinned?: bo
   // alone, so splitting Running from Parked would print the numbers out of order.
   if (numbered.length) {
     const nRes = numbered.filter((r) => r.status === 'resident').length;
-    lines.push(`**Sessions** (${nRes} running, ${numbered.length - nRes} parked — a parked one resumes with full context):`);
+    lines.push(`**Sessions** (${nRes} running, ${numbered.length - nRes} parked; _(working)_ marks one mid-turn, the only kind another session may message):`);
     // Parked sessions pile up for a fortnight (hundreds of rows, ~65k characters), more than a model
     // can read in one tool result. So every running and pinned session is listed, and parked ones only
     // up to PARKED_SHOWN; the rest are counted, and still reachable by id or by words from their name.
@@ -1276,7 +1276,7 @@ export function formatSessions(numbered: (DeskSession & { n: number; pinned?: bo
     for (const r of numbered) {
       const isParked = r.status !== 'resident';
       if (isParked && !r.pinned && ++parked > PARKED_SHOWN) continue;
-      lines.push(line(r) + (isParked ? ' _(parked)_' : '') + (r.pinned ? ' _(pinned)_' : ''));
+      lines.push(line(r) + (isParked ? ' _(parked)_' : (r as any).working === true ? ' _(working)_' : '') + (r.pinned ? ' _(pinned)_' : ''));
     }
     if (parked > PARKED_SHOWN) {
       lines.push(`- …and ${parked - PARKED_SHOWN} older parked sessions not listed; any of them can still be named by id or by words from its name.`);
