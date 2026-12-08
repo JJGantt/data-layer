@@ -1,5 +1,5 @@
 // Starting a Non-Local Frame game by invitation, and its guest sessions (migrations 00280, 00281, 00285 and 00286). A game waits for
-// its players in a frame_games row of its own, written only through the frame_lobby_* functions: the host's device
+// its players in a frame_games row of its own, written only through the frame_lobby_* functions: any sign-in playing as the host (00294)
 // invites, starts and cancels; the invited household's frame or phones, or the invited person's phone or household
 // frame, answer. Nothing else starts while it waits. No frame user reads or writes frame_guest_games: the game
 // server (signed in as the emulator frame user) reaches a session only through the security-definer functions,
@@ -265,6 +265,31 @@ describe('frame_guest_games', () => {
     assert.deepEqual(g.state, { players: ['p-jared', 'gantt'], turn: 'p-jared', startedBy: 'jared', host_person: 'p-jared' },
       'the game, with no lobby, invitations or host user left on it');
     await assert.rejects(as(c, 'authenticated', host, 'select frame_lobby_cancel($1)', [gid]), /no game is waiting/);
+  }));
+
+  test('the host is a player: any sign-in playing as them may start, never another household or person (00294)', () => withRollback(async (c) => {
+    await c.query('update frame_games set active = false where active');
+    const phoneJ = await device(c, 'jared', 'p-jared'), patti = await device(c, 'gantt', 'p-patti'), gantts = await device(c, 'gantt');
+    const emu = { ...emulator, sub: (await device(c, 'nash')).sub };
+    const open = async (who, host, person, inv, own = []) => (await as(c, 'authenticated', who,
+      `select frame_lobby_open('ghost', $1, 'jared', $2, $3, '{}', $4) gid`, [host, person, JSON.stringify(inv), JSON.stringify(own)])).rows[0].gid;
+    const start = (who, gid, players) => as(c, 'authenticated', who, 'select frame_lobby_start($1, $2)', [gid, { players, turn: players[0] }]);
+    // Opened on Jared's phone; another person's phone or household's frame may not start it, a second phone of his
+    // may invite, and the emulator playing as him starts it.
+    let gid = await open(phoneJ, 'p-jared', 'p-jared', [{ id: 'gantt', household: 'gantt' }]);
+    await as(c, 'authenticated', gantts, `select frame_lobby_answer($1, 'gantt', true)`, [gid]);
+    await assert.rejects(start(patti, gid, ['p-jared', 'gantt']), /only the host/, 'another person\'s phone');
+    await assert.rejects(start(gantts, gid, ['p-jared', 'gantt']), /only the host/, 'another household\'s frame');
+    const phoneJ2 = await device(c, 'jared', 'p-jared');
+    await as(c, 'authenticated', phoneJ2, 'select frame_lobby_invite($1, $2)', [gid, JSON.stringify([{ id: 'gantt', household: 'gantt' }])]);
+    await start(emu, gid, ['p-jared', 'gantt']);
+    assert.equal((await c.query(`select state ? 'lobby' w from frame_games where id = $1`, [gid])).rows[0].w, false);
+    // Opened by the emulator as the Gantts' frame: the Gantts' own frame starts it; Patti's phone is not that frame.
+    await c.query('update frame_games set active = false where active');
+    gid = await open(emu, 'gantt', '', [{ id: 'p-jared', household: 'jared' }], [{ id: 'gantt', household: 'gantt' }]);
+    await as(c, 'authenticated', phoneJ, `select frame_lobby_answer($1, 'p-jared', true)`, [gid]);
+    await assert.rejects(start(patti, gid, ['gantt', 'p-jared']), /only the host/, 'a person is not their household\'s frame');
+    await start(gantts, gid, ['gantt', 'p-jared']);
   }));
 
   test('cancelling a waiting game ends it, and its guest session', () => withRollback(async (c) => {
