@@ -200,7 +200,10 @@ The differences from `request_handoff`:
   home/end, delete, f1-f12, …), letter, digit or punctuation mark, with modifiers joined by `+`
   (`cmd+a`, `cmd+shift+z`). `handoff.ts` `normalizeKey` / `actionRow` decide what is valid and write the
   row (`handoff_actions.params` carries a tap's button, clicks and modifiers, a scroll's direction and
-  amount, a drag's end, 00244); `hands click|move|scroll|drag|key` posts it on the Mac and DevTools
+  amount, a drag's end, 00244); `hands click|move|scroll|drag|type|key` posts it on the Mac (every event with
+  exactly the modifiers asked for, none by default: a sourceless event otherwise takes the session's
+  modifier state, which a posted `cmd+t` leaves holding Command, so typing after it lands as shortcuts and a
+  click as a cmd-click; `screenshare` posts the same way) and DevTools
   `Input.dispatch*` on the Pi (`cdpKey`). The Pi's browser is a Linux Chrome, so its shortcuts are `ctrl`
   ones. A scroll, drag or hover is checked against the last screenshot like a tap; keys and typing from a
   session are not.

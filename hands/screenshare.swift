@@ -90,8 +90,12 @@ func point(_ m: [String: Any]) -> CGPoint? {
     return CGPoint(x: bounds.minX + x * bounds.width, y: bounds.minY + y * bounds.height)
 }
 
-func post(_ e: CGEvent?) {
+// Every event carries exactly the modifiers it is given, none by default: one made with no source takes the
+// session's current modifier state, which a shortcut just posted leaves holding Command, so the next typing
+// would arrive as Command shortcuts and the next tap as a cmd-click.
+func post(_ e: CGEvent?, _ flags: CGEventFlags = []) {
     guard let e else { return }
+    e.flags = flags
     e.post(tap: .cghidEventTap)
 }
 
@@ -193,8 +197,7 @@ func handle(_ m: [String: Any]) {
         let f = flags(m["mods"] as? [String] ?? [])
         for down in [true, false] {
             let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
-            if !f.isEmpty { e?.flags = f }
-            post(e)
+            post(e, f)
         }
     default:
         log("unknown input \(t)")

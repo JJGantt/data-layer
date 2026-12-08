@@ -46,14 +46,20 @@ func json(_ obj: [String: Any]) {
 // the pointer is left holding a button that never comes up, and while it waits for the release it
 // answers no Apple Event, so every script sent to it times out until a real click or keypress at the Mac.
 // So every event is followed by a pause, and the process stays alive after its last one (`settle`).
+//
+// Every event carries exactly the modifiers it is given, none by default. An event made with no source
+// takes the session's current modifier state, and a posted shortcut ('cmd+t') leaves Command in that
+// state after it: typing straight after it arrives as Command shortcuts (nothing appears in the field, or
+// 'cmd+1' switches tab), and a click becomes a cmd-click.
 var posted = false
 func settle() { if posted { usleep(400_000) } }
 
-func post(_ e: CGEvent?) {
+func post(_ e: CGEvent?, _ flags: CGEventFlags = []) {
     guard CGPreflightPostEventAccess() else {
         fail("the Mac has not allowed clicks and keystrokes: turn on hands-launch under System Settings > Privacy & Security > Accessibility")
     }
     guard let e else { fail("could not make an event") }
+    e.flags = flags
     e.post(tap: .cghidEventTap)
     posted = true
     usleep(20_000)
@@ -97,8 +103,7 @@ func point(_ v: [String], _ at: Int, _ usage: String) -> CGPoint {
 func mouse(_ type: CGEventType, _ p: CGPoint, _ button: CGMouseButton = .left, clicks: Int64 = 1, flags: CGEventFlags = []) {
     let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: button)
     e?.setIntegerValueField(.mouseEventClickState, value: clicks)
-    if !flags.isEmpty { e?.flags = flags }
-    post(e)
+    post(e, flags)
 }
 
 let args = CommandLine.arguments.dropFirst()
@@ -266,8 +271,7 @@ case "key":
     if ["left", "right", "up", "down"].contains(name) { flags.insert(.maskNumericPad) }
     for down in [true, false] {
         let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
-        e?.flags = flags
-        post(e)
+        post(e, flags)
     }
 
 default:
