@@ -55,12 +55,18 @@ await client.query(`
     end if;
   end $$;
   -- Supabase Realtime's realtime.send(), which functions broadcast through (00271, 00280); the Realtime
-  -- service creates it, so where this image lacks it a no-op stands in.
+  -- service creates it, so where this image lacks it a stand-in records each broadcast in a
+  -- realtime.messages with the columns the real one has, which tests read to see what was sent (00297).
   create schema if not exists realtime;
   do $$ begin
     if to_regprocedure('realtime.send(jsonb, text, text, boolean)') is null then
+      create table if not exists realtime.messages (
+        topic text not null, extension text not null default 'broadcast', payload jsonb, event text,
+        private boolean default false, inserted_at timestamp not null default now(),
+        id uuid not null default gen_random_uuid());
       create function realtime.send(payload jsonb, event text, topic text, private boolean default true)
-        returns void language sql as 'select';
+        returns void language sql security definer as
+        'insert into realtime.messages (payload, event, topic, private) values (payload, event, topic, private)';
       grant usage on schema realtime to anon, authenticated, service_role;
       grant execute on function realtime.send(jsonb, text, text, boolean) to anon, authenticated, service_role;
     end if;

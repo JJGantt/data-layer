@@ -940,9 +940,11 @@ Docker Hub as `supabase/postgres`: GitHub's runners exhaust public.ecr.aws's ano
 the job then fails before any test runs); `test/db/db.mjs` refuses
 anything that is not local, because the tests empty whole tables inside their transactions.
 
-Every migration must apply on a fresh database, or the run fails. The only thing provided first is a
-stub of the `storage` schema (Supabase's storage service owns it, and the bare image does not run
-that service). A table made in the dashboard rather than in a migration breaks this, and also breaks
+Every migration must apply on a fresh database, or the run fails. Provided first are stand-ins for
+what Supabase's other services own and the bare image does not run (`test/db/migrate-fresh.mjs`): the
+`storage` schema, `auth.jwt()`, and `realtime.send()`, which records each broadcast in a stub
+`realtime.messages` so a test can read what a function sent. A test that needs more of one of those
+services needs it added there. A table made in the dashboard rather than in a migration breaks this, and also breaks
 rebuilding the schema from migrations; write it down as a migration instead (00009 and 00158 are the
 ones that were).
 
