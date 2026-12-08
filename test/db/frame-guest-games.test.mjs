@@ -284,12 +284,14 @@ describe('frame_guest_games', () => {
     await as(c, 'authenticated', phoneJ2, 'select frame_lobby_invite($1, $2)', [gid, JSON.stringify([{ id: 'gantt', household: 'gantt' }])]);
     await start(emu, gid, ['p-jared', 'gantt']);
     assert.equal((await c.query(`select state ? 'lobby' w from frame_games where id = $1`, [gid])).rows[0].w, false);
-    // Opened by the emulator as the Gantts' frame: the Gantts' own frame starts it; Patti's phone is not that frame.
+    // Opened by the emulator as the Gantts' frame: the Gantts host it, so their own frame and Patti's phone may
+    // invite and start it (00296), and no other household's sign-in may.
     await c.query('update frame_games set active = false where active');
     gid = await open(emu, 'gantt', '', [{ id: 'p-jared', household: 'jared' }], [{ id: 'gantt', household: 'gantt' }]);
     await as(c, 'authenticated', phoneJ, `select frame_lobby_answer($1, 'p-jared', true)`, [gid]);
-    await assert.rejects(start(patti, gid, ['gantt', 'p-jared']), /only the host/, 'a person is not their household\'s frame');
-    await start(gantts, gid, ['gantt', 'p-jared']);
+    await assert.rejects(start(phoneJ, gid, ['gantt', 'p-jared']), /only the host/, 'another household\'s person');
+    await as(c, 'authenticated', patti, 'select frame_lobby_invite($1, $2)', [gid, JSON.stringify([{ id: 'p-jared', household: 'jared' }])]);
+    await start(patti, gid, ['gantt', 'p-jared']);
   }));
 
   test('cancelling a waiting game ends it, and its guest session', () => withRollback(async (c) => {
@@ -347,5 +349,17 @@ describe('frame_guest_games', () => {
     const { rows: [g] } = await c.query('select state from frame_games where id = $1', [gid]);
     assert.equal(g.state.guest_session_id, r.id);
     await assert.rejects(make(emulator, host.sub, gid), /already invited/);
+  }));
+
+  test('a phone of the household whose frame opened the waiting game may invite guests to it (00296)', () => withRollback(async (c) => {
+    await c.query('update frame_games set active = false where active');
+    const gantts = await device(c, 'gantt'), patti = await device(c, 'gantt', 'p-patti'), jared = await device(c, 'jared', 'p-jared');
+    const { rows: [{ gid }] } = await as(c, 'authenticated', gantts,
+      `select frame_lobby_open('clue', 'gantt', 'gantt', '', '[{"id":"nash","household":"nash"}]', '{}', '[{"id":"gantt","household":"gantt"}]') gid`);
+    const make = (user) => as(c, 'authenticated', emulator, `select frame_guest_create($1, $2, 'ih3', 'hh3') r`, [user, gid]);
+    await assert.rejects(make(jared.sub), /no game of this host/, 'another household\'s phone');
+    const { rows: [{ r }] } = await make(patti.sub);
+    const stored = await row(c, r.id);
+    assert.deepEqual([stored.host_user_id, stored.host_player, stored.host_person], [patti.sub, 'gantt', '']);
   }));
 });
