@@ -72,11 +72,17 @@ function regionOf(h: Ask): Rect | null {
 
 // ---- the Mac ---------------------------------------------------------------------------------------
 
-async function hands(args: string[], input?: string, timeout = 15_000): Promise<string> {
+export async function hands(args: string[], input?: string, timeout = 15_000): Promise<string> {
   const p = run(HANDS, args, { timeout });
   if (input != null) { p.child.stdin?.end(input); }
-  const { stdout } = await p;
-  return stdout;
+  try {
+    const { stdout } = await p;
+    return stdout;
+  } catch (e: any) {
+    // Killed by the timeout, execFile says only "Command failed" with no stderr; say which it was.
+    if (e?.killed) throw new Error(`hands ${args.join(' ')} timed out after ${timeout / 1000} s and was killed`);
+    throw e;
+  }
 }
 
 function pngSize(png: Buffer): { width: number; height: number } {

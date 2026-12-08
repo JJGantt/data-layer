@@ -206,7 +206,10 @@ The differences from `request_handoff`:
   click as a cmd-click; `screenshare` posts the same way) and DevTools
   `Input.dispatch*` on the Pi (`cdpKey`). The Pi's browser is a Linux Chrome, so its shortcuts are `ctrl`
   ones. A scroll, drag or hover is checked against the last screenshot like a tap; keys and typing from a
-  session are not.
+  session are not. `hands scroll` sends the distance as wheel steps of 100 points, at most 40 of them (a long
+  scroll takes bigger steps): each post can wait on the app taking the last one, and every `hands` run is
+  killed at 15 s, which a 15-screen scroll in 120 steps outran. A killed run fails `hands … timed out after
+  15 s and was killed`.
 - **A Terminal it opens is a window of its own, and closes when the drive ends** (closed, failed or
   expired). The agent records the new window's shell tty at `open` and, at the end, asks the Mac
   orchestrator to close it (`close_window`), because the agent has no Automation grant for Terminal.

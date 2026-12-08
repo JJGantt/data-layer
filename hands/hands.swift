@@ -220,10 +220,12 @@ case "scroll":
     guard v.count == 4, let dx = Double(v[2]), let dy = Double(v[3]) else { fail("usage: \(usage)") }
     // The wheel scrolls whatever is under the pointer, so the pointer goes there first. A wheel event's
     // positive value moves the view up/left, the opposite of dx/dy here. Sent in steps, as a trackpad
-    // does: a single huge delta is clamped or ignored by some scroll views.
+    // does: a single huge delta is clamped or ignored by some scroll views. At most 40 steps: each post
+    // can wait on the app taking the last one, and 120 steps of 100 for a 15-screen scroll took over the
+    // agent's 15 s limit, so a long scroll takes bigger steps instead of more of them.
     mouse(.mouseMoved, p)
-    let step = 100.0
-    let n = max(1, Int((max(abs(dx), abs(dy)) / step).rounded(.up)))
+    let dist = max(abs(dx), abs(dy))
+    let n = max(1, min(40, Int((dist / 100.0).rounded(.up))))
     for _ in 0..<n {
         let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
                         wheel1: Int32((-dy / Double(n)).rounded()), wheel2: Int32((-dx / Double(n)).rounded()), wheel3: 0)
