@@ -29,8 +29,10 @@ export interface SuperviseOpts {
   output: Writable;
   /** How long a build must be quiet before the new code is loaded: tsc writes many files. */
   settleMs?: number;
-  /** Called with a line for each reload or restart, and an error for each failure. */
-  log?: (level: 'info' | 'error', msg: string) => void;
+  /** Called with a line for each reload or restart, a warning when the session goes, and an error for each failure. */
+  log?: (level: 'info' | 'warn' | 'error', msg: string) => void;
+  /** Called once the session has gone (its end of `output` closed) and the supervisor has shut down. */
+  onGone?: () => void;
 }
 
 /** Splits a stream into lines, calling `on` with each complete one. */
@@ -56,7 +58,8 @@ const key = (id: unknown) => JSON.stringify(id);
 
 export function supervise(o: SuperviseOpts): { reload(): void; close(): void } {
   // Never stdout: that is the session's JSON-RPC channel. console.error is the ops report (mcp.ts).
-  const log = o.log || ((level, msg) => level === 'error' ? console.error(`[data-mcp] ${msg}`) : process.stderr.write(`[data-mcp] ${msg}\n`));
+  const log = o.log || ((level, msg) => level === 'error' ? console.error(`[data-mcp] ${msg}`)
+    : level === 'warn' ? console.warn(`[data-mcp] ${msg}`) : process.stderr.write(`[data-mcp] ${msg}\n`));
   const settleMs = o.settleMs ?? 2000;
   let child: ChildProcess | null = null;
   let ready = false;            // the child is initialised and takes the session's lines
@@ -145,6 +148,16 @@ export function supervise(o: SuperviseOpts): { reload(): void; close(): void } {
 
   lines(o.input, fromSession);
   o.input.on('end', () => close());
+  // A session that exits closes its end of the pipe, sometimes before its stdin 'end' arrives here; a
+  // write in that gap (a reload's list_changed, a late answer) fails with EPIPE. The session is gone, so
+  // that is an exit, counted as an occurrence. Any other write failure is an error.
+  o.output.on('error', (e: NodeJS.ErrnoException) => {
+    if (closed) return;
+    if (e.code === 'EPIPE' || e.code === 'ERR_STREAM_DESTROYED') log('warn', `the session closed its pipe (${e.code}); shutting down`);
+    else log('error', `writing to the session failed: ${e.message}`);
+    close();
+    o.onGone?.();
+  });
 
   function close(): void {
     if (closed) return;

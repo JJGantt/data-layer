@@ -14,5 +14,5 @@ ops.install({
 });
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const s = supervise({ server: process.env.DATA_MCP_SERVER || path.join(here, 'mcpServer.js'), input: process.stdin, output: process.stdout });
+const s = supervise({ server: process.env.DATA_MCP_SERVER || path.join(here, 'mcpServer.js'), input: process.stdin, output: process.stdout, onGone: () => process.exit(0) });
 process.stdin.on('end', () => { s.close(); process.exit(0); });

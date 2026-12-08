@@ -92,6 +92,11 @@ that machine within seconds, new tool descriptions included. The supervisor itse
 running session never reloads: keep it small, and expect a change to it to reach a session only when
 that session restarts.
 
+A session that exits can close its end of the pipe before the supervisor reads its stdin `end`, so a
+write in that gap (a reload's `list_changed`, a late answer) fails with EPIPE. The supervisor takes that
+as the session leaving: it logs the occurrence `the session closed its pipe (EPIPE); shutting down` and
+exits 0. Any other failure writing to the session is an error.
+
 A process started before this existed (any session older than the commit that added it) runs the old
 single-process server and gets nothing until it restarts.
 

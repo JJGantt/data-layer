@@ -42,7 +42,7 @@ function harness(opts = {}) {
     await next((m) => m.id === 0);
     send({ jsonrpc: '2.0', method: 'notifications/initialized' });
   };
-  return { s, server, send, call, next, init, seen, logs, close: () => { s.close(); input.end(); } };
+  return { s, server, send, call, next, init, seen, logs, outputStream: output, close: () => { s.close(); input.end(); } };
 }
 
 test('passes calls through and answers with the server', async () => {
@@ -110,5 +110,26 @@ test('a server that dies is restarted, its unanswered call answered with an erro
   assert.ok(h.logs.some(([l]) => l === 'error'));
   await h.next((m) => m.method === 'notifications/tools/list_changed');
   assert.notEqual((await h.call(3, 'who')).result.pid, before);
+  h.close();
+});
+
+test('a session that closes its pipe shuts the supervisor down as an occurrence, not a crash', async () => {
+  let gone = 0;
+  const h = harness({ onGone: () => { gone++; } });
+  await h.init();
+  const epipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+  h.outputStream.emit('error', epipe);
+  assert.equal(gone, 1);
+  assert.deepEqual(h.logs.filter(([l]) => l !== 'info'), [['warn', 'the session closed its pipe (EPIPE); shutting down']]);
+  h.outputStream.emit('error', epipe);   // a second failed write after shutdown changes nothing
+  assert.equal(gone, 1);
+  h.close();
+});
+
+test('any other failure writing to the session is reported as an error', async () => {
+  const h = harness();
+  await h.init();
+  h.outputStream.emit('error', Object.assign(new Error('write EIO'), { code: 'EIO' }));
+  assert.deepEqual(h.logs.filter(([l]) => l !== 'info'), [['error', 'writing to the session failed: write EIO']]);
   h.close();
 });
