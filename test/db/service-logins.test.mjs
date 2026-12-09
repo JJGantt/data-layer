@@ -45,9 +45,15 @@ const WRITES = {
     ["insert into device_status (device, name, online) values ('LR4C149149', 'Litter-Robot', true) " +
       'on conflict (device) do update set online = excluded.online', 'device_status'],
   ],
+  nutrition: [
+    ["insert into gnl_logs (event) values ('t')", 'gnl_logs'],
+  ],
   govee: [
     ["update govee_devices set iot_topic = 't' where device_id = 'd'", 'govee_devices',
       "insert into govee_devices (key, device_id, sku, display_name) values ('k', 'd', 'H1', 'Lamp')"],
+    // sync_devices.py's upsert: a lamp it has not seen is an insert
+    ["insert into govee_devices (key, device_id, sku, display_name) values ('k2', 'd2', 'H1', 'Lamp') " +
+      'on conflict (key) do update set display_name = excluded.display_name', 'govee_devices'],
   ],
 };
 
