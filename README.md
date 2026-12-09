@@ -41,7 +41,7 @@ both call, which is why the MCP and the API can never disagree about what a writ
 | `reports.ts` | the HTML write-ups a dispatched session publishes |
 | `handoff.ts`, `handoffAgent.ts` | `request_handoff`: a session hands Jared the screen it is stuck on (`docs/HANDOFFS.md`) |
 | `sessionTabs.ts` | `session_tab`: a session opens, updates and closes content tabs (an image, markdown, an HTML page) on its own view on his phone; `session_tabs` also holds the live Chrome tabs, claimed by status-hub `bin/chrome-live`. The design is status-hub `docs/SESSION-TABS.md` |
-| `screenAgent.ts` | live screen shares on the Mac: answers a `screen_shares` row by starting `hands/bin/screenshare` (WebRTC, ScreenCaptureKit, hardware H.264, input as events); status-hub `docs/SCREEN.md` |
+| `screenAgent.ts` | live screen shares on the Mac: answers a `screen_shares` row by starting `hands/bin/screenshare` (WebRTC, ScreenCaptureKit, hardware H.264, input as events); only a row the hub signed (`src/hubsig.ts`, 00314); status-hub `docs/SCREEN.md` |
 | `images.ts` | `share_image`: an image put in the `shared-images` bucket and shown inline in a reply (the hub serves `/img/<name>`) |
 | `bedroomTv.ts` | the bedroom TV (`bedroom_tv`, table `tv_commands`): inserts a command and awaits the TV's answer. The hub relays it to the TV's app; google-tv `docs/VOICE.md`. Also `played`, the play log (table `tv_plays`, written by the hub from the TV app; google-tv `docs/WATCHING.md` § The play log) |
 | `switchbot.ts` | the front door (`front_door`): a SwitchBot Lock Ultra + Keypad Touch on a Hub Mini, through SwitchBot's cloud Open API v1.1 — status, lock, unlock, history. Runs on any machine; history is table `door_events`, written by the Bluetooth listener (`door/`) through `door_report()`. § The front door |
@@ -822,7 +822,7 @@ webhook's own `timeOfSample`. The backstop's 5-minute read is kept only when it 
 after the recorded row (`heard_by`); a source missing from a change is a change it never reported.
 `door_events` stays the only thing anything acts on.
 
-**Commands to the lock** (`door/commander.py`, run inside the door listener): claims the hub's `door_commands` rows (00226) and locks or unlocks over Bluetooth with pySwitchbot, using the key in `~/.config/switchbot/lock-key.json` that `door/fetch-lock-key.py` fetches once with the SwitchBot account login. No key, no commands from that machine (status-hub docs/DOOR.md § Bluetooth commands).
+**Commands to the lock** (`door/commander.py`, run inside the door listener): claims the hub's `door_commands` rows (00226) and locks or unlocks over Bluetooth with pySwitchbot, using the key in `~/.config/switchbot/lock-key.json` that `door/fetch-lock-key.py` fetches once with the SwitchBot account login. No key, no commands from that machine (status-hub docs/DOOR.md § Bluetooth commands). It sends only a row whose `token` the hub signed (`door/hubsig.py`, 00313; status-hub HUB-INTERNALS § Signed command rows): anything else holding the service key can insert a row, so an unsigned one is reported and left alone. Tests: `door/.venv/bin/python -m unittest discover -s door -p 'test_*.py'`.
 
 **Presence on the home network** (`presence/listener.py`, table `lan_joins`, 00214): a phone or watch
 joining the Wi-Fi sends a DHCP Discover or Request, broadcast to the whole LAN. The listener runs

@@ -19,6 +19,7 @@ import { hostname } from 'node:os';
 import { getClient } from './client.js';
 import { onInserts } from './realtime.js';
 import { shareInput } from './handoffAgent.js';
+import { digest, verifyHubToken } from './hubsig.js';
 
 const BIN = process.env.SCREENSHARE_BIN || path.join(process.cwd(), 'hands/bin/screenshare');
 /** Each share is its own capture and encoder; more than this at once is a phone that lost track of one. */
@@ -81,8 +82,21 @@ async function update(id: string, fields: Record<string, unknown>): Promise<void
   if (error) console.error(`[screen] ${id}: could not update the row: ${error.message}`);
 }
 
+/** Why a share row must not be answered (null when the hub signed it for this id and offer). */
+export const shareRefusal = (row: { id?: unknown; offer?: unknown; token?: unknown }, publicKey?: string): string | null =>
+  verifyHubToken(row.token, 'screen_shares', [String(row.id), digest(String(row.offer || ''))], publicKey ? { publicKey } : {});
+
 async function share(row: any): Promise<void> {
   const id: string = row.id;
+  // Only the hub inserts shares, and a share streams this screen and takes input, so a row the hub did not
+  // sign (anything else holding the service key could write one) is refused and reported (hubsig.ts). The
+  // token covers the offer, so a signed row cannot be given another peer's offer.
+  const why = shareRefusal(row);
+  if (why) {
+    console.error(`[screen] refused share ${id}: ${why}`);
+    await update(id, { status: 'failed', error: `refused: ${why}` });
+    return;
+  }
   const t0 = Date.parse(row.created_at) || Date.now();
   // A device asking again (its page reloaded, or the app came back) has left its earlier share behind:
   // that one is ended here as `stopped` rather than left running beside the new one, where its teardown

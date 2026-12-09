@@ -7,6 +7,9 @@ lock with pySwitchbot using the advertisement the listener last heard, and write
 row it cannot act on (no key, no recent advertisement) is left unclaimed, so the hub's cloud fallback
 takes it. Every machine running the listener runs this; whichever claims first acts.
 
+A row is acted on only when its `token` was signed by the hub (hubsig.py); an unsigned or forged row
+is reported and left alone.
+
 The key is ~/.config/switchbot/lock-key.json ({mac, key_id, encryption_key}), written once by
 door/fetch-lock-key.py. Without it this does nothing and says so once.
 
@@ -27,6 +30,8 @@ from datetime import datetime
 import aiohttp
 from switchbot import parse_advertisement_data
 from switchbot.devices.lock import SwitchbotLockUltra
+
+import hubsig
 
 log = logging.getLogger("door.cmd")
 
@@ -65,6 +70,7 @@ class Commander:
         self.lock = asyncio.Lock()
         self.delivered = {}       # row id -> time.time() realtime delivered it
         self.reported = set()     # row ids already reported as missed
+        self.refused = set()      # row ids already reported as not signed by the hub
         self.checked_to = time.time()   # rows inserted before this have been judged
 
     def load_key(self):
@@ -97,7 +103,17 @@ class Commander:
         return self.key and dev is not None and adv is not None and time.monotonic() - heard < FRESH_S
 
     async def handle(self, session, row):
-        if row.get("claimed_by") or not self.ready():
+        if row.get("claimed_by"):
+            return
+        # Only the hub writes door_commands; anything else holding the service key could too, so a row
+        # it did not sign is never sent to the lock, and is reported (hubsig.py).
+        why = hubsig.verify(row.get("token"), "door_commands", [row.get("want")])
+        if why:
+            if row["id"] not in self.refused:
+                self.refused.add(row["id"])
+                log.error("refused door command %s (%s): %s", row["id"], row.get("want"), why)
+            return
+        if not self.ready():
             return
         try:
             if not await self.claim(session, row["id"]):

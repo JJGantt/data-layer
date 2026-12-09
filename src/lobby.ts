@@ -1,8 +1,10 @@
 // The building's downstairs door (ButterflyMX), opened by racing every path to his phone (status-hub
 // docs/DOOR.md § Lobby door; tables lobby_races / lobby_events, migration 00219).
 //
-// `startRace` is the caller's side, from any machine (the front_door tool's `lobby` op): it inserts a
-// race, and the hub sends the email the moment it sees it. `start` is the Mac's side (the
+// `startRace` is the caller's side, from any machine (the front_door tool's `lobby` op): it asks the hub
+// (POST /api/lobby/open), which writes the race signed (status-hub lib/rowsign.js) and sends the email.
+// Only a signed race is acted on, here or at the hub, since anything holding the service key could
+// insert one. `start` is the Mac's side (the
 // home agent): it claims each race and sends the iMessage, which only the Mac can send (Messages.app,
 // through the messages MCP over HTTP on this machine, authenticated with MESSAGES_MCP_TOKEN in the home
 // agent's environment). There is no fallback for this path: no other
@@ -11,13 +13,19 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { getClient } from './client.js';
 import { onInserts } from './realtime.js';
+import { verifyHubToken } from './hubsig.js';
+import { hubToken, hubUrl } from './hub.js';
 
 const CODEWORD = 'open-lobby-7731';
 
 export async function startRace(reason: string, door: 'main' | 'north' | 'south' = 'main'): Promise<string> {
-  const { data, error } = await getClient().from('lobby_races').insert({ reason, door }).select('id, created_at').single();
-  if (error) throw new Error(`Starting the lobby door race failed: ${error.message}`);
-  return `Lobby door: sent (race ${data.id}). It opens when the phone's shortcut runs; the race shows on the hub's elevator page.`;
+  const r = await fetch(`${hubUrl()}/api/lobby/open`, {
+    method: 'POST', headers: { 'X-Hub-Token': hubToken(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason, door }), signal: AbortSignal.timeout(20_000),
+  });
+  const out: any = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`Starting the lobby door race failed: the hub answered ${r.status}${out.error ? `: ${out.error}` : ''}`);
+  return `Lobby door: sent (race ${out.id}). It opens when the phone's shortcut runs; the race shows on the hub's elevator page.`;
 }
 
 async function setting(key: string): Promise<string> {
@@ -47,6 +55,11 @@ async function event(race_id: string, row: Record<string, unknown>): Promise<voi
 }
 
 async function answer(race: any): Promise<void> {
+  const why = verifyHubToken(race.token, 'lobby_races', [String(race.door || 'main')]);
+  if (why) {
+    console.error(`[lobby] ${race.id} not sent: the race was not started by the hub (${why})`);
+    return;
+  }
   try {
     const to = await setting('lobby_imessage_to');
     if (!to) {
