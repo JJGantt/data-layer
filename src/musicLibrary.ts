@@ -106,7 +106,8 @@ export async function refresh(): Promise<string> {
     appleMusic.call('GET', '/v1/me/library/recently-added', { limit: 25 }),
     favoritesPlaylist(),
   ]);
-  for (const r of [recentR, favR]) if (r.status === 'rejected') console.error(`[music-library] refresh: ${r.reason?.message || r.reason}`);
+  // An occurrence, not an error: call() already reported the failed request, and a build goes on from the stored copy.
+  for (const r of [recentR, favR]) if (r.status === 'rejected') console.warn(`[music-library] refresh: ${r.reason?.message || r.reason}`);
   const recent = recentR.status === 'fulfilled' ? recentR.value : { data: [] };
   const favHead = favR.status === 'fulfilled' ? favR.value : undefined;
   const since = st.recent_checked_at ? Date.parse(st.recent_checked_at) : 0;
