@@ -1018,3 +1018,22 @@ lines on the frame RPCs. Everything else answers `permission denied` before RLS 
   creates one.
 - The public buckets `bottles` and `dishes` hold the menu app's product photos; every other bucket
   is private, readable only by service_role and by the frames' storage policies.
+
+## Service logins
+
+A service that needs only a few tables does not hold the service key. It signs in as its own auth user
+(`svc-<name>@services.data-layer.local`, app_metadata `{role: service, svc: <name>}`) with the
+publishable key, and RLS gives that user its tables and nothing else: each of its tables carries a
+policy `to authenticated using (public.is_service('<name>'))` and an explicit grant of the verbs
+(00309 on). `test/db/service-logins.test.mjs` lists every service with a write it really makes, and
+checks that no other signed-in user (another service, a frame) reaches those tables.
+
+    bin/make-service-user <name> <out-file>    # creates the user; writes the four env lines, mode 600
+
+The file goes only to where the service runs. Sign-in is `POST /auth/v1/token?grant_type=password`,
+then `apikey: <publishable>` and `Authorization: Bearer <access_token>` on every request; a token
+lasts an hour, so a long-running service refreshes it. To cut a service off, delete or ban its user.
+
+| service | user | tables |
+|---|---|---|
+| surf-report collector (Pi cron) | `surf` | `surf_snapshots`, `surf_hours`, `water_readings` |
