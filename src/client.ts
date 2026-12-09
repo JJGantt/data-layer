@@ -11,6 +11,11 @@ import { fileURLToPath } from 'node:url';
 // its launch config) pass it in the environment. For everything else, this reads the gitignored .env
 // beside the package, so `node -e` one-liners and local scripts work without exporting anything by
 // hand.
+//
+// The key in .env wins over one in the environment. A running session's data MCP is started once and
+// keeps its environment for days, but its server process is replaced on every build (mcpSupervisor.ts),
+// so with the file winning a key rotation reaches it at the next build instead of breaking it.
+const FILE_WINS = new Set(['SUPABASE_KEY']);
 function loadDotEnv(): void {
   try {
     const here = dirname(fileURLToPath(import.meta.url));
@@ -24,8 +29,8 @@ function loadDotEnv(): void {
         const eq = t.indexOf('=');
         if (eq < 1) continue;
         const k = t.slice(0, eq).trim();
-        // Never clobber a value the caller set deliberately.
-        if (!(k in process.env)) process.env[k] = t.slice(eq + 1).trim();
+        // Otherwise never clobber a value the caller set deliberately.
+        if (FILE_WINS.has(k) || !(k in process.env)) process.env[k] = t.slice(eq + 1).trim();
       }
       return;
     }
