@@ -133,7 +133,7 @@ recoverable.
 
 ## API keys: a secret key, sent as `apikey`
 
-Every server-side consumer holds the `servers` secret key (`sb_secret_…`, role service_role) as its
+Every server-side consumer holds the `servers_2026_12` secret key (`sb_secret_…`, role service_role) as its
 `SUPABASE_KEY`; the restaurant menu app holds the `apps` publishable key (`sb_publishable_…`). The
 Workset watch app holds no Supabase key at all (below). A secret key is not a JWT, and the gateway accepts it only in the **`apikey`
 header** — `Authorization: Bearer` alone is a 401. Sending both (what supabase-js and every raw
