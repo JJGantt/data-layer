@@ -33,20 +33,36 @@ const WRITES = {
       'on conflict (station, ts) do update set water_f = excluded.water_f', 'water_readings'],
     ["insert into surf_snapshots (captured_at, spot_id, slug, rows) values (now(), 's', 'x', '[]')", 'surf_snapshots'],
   ],
+  govee: [
+    ["update govee_devices set iot_topic = 't' where device_id = 'd'", 'govee_devices',
+      "insert into govee_devices (key, device_id, sku, display_name) values ('k', 'd', 'H1', 'Lamp')"],
+  ],
 };
 
 describe('service logins', () => {
   for (const [name, writes] of Object.entries(WRITES)) {
-    for (const [sql, table] of writes) {
+    // [sql, table, seed]: a write that is an UPDATE has a seed, the row it changes, written first with
+    // full rights; RLS hides that row from an outsider, so its update changes nothing rather than failing.
+    for (const [sql, table, seed] of writes) {
       test(`${name} writes and reads ${table}`, () => withRollback(async (c) => {
-        await as(c, svc(name), sql);
+        if (seed) await c.query(seed);
+        const w = await as(c, svc(name), sql);
+        assert.equal(w.rowCount, 1);
+        // `as` rolls its own write back, so only the seed (or a row written with full rights) is left to read.
+        if (!seed) await c.query(sql);
         const { rows } = await as(c, svc(name), `select count(*)::int n from ${table}`);
-        assert.ok(rows[0].n >= 0);
+        assert.ok(rows[0].n >= 1);
       }));
       for (const [who, claims] of Object.entries(OUTSIDERS)) {
         test(`${who} can neither write nor read ${table}`, () => withRollback(async (c) => {
-          await assert.rejects(as(c, claims, sql), /row-level security|permission denied/);
-          await c.query(sql);   // a row exists, written with full rights
+          if (seed) {
+            await c.query(seed);
+            const w = await as(c, claims, sql).catch((e) => e);
+            assert.ok(w instanceof Error ? /permission denied/.test(w.message) : w.rowCount === 0);
+          } else {
+            await assert.rejects(as(c, claims, sql), /row-level security|permission denied/);
+            await c.query(sql);   // a row exists, written with full rights
+          }
           const { rows } = await as(c, claims, `select count(*)::int n from ${table}`);
           assert.equal(rows[0].n, 0);
         }));
