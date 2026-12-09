@@ -47,7 +47,9 @@ describe('frame_holiday_order', () => {
     for (let i = 0; i < 6; i++) await version(c, `v${i}`, `p${i}`, style(`s${i % 3}`));
     const o = await order(c, 1000);
     assert.equal(o.start_slot, '1000');
-    assert.deepEqual(o.round_starts, [1, 7, 13]);
+    // A day of 300 s slots is 288; six versions a round makes 48 rounds.
+    assert.equal(o.round_starts.length, 48);
+    assert.equal(o.guids.length, 288);
     for (const s of o.round_starts) assert.deepEqual(o.guids.slice(s - 1, s + 5).sort(), ['v0', 'v1', 'v2', 'v3', 'v4', 'v5']);
   }));
 
@@ -173,6 +175,7 @@ describe('frame_holiday_order', () => {
     const t0 = Date.now();
     const o = await order(c, 1000);
     const ms = Date.now() - t0;
+    assert.equal(o.round_starts.length, 3);            // a day is 288 slots, fewer than three rounds of 400
     assert.ok(ms < 1500, `took ${ms} ms`);
     const src = await sources(c);
     const seq = o.guids.map((g) => src.get(g));
