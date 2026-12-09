@@ -17,6 +17,7 @@
 // GROQ_API_KEY=…`), the same key the hub holds on Fly. No JWT check (config.toml), since the watch holds
 // no Supabase JWT.
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
+import { signVoiceRequest } from "./voicesign.mjs";
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
 const SB_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -98,12 +99,19 @@ async function enqueue(req: Request, q: URLSearchParams): Promise<Response> {
   const capture_start = isoAt(q.get("capture_start")), capture_end = isoAt(q.get("capture_end"));
   const client_now = CLIENT_NOW_RE.test(q.get("client_now") || "") ? q.get("client_now") : null;
   const loc = location(q);
-  const { error } = await db.from("voice_requests").insert({
+  const row = {
     id, transcript, source: "watch-fallback", focus: "hub", status: "fallback", always_on: false,
     ...(capture_start ? { capture_start } : {}), ...(capture_end ? { capture_end } : {}),
     ...(client_now ? { client_now } : {}), ...(loc ? { location: loc } : {}),
     ...(up.error ? {} : { audio: { path, bytes: clip.length, type, ...(dur > 0 ? { dur: +dur.toFixed(1) } : {}) } }),
-  });
+  };
+  // Signed (voicesign.mjs), or the workers refuse it. Without a key the row still goes in, unsigned, so the
+  // worker refuses and reports it rather than the command vanishing here.
+  let signed: Record<string, unknown> = row;
+  try { signed = await signVoiceRequest(row, Deno.env.get("VOICE_SIGNING_KEY")); } catch (e) {
+    console.error(`[voice-fallback] ${id} left unsigned: ${(e as Error).message}`);
+  }
+  const { error } = await db.from("voice_requests").insert(signed);
   if (error) {
     if (error.code === "23505") return json({ transcript, id, duplicate: true });   // a racing resend got there first
     throw new Error(`insert: ${error.message}`);
