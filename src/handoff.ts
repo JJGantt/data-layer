@@ -57,35 +57,45 @@ async function read(id: string): Promise<Row> {
   return data as Row;
 }
 
+let waits = 0;
+
 /** Resolves with the row once `done` says so, however long that takes. `backstopMs` is the read behind
- *  the realtime subscription; a session driving a screen waits on it in seconds, not minutes. */
-function until(id: string, done: (r: Row) => boolean, backstopMs = BACKSTOP_MS): Promise<Row> {
-  return new Promise((resolve) => {
-    const sb = getClient();
+ *  the realtime subscription; a session driving a screen waits on it in seconds, not minutes. `signal` gives
+ *  up the wait (a step's time limit): its channel and backstop close and the promise rejects with the reason.
+ *  Each wait has a channel of its own: the client hands back an open channel of the same name, and adding a
+ *  listener to one already subscribed throws. `deps` stand in for the client and the row read in tests. */
+export function until(id: string, done: (r: Row) => boolean, backstopMs = BACKSTOP_MS,
+  signal?: AbortSignal, deps: { sb?: any; read?: (id: string) => Promise<Row> } = {}): Promise<Row> {
+  const readRow = deps.read || read;
+  return new Promise((resolve, reject) => {
+    const sb = deps.sb || getClient();
     let finished = false;
     let subscribedAt: number | null = null;
     let channelStatus = 'joining';
-    const finish = (r: Row) => {
-      if (finished) return;
+    const stop = () => {
       finished = true;
       clearInterval(backstop);
       sb.removeChannel(ch);
+    };
+    const finish = (r: Row) => {
+      if (finished) return;
+      stop();
       resolve(r);
     };
-    const ch = sb.channel(`handoff-${id}`)
+    const ch = sb.channel(`handoff-${id}-${++waits}`)
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'handoffs', filter: `id=eq.${id}` },
         (p: any) => { if (done(p.new)) finish(p.new); })
-      .subscribe((status) => {
+      .subscribe((status: string) => {
         channelStatus = status;
         // Read once subscribed, so an end that landed before the channel was up is not missed.
         if (status === 'SUBSCRIBED') {
           if (subscribedAt == null) subscribedAt = Date.now();
-          read(id).then((r) => { if (done(r)) finish(r); })
+          readRow(id).then((r) => { if (done(r)) finish(r); })
             .catch((e) => { if (!finished) console.warn(`[handoff] read on subscribe failed (backstop retries): ${e.message}`); });
         }
       });
     const backstop = setInterval(() => {
-      read(id).then((r) => {
+      readRow(id).then((r) => {
         if (!done(r) || finished) return;
         if (backstopMiss(subscribedAt, r.updated_at, Date.now()) === 'deaf') {
           console.error(`[handoff] ${id} reached ${r.status} without its update arriving over realtime`);
@@ -95,6 +105,9 @@ function until(id: string, done: (r: Row) => boolean, backstopMs = BACKSTOP_MS):
         finish(r);
       }).catch((e) => { if (!finished) console.error(`[handoff] backstop read failed: ${e.message}`); });
     }, backstopMs);
+    const giveUp = () => { if (finished) return; stop(); reject(signal!.reason); };
+    if (signal?.aborted) giveUp();
+    else signal?.addEventListener('abort', giveUp, { once: true });
   });
 }
 
@@ -390,10 +403,11 @@ export function unansweredOpenEnd(error: string, host: string, now = new Date())
   return { status: 'failed', error, claimed_by: `${host}:unanswered`, updated_at: now.toISOString() };
 }
 
-function within<T>(p: Promise<T>, what: string, target: string): Promise<T> {
-  let t: NodeJS.Timeout;
-  return Promise.race([p, new Promise<T>((_, no) => { t = setTimeout(() => no(new Error(`${what}: no answer from the screen's agent in ${STEP_MS / 1000}s (${agentHint(target)})`)), STEP_MS); })])
-    .finally(() => clearTimeout(t));
+/** `wait`, given up after STEP_MS: the signal closes what it opened (its channel), and the step fails. */
+function within<T>(wait: (signal: AbortSignal) => Promise<T>, what: string, target: string): Promise<T> {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(new Error(`${what}: no answer from the screen's agent in ${STEP_MS / 1000}s (${agentHint(target)})`)), STEP_MS);
+  return wait(ac.signal).finally(() => clearTimeout(t));
 }
 
 /**
@@ -433,7 +447,7 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
     if (error) throw new Error(`could not open the screen: ${error.message}`);
     let r;
     try {
-      r = await within(until(data.id, (x) => x.status !== 'new', DRIVE_BACKSTOP_MS), 'open', target);
+      r = await within((sig) => until(data.id, (x) => x.status !== 'new', DRIVE_BACKSTOP_MS, sig), 'open', target);
     } catch (e) {
       // No agent answered: end the row here. Claiming it as well is what keeps the never-claimed sweep
       // (realtime.ts sweepMissed, which reads only claimed_by) from reporting this same miss a second time.
@@ -479,7 +493,7 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
   else Object.assign(row, actionRow(op, a));
   const { data: act, error: ins } = await getClient().from('handoff_actions').insert(row).select('id').single();
   if (ins) throw new Error(`could not send the ${op}: ${ins.message}`);
-  const r = await within(until(h.id, (x) => (x.seq || 0) > h.seq || ended(x), DRIVE_BACKSTOP_MS), op, h.target);
+  const r = await within((sig) => until(h.id, (x) => (x.seq || 0) > h.seq || ended(x), DRIVE_BACKSTOP_MS, sig), op, h.target);
   if (op === 'close') return { ...(await shot(h.id)), png: null };
   if (r.status === 'failed') throw new Error(`the screen failed: ${r.error}`);
   // A new screenshot arrives whether the step was done or refused; only the action row says which.
