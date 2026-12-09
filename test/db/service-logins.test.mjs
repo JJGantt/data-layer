@@ -40,6 +40,11 @@ const WRITES = {
     ["insert into device_status (device, name, online) values ('cat-feeder', 'Cat Feeder', true) " +
       'on conflict (device) do update set online = excluded.online', 'device_status'],
   ],
+  litter: [
+    ["insert into litter_events (ts, device, event) values (now(), 'LR4C149149', 'visit')", 'litter_events'],
+    ["insert into device_status (device, name, online) values ('LR4C149149', 'Litter-Robot', true) " +
+      'on conflict (device) do update set online = excluded.online', 'device_status'],
+  ],
   govee: [
     ["update govee_devices set iot_topic = 't' where device_id = 'd'", 'govee_devices',
       "insert into govee_devices (key, device_id, sku, display_name) values ('k', 'd', 'H1', 'Lamp')"],
@@ -84,6 +89,14 @@ describe('service logins', () => {
     await c.query("insert into device_status (device, status) values ('front-door', 'locked')");
     const upd = await as(c, svc('feeder'), "update device_status set status = 'unlocked' where device = 'front-door'");
     assert.equal(upd.rowCount, 0);
+  }));
+
+  test("the litter watcher touches only the robot's status row", () => withRollback(async (c) => {
+    await c.query("insert into device_status (device, status) values ('cat-feeder', 'idle')");
+    const upd = await as(c, svc('litter'), "update device_status set status = 'x' where device = 'cat-feeder'");
+    assert.equal(upd.rowCount, 0);
+    await assert.rejects(as(c, svc('litter'), "insert into device_status (device) values ('front-door')"),
+      /row-level security/);
   }));
 
   test('a service reaches none of the life data', () => withRollback(async (c) => {
