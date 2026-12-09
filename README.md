@@ -1038,3 +1038,4 @@ lasts an hour, so a long-running service refreshes it. To cut a service off, del
 |---|---|---|
 | surf-report collector (Pi cron) | `surf` | `surf_snapshots`, `surf_hours`, `water_readings` |
 | govee-mcp (Mac, Pi) and its `bin/govee-login` | `govee` | `govee_devices` (read, update) |
+| petlibro-mcp collector and MCP (Pi, Mac) | `feeder` | `feeder_commands` (read, claim; never insert), `feeder_feeds`, its own `device_status` row |

@@ -33,6 +33,13 @@ const WRITES = {
       'on conflict (station, ts) do update set water_f = excluded.water_f', 'water_readings'],
     ["insert into surf_snapshots (captured_at, spot_id, slug, rows) values (now(), 's', 'x', '[]')", 'surf_snapshots'],
   ],
+  feeder: [
+    ["update feeder_commands set claimed_by = 'pi' where status = 'pending' and claimed_by is null", 'feeder_commands',
+      "insert into feeder_commands (portions) values (1)"],
+    ["insert into feeder_feeds (kind, portions, fed_at) values ('manual', 1, now()) on conflict do nothing", 'feeder_feeds'],
+    ["insert into device_status (device, name, online) values ('cat-feeder', 'Cat Feeder', true) " +
+      'on conflict (device) do update set online = excluded.online', 'device_status'],
+  ],
   govee: [
     ["update govee_devices set iot_topic = 't' where device_id = 'd'", 'govee_devices',
       "insert into govee_devices (key, device_id, sku, display_name) values ('k', 'd', 'H1', 'Lamp')"],
@@ -69,6 +76,15 @@ describe('service logins', () => {
       }
     }
   }
+
+  test('the feeder can neither queue a feed nor touch another device', () => withRollback(async (c) => {
+    await assert.rejects(as(c, svc('feeder'), 'insert into feeder_commands (portions) values (12)'), /permission denied/);
+    await assert.rejects(as(c, svc('feeder'), "insert into device_status (device, online) values ('front-door', true)"),
+      /row-level security/);
+    await c.query("insert into device_status (device, status) values ('front-door', 'locked')");
+    const upd = await as(c, svc('feeder'), "update device_status set status = 'unlocked' where device = 'front-door'");
+    assert.equal(upd.rowCount, 0);
+  }));
 
   test('a service reaches none of the life data', () => withRollback(async (c) => {
     for (const t of ['list_items', 'voice_requests', 'desk_commands', 'door_commands', 'hub_sessions']) {
