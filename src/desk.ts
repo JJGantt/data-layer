@@ -1299,7 +1299,7 @@ export function formatSessions(numbered: (DeskSession & { n: number; pinned?: bo
 export const USAGE_NOTE_PCT = 75;
 export const USAGE_HOLD_PCT = 90;
 
-export interface UsageReading { five: number; fiveResets: string | null; week: number; weekResets: string | null; at: string }
+export interface UsageReading { five: number | null; fiveResets: string | null; week: number; weekResets: string | null; at: string }
 
 export async function usageNow(): Promise<UsageReading | null> {
   const { data, error } = await getClient().from('claude_usage')
@@ -1308,11 +1308,12 @@ export async function usageNow(): Promise<UsageReading | null> {
   if (error) { console.error(`claude_usage read failed: ${error.message}`); return null; }
   const r = data?.[0];
   if (!r) return null;
-  return { five: Number(r.five_hour_pct), fiveResets: r.five_hour_resets_at, week: Number(r.seven_day_pct),
+  return { five: r.five_hour_pct == null ? null : Number(r.five_hour_pct), fiveResets: r.five_hour_resets_at, week: Number(r.seven_day_pct),
            weekResets: r.seven_day_resets_at, at: r.observed_at };
 }
 
-// "5-hour 92% (resets in 1h 20m), weekly 61% (resets in 3d 4h)", for the model to relay.
+// "5-hour 92% (resets in 1h 20m), weekly 61% (resets in 3d 4h)", for the model to relay. A plan with no
+// 5-hour limit has `five` null, and only the weekly window is named.
 export function describeUsage(u: UsageReading): string {
   const left = (iso: string | null) => {
     if (!iso) return 'reset time unknown';
@@ -1320,12 +1321,14 @@ export function describeUsage(u: UsageReading): string {
     const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
     return 'resets in ' + (d ? `${d}d ${h}h` : h ? `${h}h ${mm}m` : `${mm}m`);
   };
-  return `5-hour ${Math.round(u.five)}% (${left(u.fiveResets)}), weekly ${Math.round(u.week)}% (${left(u.weekResets)})`;
+  const week = `weekly ${Math.round(u.week)}% (${left(u.weekResets)})`;
+  return u.five == null ? week : `5-hour ${Math.round(u.five)}% (${left(u.fiveResets)}), ${week}`;
 }
 
 // A window whose reset has already passed reads 0 until the next turn reports it, so a stale high
 // reading never holds a session back after the window turned over.
 export function effectivePct(u: UsageReading): number {
-  const live = (pct: number, resets: string | null) => (resets && Date.parse(resets) <= Date.now() ? 0 : pct);
+  const live = (pct: number | null, resets: string | null) =>
+    (pct == null || (resets && Date.parse(resets) <= Date.now()) ? 0 : pct);
   return Math.max(live(u.five, u.fiveResets), live(u.week, u.weekResets));
 }
