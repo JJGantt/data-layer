@@ -1,5 +1,6 @@
 import { getClient } from './client.js';
 import { uuid, repeatShare, toEastern, currentVoiceRequest } from './helpers.js';
+import { signedRow } from './desksign.js';
 
 // Dispatching work to a machine, and seeing what is already running there.
 //
@@ -154,7 +155,7 @@ async function awaitVerdict(id: string, write?: () => Promise<string | null>): P
 
 export async function dispatchConfirmed(id: string, kind: string, payload: any): Promise<Verdict> {
   return awaitVerdict(id, async () => {
-    const { error } = await getClient().from('desk_commands').insert({ id, kind, payload });
+    const { error } = await getClient().from('desk_commands').insert(signedRow({ id, kind, payload }));
     return error ? error.message : null;
   });
 }
@@ -919,11 +920,6 @@ export async function transferSession(ref: string, machine: Machine, show = fals
   return { ok: true as const, id: r.id, repo: row.repo, machine: r.machine, live: false, confirmed: r.confirmed, rerouted: r.rerouted };
 }
 
-export async function queued() {
-  const { data } = await getClient().from('desk_queue').select('*').is('claimed', null).order('created');
-  return data ?? [];
-}
-
 /**
  * Whether `row` is the session this MCP server belongs to. The desk launchers export the row id as
  * HUB_SESSION_ID on every machine. A session opened by hand at the Mac has no such variable, so
@@ -1099,7 +1095,7 @@ export async function renameSession(ref: string, name: string) {
   }
   const id = uuid();
   const { error } = await getClient().from('desk_commands')
-    .insert({ id, kind: 'rename_session', payload: { session: row.id, name: clean, target: machine } });
+    .insert(signedRow({ id, kind: 'rename_session', payload: { session: row.id, name: clean, target: machine } }));
   if (error) return { ok: false as const, error: error.message };
   return { ok: true as const, id, name: clean, live: true, repo: row.repo };
 }
@@ -1236,8 +1232,8 @@ export function formatSessionTurns(head: string,
 
 const PARKED_SHOWN = 15;
 
-export function formatSessions(numbered: (DeskSession & { n: number; pinned?: boolean })[], q: any[], summaries: Map<string, string> = new Map()): string {
-  if (!numbered.length && !q.length) return 'No sessions running or parked.';
+export function formatSessions(numbered: (DeskSession & { n: number; pinned?: boolean })[], summaries: Map<string, string> = new Map()): string {
+  if (!numbered.length) return 'No sessions running or parked.';
   const lines: string[] = [];
   // Numbered, because the number is how the user refers to one out loud, and it has to be the same
   // number the pane shows. The machine is named for the same reason: "move it to the Mac" needs the
@@ -1281,10 +1277,6 @@ export function formatSessions(numbered: (DeskSession & { n: number; pinned?: bo
     if (parked > PARKED_SHOWN) {
       lines.push(`- …and ${parked - PARKED_SHOWN} older parked sessions not listed; any of them can still be named by id or by words from its name.`);
     }
-  }
-  if (q.length) {
-    lines.push(`**Queued** (${q.length}, waiting for a slot):`);
-    for (const r of q) lines.push(`- ${r.repo} — ${(r.prompt || '').slice(0, 80)}`);
   }
   return lines.join('\n');
 }

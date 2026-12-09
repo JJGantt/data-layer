@@ -27,6 +27,7 @@ import { cropPng, diffFraction } from './pngDiff.js';
 import { activityMessage, endedMessage, requeuedMessage } from './handoff.js';
 import { followUp } from './desk.js';
 import { judgeShot, pauseVerdict, type Look } from './handoffOutcome.js';
+import { signedRow } from './desksign.js';
 
 const run = promisify(execFile);
 
@@ -589,7 +590,7 @@ async function closeTerminalOf(handoff: string): Promise<void> {
   if (!tty) return;
   terminalWindows.delete(handoff);
   const { error } = await getClient().from('desk_commands')
-    .insert({ id: uuid(), kind: 'close_window', payload: { tty, target: 'mac' } });
+    .insert(signedRow({ id: uuid(), kind: 'close_window', payload: { tty, target: 'mac' } }));
   if (error) console.error(`[handoff] ${handoff} ended but its Terminal window on ${tty} was not asked to close: ${error.message}`);
 }
 
