@@ -16,6 +16,11 @@ const WAKE_TIMEOUT_MS = 45_000;
 const WAKES = new Set<string>(['power', 'open', 'launch', 'input']);
 // The Pi's `check`: Apple TV's title page and its Play, then sound starting.
 const CHECK_TIMEOUT_MS = 40_000;
+// How long the open follow-up waits for the app to start sending sound. A streaming app cold-started by a
+// link on a TV just woken from off can take about 20 s to play (Max: launched 4 s after the wake, its
+// player session up 17 s later with no key pressed), so a shorter wait reports a film about to play as
+// not playing. The wait ends the moment sound flows, so the length costs nothing when it plays.
+export const OPEN_SOUND_WAIT_S = 35;
 
 // Apps by their spoken name, to their package (installed on the TV, checked 2026-10-30).
 export const APPS: Record<string, string> = {
@@ -109,7 +114,7 @@ export async function command(op: Op, args: Record<string, unknown>): Promise<Re
     if (!row.done_at) return { ok: false, error: 'the TV app never answered the open' };
     if (!row.checked_at) return { ...row.result, verified: false, verify_error: 'the Pi did not report what the open led to' };
     const out = judge(row.result, { ok: true, ...row.outcome });
-    if (out.ok && !out.playing) { out.ok = false; out.error = row.outcome?.error || `opened, but ${out.foreground || 'nothing'} is not playing 15 s later`; }
+    if (out.ok && !out.playing) { out.ok = false; out.error = row.outcome?.error || `opened, but ${out.foreground || 'nothing'} is not playing ${OPEN_SOUND_WAIT_S} s later`; }
     return out;
   }
   if (op === 'now' || op === 'media') {
@@ -136,7 +141,7 @@ async function answer(op: Op | 'check', args: Record<string, unknown>): Promise<
 
 // The open's follow-up on the Pi: the app staying in front (4 s, or 10 s when it has to be opened again),
 // Prime's picker (up to 20 s), Apple TV's title page and its Play (up to 20 s), then sound starting (up
-// to 15 s), after a wake.
+// to OPEN_SOUND_WAIT_S), after a wake.
 const OPEN_TIMEOUT_MS = 125_000;
 const timeout = (op: string) => op === 'open' ? OPEN_TIMEOUT_MS : op === 'check' ? CHECK_TIMEOUT_MS : WAKES.has(op) ? WAKE_TIMEOUT_MS : TIMEOUT_MS;
 

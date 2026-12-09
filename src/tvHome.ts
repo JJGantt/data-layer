@@ -24,7 +24,7 @@
 //       lands on the video paused, so a YouTube still silent 6 s in gets one OK press. Playing is the
 //       app's sound actually reaching the output, because a media session reports only what its app
 //       claims. These are bounded waits for an outcome (each gives up
-//       after 15-20 s), not a standing poll: none of these states raises an event the Pi can hear.
+//       after 15-20 s, sound after OPEN_SOUND_WAIT_S), not a standing poll: none of these states raises an event the Pi can hear.
 //   - `link`: the hub's probe when it has just answered a command "not connected" (status-hub
 //     routes/tv.js probeLink), since only adb here can tell a TV that is off from one that is on with
 //     its app dead. Off: answered so. On: the app gets LINK_WAIT_MS to connect, which the hub marks on
@@ -41,7 +41,7 @@ import { promisify } from 'node:util';
 import { homedir } from 'node:os';
 import { getClient } from './client.js';
 import { onInserts } from './realtime.js';
-import { KEYS, openTarget } from './bedroomTv.js';
+import { KEYS, OPEN_SOUND_WAIT_S, openTarget } from './bedroomTv.js';
 
 const run = promisify(execFile);
 const TV = process.env.TV_BIN || `${homedir()}/repos/google-tv/bin/tv`;
@@ -77,7 +77,7 @@ async function passProfilePicker(): Promise<string> {
  *  `wait` seconds for it to start, after `delay` seconds (for a pause, whose last sound is still going
  *  out as it answers). */
 export async function inspect(o: { apple: boolean; play: boolean; wait: number; delay?: number }): Promise<Record<string, unknown>> {
-  const { stdout } = await run(TV, ['check', o.apple ? '1' : '0', o.play ? '1' : '0', String(o.wait), String(o.delay || 0)], { timeout: 60_000 });
+  const { stdout } = await run(TV, ['check', o.apple ? '1' : '0', o.play ? '1' : '0', String(o.wait), String(o.delay || 0)], { timeout: 90_000 });
   const c = JSON.parse(stdout.trim().split('\n').pop() || '{}');
   if (c.title_page === false) delete c.title_page;
   return { ...c, playing: !!c.playing };
@@ -118,7 +118,7 @@ async function followUp(row: any): Promise<void> {
   if (PRIME.test(args)) outcome.profile = await passProfilePicker();
   if (row.op !== 'open') return;
   try {
-    Object.assign(outcome, await inspect({ apple: APPLE.test(args), play: true, wait: 15 }));
+    Object.assign(outcome, await inspect({ apple: APPLE.test(args), play: true, wait: OPEN_SOUND_WAIT_S }));
   } catch (e: any) {
     outcome.error = String(e.stderr || e.message).trim();
     console.error('[tv] open follow-up', outcome.error);

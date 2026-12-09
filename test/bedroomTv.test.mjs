@@ -2,7 +2,7 @@
 // look at the TV (whether the app is sending sound, and Apple TV's title page).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { judge, openTarget } from '../dist/bedroomTv.js';
+import { judge, openTarget, OPEN_SOUND_WAIT_S } from '../dist/bedroomTv.js';
 
 const APPLE = 'com.apple.atve.androidtv.appletv';
 const YT = 'com.google.android.youtube.tv';
@@ -83,5 +83,12 @@ describe('openTarget', () => {
     assert.equal(openTarget({ url: 'https://youtu.be/x', package: YT }), YT);
     assert.equal(openTarget({ url: PRIME_LINK }), PRIME);
     assert.equal(openTarget({ url: 'https://example.com/' }), null);
+  });
+});
+
+describe('the open follow-up', () => {
+  test('waits for sound long enough for a streaming app cold-started on a TV just woken from off', () => {
+    // Measured: Max launched 4 s after the wake and began playing 17 s after that, with no key pressed.
+    assert.ok(OPEN_SOUND_WAIT_S >= 4 + 17 + 10, `waits only ${OPEN_SOUND_WAIT_S} s`);
   });
 });
