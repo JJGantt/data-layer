@@ -11,11 +11,11 @@
 import { getClient } from './client.js';
 import * as appleMusic from './appleMusic.js';
 
-async function all(path: string): Promise<any[]> {
-  let page = await appleMusic.call('GET', path, { limit: 100 });
+async function all(path: string, call: typeof appleMusic.call = appleMusic.call): Promise<any[]> {
+  let page = await call('GET', path, { limit: 100 });
   const out = [...(page.data || [])];
   while (page.next) {
-    page = await appleMusic.call('GET', page.next);
+    page = await call('GET', page.next);
     out.push(...(page.data || []));
   }
   return out;
@@ -34,17 +34,24 @@ async function setState(patch: Record<string, unknown>): Promise<void> {
 }
 
 let favId: string | undefined;
-/** The Favorite Songs playlist (its id found once per process, then read directly: one call). */
-async function favoritesPlaylist(): Promise<any> {
+/** The Favorite Songs playlist (its id found once per process, then read directly: one call). Apple can
+ *  give the playlist a new id (the old one then answers 404), so any failure reading the remembered id
+ *  falls back to finding it by name again. `call` is injectable for tests. */
+export async function favoritesPlaylist(call: typeof appleMusic.call = appleMusic.call): Promise<any> {
   if (favId) {
-    const r = await appleMusic.call('GET', `/v1/me/library/playlists/${favId}`);
-    if (r.data?.[0]?.attributes?.name === 'Favorite Songs') return r.data[0];
+    try {
+      const r = await call('GET', `/v1/me/library/playlists/${favId}`);
+      if (r.data?.[0]?.attributes?.name === 'Favorite Songs') return r.data[0];
+    } catch { /* the remembered id is gone; found again by name below, which reports if it fails too */ }
+    favId = undefined;
   }
-  const fav = (await all('/v1/me/library/playlists')).find((p) => p.attributes?.name === 'Favorite Songs');
+  const fav = (await all('/v1/me/library/playlists', call)).find((p) => p.attributes?.name === 'Favorite Songs');
   if (!fav) throw new Error('music library: no Favorite Songs playlist in the library');
   favId = fav.id;
   return fav;
 }
+/** Test hook: set or clear the remembered Favorite Songs id. */
+export function _setFavId(id: string | undefined): void { favId = id; }
 const favoriteIds = async (favId: string) =>
   new Set((await all(`/v1/me/library/playlists/${favId}/tracks`)).map(catalogId).filter(Boolean) as string[]);
 
@@ -93,16 +100,22 @@ export async function lastFullSync(): Promise<{ at?: string; by?: string }> {
 export async function refresh(): Promise<string> {
   const st = await state();
   const stamp = new Date().toISOString();
-  const [recent, favHead] = await Promise.all([
+  // Each half stands alone: one Apple endpoint failing (recently-added answers 500 at times) is reported
+  // and the other half is still folded in. The part that failed is caught up by the next build.
+  const [recentR, favR] = await Promise.allSettled([
     appleMusic.call('GET', '/v1/me/library/recently-added', { limit: 25 }),
     favoritesPlaylist(),
   ]);
+  for (const r of [recentR, favR]) if (r.status === 'rejected') console.error(`[music-library] refresh: ${r.reason?.message || r.reason}`);
+  const recent = recentR.status === 'fulfilled' ? recentR.value : { data: [] };
+  const favHead = favR.status === 'fulfilled' ? favR.value : undefined;
   const since = st.recent_checked_at ? Date.parse(st.recent_checked_at) : 0;
   const albums = (recent.data || []).filter((x: any) => x.type === 'library-albums' && Date.parse(x.attributes?.dateAdded || '') > since);
   const changes: string[] = [];
-  const favModified = favHead.attributes?.lastModifiedDate;
+  const favModified = favHead?.attributes?.lastModifiedDate;
   const favChanged = !!favModified && Date.parse(favModified) !== Date.parse(st.favorites_modified_at ?? '');
-  const favorites = favChanged || albums.length ? await favoriteIds(favHead.id) : new Set<string>();
+  // Without Favorite Songs, new songs go in unfavorited; the next refresh that reads it sets them right.
+  const favorites = favHead && (favChanged || albums.length) ? await favoriteIds(favHead.id) : new Set<string>();
   if (albums.length) {
     const songs = (await Promise.all(albums.map((a: any) => all(`/v1/me/library/albums/${a.id}/tracks`)))).flat();
     const rows = songs.map((s) => rowOf(s, favorites, stamp)).filter(Boolean) as Record<string, unknown>[];

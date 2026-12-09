@@ -246,6 +246,15 @@ export async function similar(name: string): Promise<{ name: string; match: numb
 
 export interface Request { mode: Mode; song_id?: string; artist_id?: string; length?: number; exclude?: string[] }
 
+/** The pre-build refresh, never fatal: a failure is reported and the build goes on from the copy as it
+ *  stands, which is at most a few added songs behind. */
+export async function refreshSafely(refresh: () => Promise<string>): Promise<string> {
+  try { return await refresh(); } catch (e: any) {
+    console.error(`[music-queue] library refresh failed, building from the copy as it is: ${e?.message || e}`);
+    return 'nothing new';
+  }
+}
+
 /** Build a queue for a request. `rand` is injectable for tests. */
 export async function build(req: Request, rand: () => number = Math.random): Promise<{ songs: Song[]; note: string }> {
   if (!MODES.includes(req.mode)) throw new ValidationError(`unknown mode ${req.mode}; one of ${MODES.join(', ')}`);
@@ -253,7 +262,7 @@ export async function build(req: Request, rand: () => number = Math.random): Pro
   const length = Math.max(1, Math.round(req.length || p.length));
   // Fold in anything added or favorited since the last look, alongside reading the copy; the copy is read
   // again only when that found something.
-  const [changed, firstRead, skips] = await Promise.all([musicLibrary.refresh(), libraryRows(), skipCounts()]);
+  const [changed, firstRead, skips] = await Promise.all([refreshSafely(musicLibrary.refresh), libraryRows(), skipCounts()]);
   const lib = (changed === 'nothing new' ? firstRead : await libraryRows()).filter((r) => !isNonMusic(r));
 
   // His library by artist.

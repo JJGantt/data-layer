@@ -718,6 +718,10 @@ The library copy is kept current three ways (`src/musicLibrary.ts`):
   happen.
 - **His own changes, before every build**: `refresh` asks Apple for the recently-added albums and Favorite
   Songs' `lastModifiedDate` (two calls, ~1 s, run alongside reading the copy) and copies only what is new.
+  Neither call can stop a build: a half that fails (recently-added answers HTTP 500 at times) is reported
+  as an error and the other half still lands, and if the whole refresh throws the queue is built from the
+  copy as it stands. Favorite Songs' id is remembered per process, and Apple can change it (the old id
+  then answers 404), so a failed read of the remembered id looks the playlist up by name again.
 - **Removals, weekly**: Apple has no change feed and the quick check cannot see a removal, so
   `bin/music-library-sync.mjs` re-reads everything. The Pi's crontab runs it Sundays at 04:30
   (`music-library-sync.mjs pi`); the Mac's `com.jaredgantt.music-library-sync` (plist in `launchd/`) runs
