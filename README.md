@@ -1001,3 +1001,20 @@ the voice worker from its own `.env`, the MCP from its launch config — are una
 
 It is the **service_role** key: it bypasses RLS entirely, so anything holding it can read and write
 every table.
+
+## What a client key can reach
+
+Two roles act for clients: `anon` (the publishable keys inside the restaurant menu app and Workset)
+and `authenticated` (the frames' logins, users made by non-local-frame `bin/make-frame-user` through
+the admin API). Each holds a table privilege only where a policy for it uses that verb (00307), so the
+complete list of what a client can touch is `select * from pg_policies` plus the `grant execute`
+lines on the frame RPCs. Everything else answers `permission denied` before RLS is consulted.
+
+- A new table starts with RLS on (00154) and no client privileges (00307), both by event trigger. A
+  table a client reaches needs its policy AND an explicit `grant <verbs> on … to <role>` after the
+  create. Granting only what the policy covers is enforced by `test/db/client-grants.test.mjs`.
+- Public sign-up is off (`disable_signup`, set through the Management API, not in `config.toml`), so
+  the publishable key cannot mint an `authenticated` user. Only the admin API with the service key
+  creates one.
+- The public buckets `bottles` and `dishes` hold the menu app's product photos; every other bucket
+  is private, readable only by service_role and by the frames' storage policies.

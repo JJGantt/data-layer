@@ -174,8 +174,10 @@ from the last two hours; a capture never overwrites.
 - **A new table in `public` has RLS on from the moment it exists**: the `enable_rls_on_new_table`
   event trigger (00154) turns it on, because a publishable key ships inside the restaurant menu app and
   acts as `anon`. With no policy that locks out every client key, which is the
-  right default (service_role bypasses RLS). Add policies only for a table a client genuinely reaches
-  with a publishable key, and grant only the verbs that client uses.
+  right default (service_role bypasses RLS). It also starts with **no privileges for anon or
+  authenticated** (00307's event trigger), so a table a client genuinely reaches needs both its policy
+  and an explicit `grant <verbs> … to <role>` after the create, only the verbs the policy covers
+  (`test/db/client-grants.test.mjs` fails otherwise).
 - Apply them with `./migrate.sh`, from whichever machine wrote them.
 - Transport files (`mcpServer.ts`, `http.ts`) hold no logic — put it in the domain module so the MCP and the
   HTTP API cannot disagree about what a write means.
