@@ -89,8 +89,9 @@ def bt_address(cfg):
 
 async def main():
     load_env()
-    ops.install(machine=MACHINE, service="withings-scale")
+    # Before ops.install: it adds a root handler, after which basicConfig does nothing and INFO lines are lost.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    ops.install(machine=MACHINE, service="withings-scale")
     cfg = json.load(open(CONFIG))
     mac, kl = bt_address(cfg), cfg["kl"]
     since = float(cfg["since"])
