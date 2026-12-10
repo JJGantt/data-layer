@@ -43,6 +43,10 @@ Pi). `dist/mcpHttp.js` is one copy for every session on the machine, registered 
   it: the plist sets `PATH` and `CLAUDE_BIN`; the hub token comes from status-hub's `.env` (`hub.ts`).
 - **Failures** report as service `data-mcp` (the child's tool errors, as with stdio) and the front beats
   every 60 s while a request through it reaches a child and comes back.
+- **Only the Mac runs it.** Pi sessions (`pi-desk`) and the Fly session machine (voice-pipeline
+  `fly-desk/entrypoint.sh`) still start stdio copies. On the Pi a session's tool servers measure about
+  490 MB (this one 145 MB of it), so shared servers there save that per extra session but cost it all
+  the time, sessions or not; whether to move it is open.
 - **The voice worker keeps its stdio copy**: it sets per-worker variables (`DATA_CALLER`, `DATA_TS_FILE`,
   `DATA_REQ_FILE`, `DATA_AGENT`) that change what the tools do, and a shared server cannot carry them.
 - Install: `cp launchd/com.jaredgantt.data-mcp.plist ~/Library/LaunchAgents/ && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.jaredgantt.data-mcp.plist`.
