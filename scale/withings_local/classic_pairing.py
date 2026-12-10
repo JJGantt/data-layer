@@ -138,6 +138,23 @@ def _pairing_status(event: bytes, controller: int, target: bytes) -> tuple[bool,
     return event_type == MGMT_COMMAND_COMPLETE, status
 
 
+def _bind_mgmt(sock: socket.socket) -> None:
+    """Bind to the management control channel. CPython before 3.14 rejects an HCI (dev, channel) tuple
+    ("bind(): wrong format"), so call bind(2) with a packed sockaddr_hci directly."""
+    try:
+        sock.bind((MGMT_NO_DEVICE, MGMT_CONTROL_CHANNEL))
+        return
+    except OSError as err:
+        if "wrong format" not in str(err):
+            raise
+    import ctypes  # noqa: PLC0415 - only on Pythons that need it
+    libc = ctypes.CDLL(None, use_errno=True)
+    addr = struct.pack("<HHH", socket.AF_BLUETOOTH, MGMT_NO_DEVICE, MGMT_CONTROL_CHANNEL)
+    if libc.bind(sock.fileno(), ctypes.c_char_p(addr), len(addr)) != 0:
+        errno = ctypes.get_errno()
+        raise OSError(errno, f"bind to the management channel failed (errno {errno})")
+
+
 async def _pair_br_edr(device_path: str, timeout: float = PAIR_TIMEOUT) -> None:
     """Send exactly one Linux management Pair Device command for BR/EDR."""
     index, request = _management_packet(device_path, MGMT_PAIR)
@@ -147,7 +164,7 @@ async def _pair_br_edr(device_path: str, timeout: float = PAIR_TIMEOUT) -> None:
     except OSError as err:
         raise PairingUnsupported("pairing_not_available") from err
     try:
-        sock.bind((MGMT_NO_DEVICE, MGMT_CONTROL_CHANNEL))
+        _bind_mgmt(sock)
         sock.setblocking(False)
     except OSError as err:
         sock.close()
