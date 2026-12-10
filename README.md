@@ -899,6 +899,9 @@ behind it.
   sent only to Withings) writes `~/.config/withings/scale.json` with `since` = now; `sudo
   .venv/bin/python -I pair.py` while the scale's button is held 3 s. A battery change can lose the bond:
   run `pair.py` again.
+- The `mac` Withings returns is the scale's Wi-Fi MAC; its Bluetooth address can differ (this Body answers
+  at that MAC + 1, named `Body <last byte>` in `bluetoothctl devices`). Set it as `bt_mac` in `scale.json`
+  and `pair.py` and the bridge use it; without it, pairing never sees the scale.
 - Range is a few meters, and only the Pi can hold the bond, so the scale has no fallback machine. If the
   phone's Withings app reaches the scale first it uploads the readings and clears them from the scale, and
   the Pi misses that weigh-in.

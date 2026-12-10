@@ -16,7 +16,8 @@ CONFIG = os.environ.get("WITHINGS_SCALE_CONFIG", "/home/jaredgantt/.config/withi
 
 
 async def main():
-    mac = json.load(open(CONFIG))["mac"].upper()
+    cfg = json.load(open(CONFIG))
+    mac = (cfg.get("bt_mac") or cfg["mac"]).upper()   # same rule as bridge.bt_address
     path = "/org/bluez/hci0/dev_" + mac.replace(":", "_")
     # BlueZ needs to have seen the scale before it can pair with it: scan while it is in setup mode.
     print("Scanning for the scale for up to 40 s; hold the button under it for 3 seconds now.")

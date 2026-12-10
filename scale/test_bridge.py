@@ -34,5 +34,14 @@ class RowsFor(unittest.TestCase):
         self.assertEqual(bridge.rows_for([g(5, T), g(6, T, 70)], since=T - 1, users={5}), ([], []))
 
 
+class BtAddress(unittest.TestCase):
+    def test_bt_mac_wins_over_the_account_mac(self):
+        self.assertEqual(bridge.bt_address({"mac": "a4:7e:fa:00:00:34", "bt_mac": "a4:7e:fa:00:00:35"}),
+                         "A4:7E:FA:00:00:35")
+
+    def test_without_bt_mac_the_account_mac_is_used(self):
+        self.assertEqual(bridge.bt_address({"mac": "a4:7e:fa:00:00:34"}), "A4:7E:FA:00:00:34")
+
+
 if __name__ == "__main__":
     unittest.main()

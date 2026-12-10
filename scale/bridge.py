@@ -81,12 +81,18 @@ def insert(rows):
         return json.load(r)
 
 
+def bt_address(cfg):
+    """The scale's Bluetooth address. Withings reports the scale's Wi-Fi MAC; the Bluetooth address can differ
+    (the Body here answers at that MAC + 1), so `bt_mac`, when set, wins."""
+    return (cfg.get("bt_mac") or cfg["mac"]).upper()
+
+
 async def main():
     load_env()
     ops.install(machine=MACHINE, service="withings-scale")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = json.load(open(CONFIG))
-    mac, kl = cfg["mac"].upper(), cfg["kl"]
+    mac, kl = bt_address(cfg), cfg["kl"]
     since = float(cfg["since"])
     users = set(cfg["users"]) if cfg.get("users") else None
 
