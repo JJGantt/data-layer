@@ -271,9 +271,10 @@ export function activityMessage(r: { id: string; taps: number; typed: number; no
 export function requeuedMessage(r: { id: string; taps: number; typed: number; note?: string | null }): string {
   const what = r.note ? ` ("${r.note}")` : '';
   return `[Handoff ${r.id}] Your handoff${what} went untouched for a while, so it was put back in the queue behind another `
-    + `session's and will come back to Jared's phone when that one ends. Look now whether the step is already done `
-    + `(drive_screen look with this id, or your own tools): if it is, end it with drive_screen close and this id and `
-    + `carry on; if it is no longer needed, close it the same way. If it is still needed, end your turn without replying.`;
+    + `session's and will come back to Jared's phone when that one ends. Check now with your own tools whether the step is already done `
+    + `(a queued ask has no screen, so drive_screen look cannot show it; drive_screen close with this id still works): `
+    + `if it is done or no longer needed, end it with drive_screen close and this id and carry on. `
+    + `If it is still needed, end your turn without replying.`;
 }
 
 // DRIVING A SCREEN — a session uses the same agents to work a screen itself, with nobody in the loop.
@@ -433,6 +434,11 @@ export function ownsHandoff(op: string, handoffSession: string | null | undefine
  */
 export const closesOnTheRow = (op: string, status: string): boolean => op === 'close' && status === 'new';
 
+/** Whether the screen's agent would refuse `op` on a handoff in `status` without a new screenshot: it acts only on
+ *  an open handoff, and on a queued one only to end it (handoffAgent.ts `act`). Sent anyway, the call would wait
+ *  for a screenshot that never comes and time out blaming the machine. */
+export const queuedRefuses = (op: string, status: string): boolean => status === 'queued' && op !== 'close';
+
 export async function driveScreen(op: DriveOp, a: { id?: string; target?: string; app?: string; x?: number; y?: number;
   x2?: number; y2?: number; direction?: string; amount?: number; modifiers?: string[]; text?: string; key?: string; note?: string }): Promise<Shot> {
   if (!(DRIVE_OPS as readonly string[]).includes(op)) throw new ValidationError(`op must be one of ${DRIVE_OPS.join(', ')}`);
@@ -479,6 +485,9 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
   const ownHandoff = ownsHandoff(op, h.session, sid, rows);
   if (h.driver !== 'session' && !ownHandoff) throw new ValidationError(`handoff ${a.id} was handed to Jared; drive only a screen you opened with drive_screen`);
   if (['done', 'cancelled', 'failed'].includes(h.status)) throw new ValidationError(`handoff ${a.id} has already ended (${h.status}); open a new one`);
+  if (queuedRefuses(op, h.status)) {
+    throw new ValidationError(`handoff ${a.id} is queued behind another handoff on that screen, which he is working on; it has no screen to ${op} until that one ends and it opens`);
+  }
   if (closesOnTheRow(op, h.status)) {
     const { data: gone, error: uerr } = await getClient().from('handoffs')
       .update({ status: 'cancelled', error: 'closed before any agent claimed it', updated_at: new Date().toISOString() })

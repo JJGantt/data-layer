@@ -2,7 +2,7 @@
 // turns it into DevTools input (src/handoffAgent.ts cdpKey, scrollDelta).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeKey, actionRow, ownsHandoff, closesOnTheRow, agentHint, unansweredOpenEnd } from '../dist/handoff.js';
+import { normalizeKey, actionRow, ownsHandoff, closesOnTheRow, queuedRefuses, requeuedMessage, agentHint, unansweredOpenEnd } from '../dist/handoff.js';
 import { cdpKey, scrollDelta } from '../dist/handoffAgent.js';
 
 describe('normalizeKey', () => {
@@ -34,6 +34,19 @@ describe('closesOnTheRow', () => {
     assert.equal(closesOnTheRow('close', 'new'), true);
     assert.equal(closesOnTheRow('close', 'open'), false);
     assert.equal(closesOnTheRow('look', 'new'), false);
+  });
+});
+
+describe('queuedRefuses', () => {
+  test('a queued handoff takes only a close; an open one takes everything', () => {
+    for (const op of ['look', 'tap', 'type', 'key', 'scroll']) assert.equal(queuedRefuses(op, 'queued'), true);
+    assert.equal(queuedRefuses('close', 'queued'), false);
+    for (const op of ['look', 'tap', 'close']) assert.equal(queuedRefuses(op, 'open'), false);
+  });
+  test('the message to the session of a requeued ask asks only for what a queued ask takes', () => {
+    const m = requeuedMessage({ id: 'h1', taps: 0, typed: 0, note: 'Sign in' });
+    assert.match(m, /drive_screen close with this id/);
+    assert.doesNotMatch(m, /drive_screen look with this id/);
   });
 });
 
