@@ -1,6 +1,7 @@
 import { getClient } from './client.js';
 import { uuid, repeatShare, toEastern, currentVoiceRequest } from './helpers.js';
 import { signedRow } from './desksign.js';
+import { callerPid, callerSessionId } from './caller.js';
 
 // Dispatching work to a machine, and seeing what is already running there.
 //
@@ -921,15 +922,17 @@ export async function transferSession(ref: string, machine: Machine, show = fals
 }
 
 /**
- * Whether `row` is the session this MCP server belongs to. The desk launchers export the row id as
- * HUB_SESSION_ID on every machine. A session opened by hand at the Mac has no such variable, so
- * there the parent pid decides: this server is a stdio child of the claude process, whose pid is on
- * the row. Only on the Mac, the one darwin machine: on Linux a pid match could be a different box.
+ * Whether `row` is the session calling this MCP server (caller.ts). The desk launchers export the row
+ * id as HUB_SESSION_ID on every machine. A session opened by hand at the Mac has no such variable, so
+ * there the pid of its claude process decides, which is on the row. Only on the Mac, the one darwin
+ * machine: on Linux a pid match could be a different box.
  */
 function isSelf(row: DeskSession): boolean {
-  if (process.env.HUB_SESSION_ID && process.env.HUB_SESSION_ID === row.id) return true;
+  const sid = callerSessionId();
+  if (sid && sid === row.id) return true;
+  const pid = callerPid();
   return process.platform === 'darwin' && machineOf(row.worker) === 'mac'
-    && row.pid != null && Number(row.pid) === process.ppid;
+    && row.pid != null && pid != null && Number(row.pid) === pid;
 }
 
 /**

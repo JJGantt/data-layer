@@ -7,7 +7,8 @@ Three entry points over the same modules:
 
 | | what | who runs it |
 |---|---|---|
-| `dist/mcp.js` | the MCP tools | every Claude session, Mac and Pi, via `~/.claude.json` |
+| `dist/mcp.js` | the MCP tools | the voice worker's own copy, and any session not yet on the shared server, over stdio |
+| `dist/mcpHttp.js` | the same MCP tools, ONE process shared by every session on the machine, over HTTP on `127.0.0.1:27196` (below) | launchd `com.jaredgantt.data-mcp` on the Mac |
 | `dist/http.js` | JSON API on `127.0.0.1:27186` (`DATA_HTTP_HOST` to widen; bearer `DATA_HTTP_TOKEN` on every request, JSON bodies only), and with `HOME_AGENT=1` the Pi's home-network jobs (below) | `data-http.service` on the Pi; its one caller is gmail-watcher's Walmart handler |
 | `dist/homeAgent.js` | the Mac's fallback for those home-network jobs | launchd `com.jaredgantt.home-agent` on the Mac (`launchd/`) |
 
@@ -17,6 +18,35 @@ the other's sessions within about fifteen minutes. `CLAUDE.md` covers what to kn
 `dist/http.js` reports its errors and beats to the ops responder (health/responder) through
 `ops_report.cjs`, a copy of that repo's reporter (edit it there). A request it rejects as invalid (400)
 is answered, not reported; any other failure is `console.error`, which is what reports it.
+
+## The shared data MCP
+
+Each Claude session used to start its own copy of this server (about 60 MB on the Mac, 150 MB on the
+Pi). `dist/mcpHttp.js` is one copy for every session on the machine, registered in `~/.claude.json` as
+
+    "data": {"type": "http", "url": "http://127.0.0.1:27196/mcp",
+             "headersHelper": "/Users/jaredgantt/repos/data-layer/bin/mcp-headers", "alwaysLoad": true}
+
+- **Who is calling.** Tools that act for "this session" (follow_up's gate, request_handoff, publish_report,
+  end_session on itself, start_session's re-dispatch refusal) read the caller from `src/caller.ts`, never
+  from `process.env`. Over HTTP it comes from headers that `bin/mcp-headers` sends: Claude Code runs that
+  script as a child of each session's claude process, in its cwd and environment, so it reports
+  `$HUB_SESSION_ID`, the claude pid and the cwd. A static `headers` block cannot carry the pid or cwd,
+  which is why it is a helper. The bearer token (`DATA_MCP_TOKEN` in `.env`) is read by the same script.
+- **Front and child.** `mcpHttp.js` owns the port, checks Host and the token, and proxies to a child
+  (`mcpHttpChild.js`) on a private unix socket. A build that rewrites `dist/mcpServer.js` starts a new
+  child; once it listens, new requests go to it and the old one drains (calls in flight finish, then it
+  exits). An open session's next request then gets 404 from the new child, and Claude Code initializes
+  again, retries the call and re-reads `tools/list`: new code and tool descriptions reach every session
+  with no call lost. A build whose child fails to start leaves the old child serving and is reported.
+- **Environment.** It runs under launchd, not a session, so it has only what the plist and `.env` give
+  it: the plist sets `PATH` and `CLAUDE_BIN`; the hub token comes from status-hub's `.env` (`hub.ts`).
+- **Failures** report as service `data-mcp` (the child's tool errors, as with stdio) and the front beats
+  every 60 s while a request through it reaches a child and comes back.
+- **The voice worker keeps its stdio copy**: it sets per-worker variables (`DATA_CALLER`, `DATA_TS_FILE`,
+  `DATA_REQ_FILE`, `DATA_AGENT`) that change what the tools do, and a shared server cannot carry them.
+- Install: `cp launchd/com.jaredgantt.data-mcp.plist ~/Library/LaunchAgents/ && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.jaredgantt.data-mcp.plist`.
+  Tests: `test/mcpHttp.test.mjs`.
 
 ## Modules
 

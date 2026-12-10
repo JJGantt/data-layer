@@ -1,6 +1,7 @@
 import { getClient } from './client.js';
 import { now, ValidationError, currentVoiceRequest } from './helpers.js';
 import * as lists from './lists.js';
+import { hubToken, hubUrl } from './hub.js';
 
 // Saving the audio of the command being answered onto a list item: a song idea played into the phone
 // or the watch. The cut, the storage and the playback are the hub's (status-hub /api/list-recordings);
@@ -14,9 +15,8 @@ export interface SaveOpts { after?: string; start_s?: number }
 export async function saveRecording(itemPrefix: string, listId: string | null, opts: SaveOpts): Promise<string> {
   const requestId = currentVoiceRequest();
   if (!requestId) throw new ValidationError('there is no voice command in flight to take a recording from — this only works on a spoken command from the phone or the watch');
-  const hub = process.env.HUB_URL || 'https://jared-status-hub.fly.dev';
-  const token = process.env.HUB_TOKEN;
-  if (!token) throw new Error('HUB_TOKEN is not set for the data server, so it cannot reach the hub');
+  const hub = hubUrl();
+  const token = hubToken();
   const id = await lists.resolveListItemId(listId, itemPrefix);
   if (!id) return `No item matched id '${itemPrefix}'${listId ? ` on '${listId}'` : ''}.`;
   const body: Record<string, unknown> = { request_id: requestId, item_id: id };

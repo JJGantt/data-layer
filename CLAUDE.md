@@ -86,6 +86,11 @@ else.
 
 ## A running session picks up a rebuild by itself
 
+On the Mac sessions use the shared HTTP server (README § The shared data MCP), which swaps in a new
+child on a build the same way and needs no restart either. Anything that acts for "this session" reads
+`caller.ts`, never `process.env.HUB_SESSION_ID`, `process.cwd()` or `process.ppid`: in the shared server
+those are the server's own. What follows is the stdio path, which the voice worker still uses.
+
 Sessions and the voice worker start `dist/mcp.js` once and keep it for days. That file is only a
 supervisor (`mcpSupervisor.ts`): it runs the real server, `dist/mcpServer.js`, as a child, and when a
 build rewrites that file it swaps in a fresh child between calls, replaying the session's `initialize`

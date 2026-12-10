@@ -1,0 +1,10 @@
+#!/bin/sh
+# Claude Code's headersHelper for the shared data MCP (src/mcpHttp.ts). Claude Code runs it as a child of
+# each session's claude process, in the session's working directory and environment, so it can say which
+# session is calling: its desk row ($HUB_SESSION_ID), its claude pid ($PPID) and its cwd. The bearer token
+# is read from .env here, so ~/.claude.json carries none.
+DIR=$(cd "$(dirname "$0")/.." && pwd)
+TOKEN=$(sed -n 's/^DATA_MCP_TOKEN=//p' "$DIR/.env" | head -n 1)
+json() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+printf '{"Authorization":"Bearer %s","X-Hub-Session-Id":"%s","X-Session-Pid":"%s","X-Session-Cwd":"%s"}\n' \
+  "$(json "$TOKEN")" "$(json "${HUB_SESSION_ID:-}")" "$PPID" "$(json "$PWD")"

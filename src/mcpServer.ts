@@ -38,6 +38,9 @@ import * as musicApp from './musicApp.js';
 import * as switchbot from './switchbot.js';
 import * as conversation from './conversation.js';
 import { createRequire } from 'node:module';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { callerSessionId } from './caller.js';
 
 // Errors go to the ops responder (health/responder). ops_report.cjs is a copy of its reporter (edit
 // it there). This runs as a subprocess of every session and of the voice worker, not as a service, so
@@ -55,6 +58,9 @@ const PRODUCE_TYPE_DESC = "Set ONLY for fruits and vegetables; pick exactly one,
 const PANTRY_NOTE = "PANTRY: he keeps a pantry of the specific branded products he owns. Whenever the food includes anything packaged or store-bought — a sauce, tofu, bread, cereal, yogurt, milk, a frozen food — call get_pantry FIRST (with `at` when he ate it earlier than now) and do what it says: at home, a food of his named without a brand IS his pantry product, sent as an ingredient carrying its `pantry_id` with amount and unit and NO macros, which the server fills from the label; away from home, a generic estimate unless he named the brand. ";
 const PANTRY_ID_PROP = { type: 'number', description: "A pantry item's id from get_pantry, when this ingredient is that product. Send it with amount + unit, in one of the units get_pantry lists for that item under 'amounts in' (grams only where it lists them; for a liquid weighed in grams whose label is a volume, convert to ml yourself first) and leave food and the macros out: the server fills them from the label." };
 
+// Helpers above this line are shared; everything from here to createServer's end is one server's
+// handlers. Left at the outer indentation to keep its history readable.
+export function createServer(): Server {
 const server = new Server({ name: 'data', version: '2.0.0' }, { capabilities: { tools: { listChanged: true } } });
 
 // The `list` parameter is free text and an unknown name CREATES a list, so a near-miss ('groceries'
@@ -687,7 +693,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       // A dispatched session handing its OWN request back to start_session would open a second session
       // for the same work: the words it was given can still say "start a session in X and have it...",
       // and that reads like an order. The launchers tell it otherwise; this is the guarantee.
-      if (await desk.redispatch(process.env.HUB_SESSION_ID, String(a.prompt || ''))) {
+      if (await desk.redispatch(callerSessionId() ?? undefined, String(a.prompt || ''))) {
         return text('Not started: you ARE the session this request was dispatched to. Do the work yourself.');
       }
       // The usage gate (desk.ts USAGE_HOLD_PCT). Refusing is the whole mechanism: the caller is told to
@@ -730,8 +736,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       return text(`Started "${label}" in ${where} on the ${on}.${onCodex}${moved}${why} ${back}${usageNote}`);
     }
     if (name === 'follow_up' || (name === 'resume_session' && a.prompt)) {
-      // A session (HUB_SESSION_ID set) reaches another only while that one is mid-turn: src/sessionGate.ts.
-      const caller = process.env.HUB_SESSION_ID || null;
+      // A session (callerSessionId set) reaches another only while that one is mid-turn: src/sessionGate.ts.
+      const caller = callerSessionId();
       if (caller && a.session) {
         const found = await desk.resolveSession(String(a.session), { anyStatus: true });
         if (found.ok) {
@@ -966,9 +972,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 });
 
-async function main() {
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+return server;
 }
 
-main().catch(err => { console.error('MCP server error:', err); process.exit(1); });
+// Over stdio (the supervisor's child, the voice worker's copy) this file is the server. The shared HTTP
+// server (mcpHttp.ts) imports createServer instead, and must not start a stdio server here.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  createServer().connect(new StdioServerTransport())
+    .catch((err) => { console.error('MCP server error:', err); process.exit(1); });
+}

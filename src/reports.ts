@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { getClient } from './client.js';
 import { uuid } from './helpers.js';
+import { callerCwd, callerSessionId } from './caller.js';
 
 // Publishing an HTML write-up of finished work.
 //
@@ -16,12 +17,13 @@ import { uuid } from './helpers.js';
 
 /** Where this is running, if the launcher told us. Set by pi-desk/launch.sh and the Mac orchestrator. */
 function sessionId(): string | null {
-  return process.env.HUB_SESSION_ID || null;
+  return callerSessionId();
 }
 
 /** The project this session is working in — the cwd's name, which is how every repo here is named. */
 function repoName(): string | null {
-  const cwd = process.cwd();
+  const cwd = callerCwd();
+  if (!cwd) return null;
   if (cwd === process.env.HOME) return 'root';
   const base = path.basename(cwd);
   return base || null;

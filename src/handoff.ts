@@ -2,6 +2,7 @@ import { hostname } from 'node:os';
 import { getClient } from './client.js';
 import { ValidationError } from './helpers.js';
 import { BUCKET } from './images.js';
+import { callerSessionId } from './caller.js';
 
 // HANDOFFS — a session stuck on something only Jared can do hands him the screen it is stuck on.
 //
@@ -166,7 +167,7 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
   if (bad) throw new ValidationError(bad);
   const outcome = { done_when: (f.done_when || '').trim().slice(0, 500) || null, done_url: (f.done_url || '').trim().slice(0, 300) || null };
   const reg = f.region;
-  const sid = process.env.HUB_SESSION_ID;
+  const sid = callerSessionId();
   // A screen this session is already driving (drive_screen) is handed over in place: the same row becomes
   // his, with this note and framing, so his phone shows one handoff for one screen rather than a second
   // copy of it. A refresh takes the screenshot again with the new framing.
@@ -453,7 +454,7 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
     const target = a.target || '';
     if (!(TARGETS as readonly string[]).includes(target)) throw new ValidationError(`target must be one of ${TARGETS.join(', ')}`);
     if (target === 'mac-screen' && !a.app) throw new ValidationError('mac-screen needs `app`: the app to bring to the front (its owner name, e.g. Terminal)');
-    const sid = process.env.HUB_SESSION_ID;
+    const sid = callerSessionId();
     if (sid) await supersede(sid, target);
     const { data, error } = await getClient().from('handoffs').insert({ target, app: a.app || null, driver: 'session',
       note: (a.note || 'Driven by a session').slice(0, 300), session: sid || null }).select('id').single();
@@ -482,14 +483,14 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
   if (error || !h) throw new ValidationError(`no handoff ${a.id}`);
   // A handoff this session gave him can be looked at and ended by it too: when the session can see the step
   // is done (a file written, a page moved on), it closes the handoff rather than asking him to press Done.
-  const sid = process.env.HUB_SESSION_ID;
+  const sid = callerSessionId();
   let rows: { id: string; claude_session_id: string | null }[] = [];
   if ((op === 'close' || op === 'look') && h.session && sid && h.session !== sid) {
     const { data, error: rerr } = await getClient().from('desk_sessions').select('id,claude_session_id').in('id', [h.session, sid]);
     if (rerr) console.error(`[handoff] reading the sessions of ${h.id}: ${rerr.message}`);
     rows = data || [];
   }
-  const ownHandoff = ownsHandoff(op, h.session, sid, rows);
+  const ownHandoff = ownsHandoff(op, h.session, sid ?? undefined, rows);
   if (h.driver !== 'session' && !ownHandoff) throw new ValidationError(`handoff ${a.id} was handed to Jared; drive only a screen you opened with drive_screen`);
   if (['done', 'cancelled', 'failed'].includes(h.status)) throw new ValidationError(`handoff ${a.id} has already ended (${h.status}); open a new one`);
   if (queuedRefuses(op, h.status)) {
