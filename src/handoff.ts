@@ -72,9 +72,11 @@ export function until(id: string, done: (r: Row) => boolean, backstopMs = BACKST
     let finished = false;
     let subscribedAt: number | null = null;
     let channelStatus = 'joining';
+    let settle: ReturnType<typeof setTimeout> | undefined;
     const stop = () => {
       finished = true;
       clearInterval(backstop);
+      clearTimeout(settle);
       sb.removeChannel(ch);
     };
     const finish = (r: Row) => {
@@ -87,11 +89,16 @@ export function until(id: string, done: (r: Row) => boolean, backstopMs = BACKST
         (p: any) => { if (done(p.new)) finish(p.new); })
       .subscribe((status: string) => {
         channelStatus = status;
-        // Read once subscribed, so an end that landed before the channel was up is not missed.
+        // Read once subscribed, so an end that landed before the channel was up is not missed, and again
+        // once the listener has settled: a change in the first JOIN_SETTLE_MS after SUBSCRIBED comes after
+        // the first read and is not delivered by realtime, and left to the backstop it is a race every time.
         if (status === 'SUBSCRIBED') {
           if (subscribedAt == null) subscribedAt = Date.now();
-          readRow(id).then((r) => { if (done(r)) finish(r); })
-            .catch((e) => { if (!finished) console.warn(`[handoff] read on subscribe failed (backstop retries): ${e.message}`); });
+          const check = (when: string) => readRow(id).then((r) => { if (done(r)) finish(r); })
+            .catch((e) => { if (!finished) console.warn(`[handoff] read ${when} failed (backstop retries): ${e.message}`); });
+          check('on subscribe');
+          clearTimeout(settle);
+          settle = setTimeout(() => { if (!finished) check('after settle'); }, JOIN_SETTLE_MS);
         }
       });
     const backstop = setInterval(() => {
