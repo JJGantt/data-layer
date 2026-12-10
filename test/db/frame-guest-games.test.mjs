@@ -1,4 +1,4 @@
-// Starting a Non-Local Frame game by invitation, and its guest sessions (migrations 00280, 00281, 00285 and 00286). A game waits for
+// Starting a Non-Local Frame game by invitation, and its guest sessions (migrations 00280, 00281, 00285, 00286 and 00332). A game waits for
 // its players in a frame_games row of its own, written only through the frame_lobby_* functions: any sign-in playing as the host (00294)
 // picks players, starts and cancels, and everyone it picked plays at Go without answering (00330). Nothing else
 // starts while it waits. No frame user reads or writes frame_guest_games: the game
@@ -155,6 +155,18 @@ describe('frame_guest_games', () => {
     const { rows: [{ k }] } = await as(c, 'authenticated', emulator, `select frame_guest_join($1, 'ih', 'Bob') k`, [id]);
     assert.deepEqual((await c.query('select state from frame_games where id = $1', [gid])).rows[0].state.pending_players, [k.guest_id]);
     await assert.rejects(as(c, 'authenticated', emulator, `select frame_guest_remove($1, 'hh', $2)`, [id, k.guest_id]), /does not exist/);
+  }));
+
+  test('guests join the drawing chain game before Go only, its plan being fixed then (00332)', () => withRollback(async (c) => {
+    const id = await seed(c, 'lobby', 'telephone');
+    const { rows: [{ j }] } = await as(c, 'authenticated', emulator, `select frame_guest_join($1, 'ih', 'Ann') j`, [id]);
+    const { rows: [{ gid }] } = await as(c, 'authenticated', emulator, `select frame_guest_start($1, 'hh', $2, '["p-jared"]', $3) gid`,
+      [id, { players: ['p-jared', j.guest_id], own: true, done: [], by: {} }, JSON.stringify([j.guest_id])]);
+    const { rows: [{ rev }] } = await c.query('select rev from frame_games where id = $1', [gid]);
+    await assert.rejects(as(c, 'authenticated', emulator, `select frame_guest_join($1, 'ih', 'Bob')`, [id]), /already started/);
+    const { rows: [g] } = await c.query('select state, rev from frame_games where id = $1', [gid]);
+    assert.deepEqual([g.state.players, g.rev], [['p-jared', j.guest_id], rev]);
+    assert.equal((await row(c, id)).guests.length, 1);
   }));
 
   test('only a lobby can be cancelled, and only with the host hash', () => withRollback(async (c) => {
@@ -342,6 +354,11 @@ describe('frame_guest_games', () => {
     const { rows: [g] } = await c.query('select state from frame_games where id = $1', [gid]);
     assert.equal(g.state.guest_session_id, r.id);
     await assert.rejects(make(emulator, host.sub, gid), /already invited/);
+    await c.query('update frame_games set active = false where active');
+    const { rows: [{ tid }] } = await as(c, 'authenticated', host,
+      `select frame_lobby_open('telephone', 'p-jared', 'jared', 'p-jared', '[]') tid`);
+    const { rows: [{ r: t }] } = await as(c, 'authenticated', emulator, `select frame_guest_create($1, $2, 'ih3', 'hh3') r`, [host.sub, tid]);
+    assert.equal((await row(c, t.id)).kind, 'telephone', 'the drawing chain game takes guests too (00332)');
   }));
 
   test('a phone of the household whose frame opened the waiting game may invite guests to it (00296)', () => withRollback(async (c) => {
