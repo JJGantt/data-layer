@@ -217,10 +217,19 @@ class ClassicPairingSession:
         )
 
     async def _is_bonded(self, bus: MessageBus) -> bool:
-        """Only a Classic bond suffices for the model's incoming RFCOMM link."""
-        return await self._get(bus, self.device_path, CLASSIC, "Paired") is True and (
-            await self._get(bus, self.device_path, CLASSIC, "Bonded")
-        ) is True
+        """Only a Classic bond suffices for the model's incoming RFCOMM link.
+
+        BlueZ exports Bearer.BREDR1 only with experimental features on (or once it knows a BR/EDR bearer);
+        without it, Device1's Paired/Bonded is the best available answer."""
+        try:
+            iface = CLASSIC
+            paired = await self._get(bus, self.device_path, CLASSIC, "Paired")
+        except PairingFailed as err:
+            if "InvalidArgs" not in str(err):
+                raise
+            iface = DEVICE
+            paired = await self._get(bus, self.device_path, DEVICE, "Paired")
+        return paired is True and await self._get(bus, self.device_path, iface, "Bonded") is True
 
     async def bonded(self) -> bool:
         """Inspect the stored Classic bond without changing trust or pairing state."""

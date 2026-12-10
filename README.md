@@ -893,7 +893,7 @@ behind it.
   SYNC_OK is sent, so the scale keeps them). Readings from before `since` in the config, and readings the
   scale could not attribute to a user (user 0, logged as a warning), are never written.
 - `scale/withings_local/` is the protocol code vendored from github.com/pierosavi/withings-local (MIT;
-  `UPSTREAM` has the commit). `pairing.py`'s exceptions are inlined; nothing else is changed.
+  `UPSTREAM` has the commit). `pairing.py`'s exceptions are inlined, and `classic_pairing._is_bonded` falls back to `Device1` when BlueZ does not export `Bearer.BREDR1` (it does not on the Pi without experimental features); nothing else is changed.
 - Setup, once: the scale in Bluetooth mode (Withings app, scale page, Wi-Fi configuration, hold the
   scale's button 3 s, Other options, I don't have a Wi-Fi); `fetch_kl.py` (his Withings email and password,
   sent only to Withings) writes `~/.config/withings/scale.json` with `since` = now; `sudo
