@@ -909,9 +909,11 @@ behind it.
   leaves every reading on the scale and cannot take one away from the phone. The reverse is unverified:
   whether a sync by the app clears readings before the scale reaches the Pi has not been tested. Observed
   2026-12-10: the scale paged the Pi within about 30 s of a weigh-in, and Withings' web dashboard still
-  showed no reading for that day afterwards, so the app had not synced it. Turning off the Withings app's
-  Bluetooth permission on the iPhone removes the phone path entirely; nothing yet detects a weigh-in that
-  never reaches the Pi.
+  showed no reading for that day afterwards, so the app had not synced it. The Withings app's Bluetooth
+  permission on Jared's iPhone is OFF (since 2026-12-10), so the Pi is the scale's only reader; it has to
+  be turned back on only to set the scale up again in the app, and off again afterwards. With the phone
+  out, a missed connection loses nothing: the readings stay on the scale and the next sync logs them at
+  their own times.
 - Cost on the Pi: about 27 MB resident at start, idle between weigh-ins.
 - Tests: `scale/.venv/bin/python -I scale/test_bridge.py`.
 
