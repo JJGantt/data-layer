@@ -904,9 +904,14 @@ behind it.
 - The `mac` Withings returns is the scale's Wi-Fi MAC; its Bluetooth address can differ (this Body answers
   at that MAC + 1, named `Body <last byte>` in `bluetoothctl devices`). Set it as `bt_mac` in `scale.json`
   and `pair.py` and the bridge use it; without it, pairing never sees the scale.
-- Range is a few meters, and only the Pi can hold the bond, so the scale has no fallback machine. If the
-  phone's Withings app reaches the scale first it uploads the readings and clears them from the scale, and
-  the Pi misses that weigh-in.
+- Range is a few meters, and only the Pi can hold the bond, so the scale has no fallback machine.
+- The phone's Withings app can also read the scale, over BLE. The bridge never sends SYNC_OK, so the Pi
+  leaves every reading on the scale and cannot take one away from the phone. The reverse is unverified:
+  whether a sync by the app clears readings before the scale reaches the Pi has not been tested. Observed
+  2026-12-10: the scale paged the Pi within about 30 s of a weigh-in, and Withings' web dashboard still
+  showed no reading for that day afterwards, so the app had not synced it. Turning off the Withings app's
+  Bluetooth permission on the iPhone removes the phone path entirely; nothing yet detects a weigh-in that
+  never reaches the Pi.
 - Cost on the Pi: about 27 MB resident at start, idle between weigh-ins.
 - Tests: `scale/.venv/bin/python -I scale/test_bridge.py`.
 
