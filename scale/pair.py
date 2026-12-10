@@ -23,7 +23,7 @@ async def main():
     for _ in range(8):
         subprocess.run(["bluetoothctl", "--timeout", "5", "scan", "on"], capture_output=True)
         info = subprocess.run(["bluetoothctl", "info", mac], capture_output=True, text=True).stdout
-        if "Device " in info:
+        if "Device " in info and "not available" not in info:
             break
     else:
         sys.exit("The scale was never seen. Hold the button again and rerun.")
