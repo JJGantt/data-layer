@@ -900,6 +900,7 @@ behind it.
   .venv/bin/python -I pair.py` while the scale's button is held 3 s. A battery change can lose the bond:
   run `pair.py` again. A bond alone is not enough: bonded but not yet switched to Bluetooth mode, the scale
   flashed a person icon with an X after each weigh-in and sent the Pi nothing (btmon showed no traffic).
+  Switched, a weigh-in reaches the Pi within about 30 s and the bridge logs `sync: …` with each new reading.
 - The `mac` Withings returns is the scale's Wi-Fi MAC; its Bluetooth address can differ (this Body answers
   at that MAC + 1, named `Body <last byte>` in `bluetoothctl devices`). Set it as `bt_mac` in `scale.json`
   and `pair.py` and the bridge use it; without it, pairing never sees the scale.
