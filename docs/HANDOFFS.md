@@ -117,8 +117,9 @@ activity for `HANDOFF_ACTIVE_MS` (2 min; an action, screen-share input, or being
 queue and the new one opens, because a forgotten ask holding the screen means the one he is waiting for
 never reaches his phone. When the open one ends however it ends, `tellSession` opens
 the oldest queued one, which is when it is pushed. **An ask put back in the queue is checked by its
-session**: `takeFront` sends it `requeuedMessage`, telling it to look whether the step is done (he may have
-done it at the Mac itself) and close it if so, which resumes a parked session to do it. Otherwise an ask he
+session**: `takeFront` sends it `requeuedMessage`, telling it to check with its own tools whether the step is done (he may have
+done it at the Mac itself) and close it if so (a queued ask has no screen: the agent takes only a close on it, so
+`drive_screen` refuses any other op there at once rather than waiting out its 30 s for a screenshot), which resumes a parked session to do it. Otherwise an ask he
 had already answered comes back to his phone the moment the screen frees up. A session's own drives never queue. The agent also retires a session's other waiting asks whenever that session's new one arrives, so a session whose tools predate `supersede` obeys the rule too.
 
 **Where his typing will go is read with every Mac screenshot** (`hands focused`: the front app's focused
