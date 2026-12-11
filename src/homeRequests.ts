@@ -1,4 +1,5 @@
-// Requests only a machine at home can answer (migration 00138): the owner's YouTube account, the Roomba, the thermostat, the HomePods and edits to their queue (musicQueueEdit.ts). `ask` is the caller's side, from any
+// Requests only a machine at home can answer (migration 00138): the owner's YouTube account, a
+// video's transcript when YouTube's bot check refuses the asking machine (Fly), the Roomba, the thermostat, the HomePods and edits to their queue (musicQueueEdit.ts). `ask` is the caller's side, from any
 // machine; `start` is the answering side: data-http on the Pi (HOME_AGENT=1), and the Mac's home agent
 // (homeAgent.ts) as the fallback, which claims only what the Pi has not. Realtime both ways, like tv_commands.
 import { randomUUID } from 'crypto';
@@ -6,6 +7,7 @@ import { hostname } from 'node:os';
 import { getClient } from './client.js';
 import { onInserts } from './realtime.js';
 import * as youtubeAccount from './youtubeAccount.js';
+import * as youtube from './youtube.js';
 import * as roomba from './roomba.js';
 import * as homepods from './homepods.js';
 import * as musicApp from './musicApp.js';
@@ -62,6 +64,18 @@ export async function ask(kind: string, args: Record<string, unknown>, timeoutMs
 }
 
 const NOT_CLAIMED = 'not claimed';
+
+/** A video's transcript, read here, or at home when YouTube's bot check refuses this machine's address
+ *  (Fly's always is). Trying here first keeps Fly answering if YouTube lets it through again. */
+export async function transcript(id: string, lang?: string, query?: string,
+  deps = { local: youtube.transcript, home: ask }): Promise<string> {
+  try { return await deps.local(id, lang, query); }
+  catch (e: any) {
+    if (!(e instanceof youtube.BotBlocked)) throw e;
+    console.log(`[youtube] ${e.message}; asking the home machines`);
+    return deps.home('youtube_transcript', { id, lang, query });
+  }
+}
 
 /** One request and its answer: the stored result and who answered it, or a string for an answer that
  *  is final as it stands (nothing answered in time, the insert failed). With `claimWithinMs`, a row no
@@ -137,6 +151,9 @@ async function answer(row: any): Promise<void> {
     if (row.kind === 'youtube_account') {
       if (!youtubeAccount.OPS.includes(op as youtubeAccount.Op)) throw new Error(`unknown op ${op}`);
       result = { ok: true, text: await youtubeAccount.account(op as youtubeAccount.Op, row.args || {}) };
+    } else if (row.kind === 'youtube_transcript') {
+      const a = row.args || {};
+      result = { ok: true, text: await youtube.transcript(String(a.id || ''), a.lang ? String(a.lang) : undefined, a.query ? String(a.query) : undefined) };
     } else if (row.kind === 'roomba') {
       if (!roomba.OPS.includes(op as roomba.Op)) throw new Error(`unknown op ${op}`);
       result = { ok: true, text: await roomba.roomba(op as roomba.Op, row.args || {}) };

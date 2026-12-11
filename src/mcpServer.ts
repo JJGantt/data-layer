@@ -850,7 +850,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       if (op === 'video') return text(await youtube.video(String(a.id || '')));
       if (op === 'related') return text(await youtube.related(String(a.id || ''), limit));
       if (op === 'channel') return text(await youtube.channel(String(a.id || ''), limit));
-      if (op === 'transcript') return text(await youtube.transcript(String(a.id || ''), a.lang ? String(a.lang) : undefined, a.query ? String(a.query) : undefined));
+      if (op === 'transcript') return text(await homeRequests.transcript(String(a.id || ''), a.lang ? String(a.lang) : undefined, a.query ? String(a.query) : undefined));
       if (op === 'comments') return text(await youtube.comments(String(a.id || ''), limit));
       if ((youtubeApi.WRITES as readonly string[]).includes(op))
         return text(await youtubeApi.run(op as youtubeApi.Op, { id: a.id as string, name: a.name as string, description: a.description as string, video: a.video as string }));
