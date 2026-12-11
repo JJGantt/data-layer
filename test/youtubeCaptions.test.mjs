@@ -14,3 +14,27 @@ test('lines break at a speaker change and otherwise every ~20 seconds', () => {
   ]);
   assert.deepEqual(ls, [{ start: 0, text: 'a b' }, { start: 21, text: 'c' }, { start: 22, text: '>> d e' }]);
 });
+
+import { transcript, BotBlocked } from '../dist/youtube.js';
+import { transcript as routed } from '../dist/homeRequests.js';
+
+const answering = (playabilityStatus) => async () => new Response(JSON.stringify({ playabilityStatus }));
+
+test("YouTube's bot check on this address throws BotBlocked; any other refusal is a plain error", async (t) => {
+  t.mock.method(globalThis, 'fetch', answering({ status: 'LOGIN_REQUIRED', reason: 'Sign in to confirm you’re not a bot' }));
+  await assert.rejects(transcript('aA4ChC9p42s'), BotBlocked);
+  t.mock.restoreAll();
+  t.mock.method(globalThis, 'fetch', answering({ status: 'LOGIN_REQUIRED', reason: 'This video is private' }));
+  await assert.rejects(transcript('aA4ChC9p42s'), (e) => !(e instanceof BotBlocked) && /private/.test(e.message));
+});
+
+test('a bot-blocked transcript is asked of the home machines; anything else is not', async () => {
+  const asked = [];
+  const home = async (kind, args) => { asked.push([kind, args]); return 'from home'; };
+  const blocked = async () => { throw new BotBlocked('not a bot'); };
+  assert.equal(await routed('v1', 'en', 'king', { local: blocked, home }), 'from home');
+  assert.deepEqual(asked, [['youtube_transcript', { id: 'v1', lang: 'en', query: 'king' }]]);
+  assert.equal(await routed('v1', undefined, undefined, { local: async () => 'local', home }), 'local');
+  await assert.rejects(routed('v1', undefined, undefined, { local: async () => { throw new Error('no captions'); }, home }), /no captions/);
+  assert.equal(asked.length, 1);
+});
