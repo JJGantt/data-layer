@@ -1,7 +1,7 @@
 // Starting a Non-Local Frame game by invitation, and its guest sessions (migrations 00280, 00281, 00285, 00286 and 00332). A game waits for
 // its players in a frame_games row of its own, written only through the frame_lobby_* functions: any sign-in playing as the host (00294)
-// picks players, starts and cancels, and everyone it picked plays at Go without answering (00330). Nothing else
-// starts while it waits. No frame user reads or writes frame_guest_games: the game
+// picks players, starts and cancels, and everyone it picked plays at Go without answering (00330). Several games may
+// be active at once, nobody in two of them (00346). No frame user reads or writes frame_guest_games: the game
 // server (signed in as the emulator frame user) reaches a session only through the security-definer functions,
 // each gated on a link secret's hash; and the trigger on frame_games runs after every game write, so it must never
 // fail an ordinary family game.
@@ -180,7 +180,7 @@ describe('frame_guest_games', () => {
     await assert.rejects(as(c, 'authenticated', emulator, `select frame_guest_join($1, 'ih', 'Ann')`, [id]), /no longer available/);
   }));
 
-  test('a waiting game holds who started it, the host and each invitation, and nothing else starts', () => withRollback(async (c) => {
+  test('a waiting game holds who started it, the host and each invitation', () => withRollback(async (c) => {
     await c.query('update frame_games set active = false where active');
     const host = await device(c, 'jared', 'p-jared');
     const open = (kind = 'clue') => as(c, 'authenticated', host, `select frame_lobby_open($1, 'p-jared', 'jared', 'p-jared',
@@ -190,11 +190,52 @@ describe('frame_guest_games', () => {
     assert.deepEqual(g.state, { lobby: true, startedBy: 'jared', host: 'p-jared', host_person: 'p-jared', host_user: host.sub,
       invites: { nash: { household: 'nash', status: 'invited' }, 'p-patti': { household: 'gantt', status: 'invited' },
                  'p-jim': { household: 'gantt', status: 'invited' } }, host_players: [] });
-    await assert.rejects(open('ghost'), /in progress/);
-    await assert.rejects(as(c, 'authenticated', await device(c, 'slyter'), `insert into frame_games (kind, state) values ('ghost', '{}')`),
-      /waiting for its players/);
-    await assert.rejects(c.query(`insert into frame_games (kind, state) values ('telephone', '{}')`), /waiting for its players/,
-      'whoever writes it');
+    await assert.rejects(open('ghost'), /a player is in another game/, 'its host is in it');
+  }));
+
+  // Several games at once (00346): nobody in two active games, a household playing as one counting as its people.
+  test('several games run at once, as long as nobody is in two of them', () => withRollback(async (c) => {
+    await c.query('update frame_games set active = false where active');
+    const open = async (dev, host, by, hostPerson, invites, own = []) => (await as(c, 'authenticated', dev,
+      `select frame_lobby_open('ghost', $1, $2, $3, $4, '{}', $5) gid`,
+      [host, by, hostPerson, JSON.stringify(invites), JSON.stringify(own)])).rows[0].gid;
+    const jared = await device(c, 'jared', 'p-jared'), justin = await device(c, 'nash', 'p-justin');
+    const gantts = await device(c, 'gantt'), stuart = await device(c, 'slyter', 'p-stuart');
+    // Jared and Jim
+    const a = await open(jared, 'p-jared', 'jared', 'p-jared', [{ id: 'p-jim', household: 'gantt' }]);
+    // Justin and Stuart: nobody in the first
+    const b = await open(justin, 'p-justin', 'nash', 'p-justin', [{ id: 'p-stuart', household: 'slyter' }]);
+    assert.ok(b);
+    // Patti, on the Gantts' frame, with Alyssa: a different person of a household already playing is free
+    const d = await open(gantts, 'gantt', 'gantt', '', [{ id: 'p-alyssa', household: 'nash' }], [{ id: 'p-patti', household: 'gantt' }]);
+    assert.ok(d);
+    await assert.rejects(open(gantts, 'gantt', 'gantt', '', [], [{ id: 'gantt', household: 'gantt' }]), /a player is in another game/,
+      'a household playing as one counts as every one of its people');
+    await assert.rejects(open(stuart, 'p-stuart', 'slyter', 'p-stuart', [{ id: 'p-megan', household: 'slyter' }]),
+      /a player is in another game/, 'its host is in another game');
+    await assert.rejects(as(c, 'authenticated', jared, 'select frame_lobby_invite($1, $2, null)',
+      [a, JSON.stringify([{ id: 'p-jim', household: 'gantt' }, { id: 'nash', household: 'nash' }])]),
+      /a player is in another game/, 'a pick already in another game, a household against its people');
+    await as(c, 'authenticated', jared, 'select frame_lobby_invite($1, $2, null)',
+      [a, JSON.stringify([{ id: 'p-jim', household: 'gantt' }, { id: 'p-megan', household: 'slyter' }])]);
+    // Started, its players hold as before; a move that leaves them as they were is never checked
+    await as(c, 'authenticated', jared, 'select frame_lobby_start($1, $2)',
+      [a, JSON.stringify({ players: ['p-jared', 'p-jim', 'p-megan'], turn: 'p-jared', frag: '', startedBy: 'jared' })]);
+    await assert.rejects(open(await device(c, 'slyter'), 'slyter', 'slyter', '', [], [{ id: 'p-megan', household: 'slyter' }]),
+      /a player is in another game/, 'a started game holds its players');
+    await c.query(`update frame_games set state = state || '{"frag":"ab"}', rev = rev + 1 where id = $1`, [a]);
+    // One who left is free again; a finished game holds nobody
+    await assert.rejects(as(c, 'authenticated', justin, 'select frame_lobby_invite($1, $2, null)',
+      [b, JSON.stringify([{ id: 'p-stuart', household: 'slyter' }, { id: 'p-megan', household: 'slyter' }])]), /a player is in another game/);
+    await c.query(`update frame_games set state = state || '{"sittingOut":["p-megan"]}' where id = $1`, [a]);
+    await as(c, 'authenticated', justin, 'select frame_lobby_invite($1, $2, null)',
+      [b, JSON.stringify([{ id: 'p-stuart', household: 'slyter' }, { id: 'p-megan', household: 'slyter' }])]);
+    await c.query(`update frame_games set state = state || '{"winner":"p-jared"}' where id = $1`, [a]);
+    assert.ok(await open(await device(c, 'jared'), 'jared', 'jared', '', [{ id: 'p-jim', household: 'gantt' }], [{ id: 'jared', household: 'jared' }]));
+    // Whoever writes it (last: a refused raw insert ends the transaction)
+    await c.query(`insert into frame_games (kind, state) values ('telephone', '{}')`);
+    await assert.rejects(c.query(`insert into frame_games (kind, state) values ('ghost', '{"players":["p-alyssa","jared"]}')`),
+      /a player is in another game/);
   }));
 
   test('a frame locks in no one: its own household or its people are its own picks, never invited', () => withRollback(async (c) => {
