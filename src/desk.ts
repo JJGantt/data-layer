@@ -1,5 +1,5 @@
 import { getClient } from './client.js';
-import { uuid, repeatShare, toEastern, currentVoiceRequest } from './helpers.js';
+import { uuid, repeatShare, toEastern, currentVoiceRequest, ValidationError } from './helpers.js';
 import { signedRow } from './desksign.js';
 import { callerPid, callerSessionId } from './caller.js';
 
@@ -61,6 +61,31 @@ export const machineName = (m: Machine) => NAME[m];
  * Which agent a session runs: Claude Code, or OpenAI's Codex CLI (voice-pipeline orchestrator/src/codex.js)
  * for when Claude cannot take the work. The hub draws a Codex session blue.
  */
+/**
+ * The Claude model a session runs. Omitted, the hosts start Opus (voice-pipeline orchestrator config.js
+ * DESK_MODEL, pi-desk/launch.sh). A session started on another keeps it on its desk_sessions row, and every
+ * relaunch of the conversation (resume, move, evacuation) runs it again (orchestrator/src/route.js
+ * sessionModel, migration 00351).
+ */
+export const MODELS = ['opus', 'fable', 'sonnet', 'haiku'] as const;
+export type Model = typeof MODELS[number];
+export const asModel = (v: unknown): Model | null => (MODELS as readonly string[]).includes(String(v)) ? v as Model : null;
+
+/**
+ * What a start_session runs: the agent and the Claude model, from the call's `agent` and `model` and this
+ * MCP's default agent. A model it does not know is refused rather than replaced by the default, which
+ * would run the session on a model he did not ask for. A model named means Claude, even under the Codex
+ * fallbacks' default; naming Codex too is a contradiction the caller is asked to resolve.
+ */
+export function sessionChoice(agentArg: unknown, modelArg: unknown, fallback: Agent): { agent: Agent; model: Model | null } {
+  const named = modelArg != null && modelArg !== '';
+  const model = named ? asModel(String(modelArg).trim().toLowerCase()) : null;
+  if (named && !model) throw new ValidationError(`Unknown model "${modelArg}". Pass one of ${MODELS.join(', ')}, or omit it for Opus.`);
+  const agent: Agent = agentArg === 'codex' || agentArg === 'claude' ? agentArg : fallback;
+  if (model && agentArg === 'codex') throw new ValidationError('`model` picks a Claude model; a Codex session has none. Drop one of them.');
+  return { agent: model ? 'claude' : agent, model };
+}
+
 export type Agent = 'claude' | 'codex';
 /**
  * The agent a dispatch defaults to. DATA_AGENT=codex is set on this MCP by whatever is itself running
@@ -374,6 +399,8 @@ export interface DeskSession {
   pid: number | null;
   // Claude Code or Codex (`Agent`); for Codex, claude_session_id is the Codex thread id.
   agent?: Agent;
+  // The Claude model it was started on (`Model`), or null for the default, Opus.
+  model?: string | null;
 }
 
 /** Every project a machine has published, most recently touched first. */
@@ -395,6 +422,16 @@ export async function knownRepo(name: string): Promise<{ path: string; name: str
   return hits.length === 1 ? { path: hits[0].path, name: hits[0].name } : null;
 }
 
+/** The open_session command's payload. `model` rides only on a Claude session; omitted, the host starts Opus. */
+export function openPayload(target: { path: string; name: string }, machine: Machine,
+                            o: { prompt?: string; report?: boolean; label?: string; relay?: boolean; needsRead?: boolean;
+                                 request?: unknown; agent?: Agent; model?: Model | null }) {
+  return { path: target.path, name: target.name, target: machine, ...(o.prompt ? { prompt: o.prompt } : {}),
+           ...(o.report ? { report: true } : {}), ...(o.label ? { label: o.label.slice(0, 60) } : {}),
+           ...(o.relay ? { relay: true, ...(o.needsRead ? { needs_read: true } : {}), ...(o.request ? { request: o.request } : {}) } : {}),
+           ...(o.agent === 'codex' ? { agent: o.agent } : {}), ...(o.model && o.agent !== 'codex' ? { model: o.model } : {}) };
+}
+
 /**
  * Send work to a machine.
  *
@@ -402,7 +439,7 @@ export async function knownRepo(name: string): Promise<{ path: string; name: str
  * conversation that started it, and the Mac sleeps. Choose 'mac' when the work wants the Mac
  * specifically — iOS, where compiling locally is the whole advantage.
  */
-export async function startSession(repo: string | undefined, prompt: string, machine: Machine = 'pi', report = false, label?: string, relay = false, repair = false, agent: Agent = 'claude', needsRead = false) {
+export async function startSession(repo: string | undefined, prompt: string, machine: Machine = 'pi', report = false, label?: string, relay = false, repair = false, agent: Agent = 'claude', needsRead = false, model: Model | null = null) {
   // No repo named, or one that matches nothing, lands in the home directory. A request the router
   // could not pin to a project still gets sent somewhere it can act — refusing it would be worse,
   // and the session can find its own way from there.
@@ -419,7 +456,7 @@ export async function startSession(repo: string | undefined, prompt: string, mac
   // a device that sent that command through its speak button reads the session's answer aloud too
   // (status-hub docs/HUB-INTERNALS.md § Spoken commands).
   const request = relay ? currentVoiceRequest() : null;
-  const payload = { path: target.path, name: target.name, target: machine, ...(prompt ? { prompt } : {}), ...(report ? { report: true } : {}), ...(label ? { label: label.slice(0, 60) } : {}), ...(relay ? { relay: true, ...(needsRead ? { needs_read: true } : {}), ...(request ? { request } : {}) } : {}), ...(agent === 'codex' ? { agent } : {}) };
+  const payload = openPayload(target, machine, { prompt, report, label, relay, needsRead, request, agent, model });
   // The machine has to be able to run it NOW: beating, and signed in. Writing the command anyway is the
   // silent failure this guards — nobody claims it, or it launches a session that cannot authenticate,
   // and the reply already said a session had started. Then it has to SAY it launched: a machine that
@@ -646,7 +683,8 @@ async function followUpElsewhere(row: DeskSession, prompt: string, why: string, 
   }
   if (m.kind === 'unmovable') {
     const st = await startSession(row.repo, prompt, source === 'mac' ? 'pi' : 'mac', false,
-                                  (row as any).label || undefined, relay, false, row.agent === 'codex' ? 'codex' : 'claude');
+                                  (row as any).label || undefined, relay, false, row.agent === 'codex' ? 'codex' : 'claude',
+                                  false, asModel((row as any).model));
     if (!st.ok) return st;
     return { ok: true as const, id: st.id, repo: row.repo, session: null, moved: st.machine, confirmed: st.state === 'launched',
              note: `${why}, and that session cannot be moved (${m.why}), so the words were started as a NEW session on the `
@@ -698,6 +736,8 @@ async function resumeMirrored(row: DeskSession, source: Machine, dests: Machine[
   const r = await routeCommand('resume_mirrored', {
     claude_session_id: row.claude_session_id, repo: row.repo,
     label: (row as any).label ?? null, origin: (row as any).origin ?? 'dispatched', from: source,
+    // The model it was started on, so it runs on that again where it lands.
+    ...(row.model ? { model: row.model } : {}),
     ...(extra.prompt ? { prompt: extra.prompt } : {}),
     // Only the Mac has a screen; elsewhere the flag is ignored.
     ...(extra.show ? { show: true } : {}),
@@ -1033,7 +1073,8 @@ export async function sessionCommand(kind: 'resume_session' | 'end_session', ses
   }
   if (m.kind === 'unmovable' && prompt) {
     const st = await startSession(row.repo, prompt, machine === 'mac' ? 'pi' : 'mac', false,
-                                  (row as any).label || undefined, relay, false, row.agent === 'codex' ? 'codex' : 'claude');
+                                  (row as any).label || undefined, relay, false, row.agent === 'codex' ? 'codex' : 'claude',
+                                  false, asModel((row as any).model));
     if (!st.ok) return st;
     return { ok: true as const, id: st.id, machine: st.machine, confirmed: st.state === 'launched', detail: '', handedOff: null,
              moved: st.machine,
@@ -1254,7 +1295,7 @@ export function formatSessions(numbered: (DeskSession & { n: number; pinned?: bo
   // directory, indistinguishable from a session actually called that.
   const shown = (r: DeskSession) => (r as any).label || '(unnamed)';
   const line = (r: DeskSession & { n: number; pinned?: boolean }) =>
-    `- **${r.n}.** ${shown(r)} (${r.repo} on the ${NAME[machineOf(r.worker)]}${r.agent === 'codex' ? ', on Codex' : ''}) \`${sessionHandle(r)}\``
+    `- **${r.n}.** ${shown(r)} (${r.repo} on the ${NAME[machineOf(r.worker)]}${r.agent === 'codex' ? ', on Codex' : r.model && r.model !== 'opus' ? `, on ${r.model}` : ''}) \`${sessionHandle(r)}\``
     + ` — ${lastSaid(r)}`;
   // WHAT IT LAST SAID is the turn's one-sentence summary — what it did, or the question it ends on —
   // because a reply cut at a fixed length loses its end, which is where a question for the user sits. No
