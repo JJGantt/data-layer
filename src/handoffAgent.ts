@@ -15,7 +15,7 @@
  */
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
@@ -24,7 +24,7 @@ import { onInserts } from './realtime.js';
 import { uuid } from './helpers.js';
 import { BUCKET } from './images.js';
 import { cropPng, diffFraction } from './pngDiff.js';
-import { activityMessage, endedMessage, requeuedMessage } from './handoff.js';
+import { activityMessage, agentWorker, AGENT_BEAT_MS, endedMessage, requeuedMessage } from './handoff.js';
 import { followUp } from './desk.js';
 import { judgeShot, pauseVerdict, type Look } from './handoffOutcome.js';
 import { signedRow } from './desksign.js';
@@ -899,7 +899,25 @@ export function start(targets: string[]): void {
       }
     });
   onInserts('handoff_actions', act, 0, mine);
+  beat(targets);
   console.log(`[handoff-agent] answering ${targets.join(', ')}`);
+}
+
+/** Every AGENT_BEAT_MS, a `worker_presence` row per target this agent answers (`agentWorker`), so an open on a
+ *  screen nobody is answering is refused at once instead of waiting out its step (handoff.ts `agentGone`).
+ *  A failed beat is reported once per run of failures, not every tick. */
+function beat(targets: string[]): void {
+  let failing = false;
+  const once = async () => {
+    const now = new Date().toISOString();
+    const { error } = await getClient().from('worker_presence')
+      .upsert(targets.map((t) => ({ worker: agentWorker(t), last_seen: now, info: { host: hostname() } })), { onConflict: 'worker' });
+    if (error && !failing) console.error(`[handoff-agent] presence beat failed: ${error.message}`);
+    if (!error && failing) console.log('[handoff-agent] presence beat working again');
+    failing = !!error;
+  };
+  once();
+  setInterval(once, AGENT_BEAT_MS).unref();
 }
 
 // INPUT THROUGH A LIVE SCREEN SHARE (screenAgent.ts) is activity on the handoff it stands beside, the

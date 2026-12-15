@@ -407,6 +407,23 @@ export function agentHint(target: string): string {
     : 'is the Mac awake?';
 }
 
+/** The `worker_presence` row the agent answering `target` beats (handoffAgent.ts `beat`). */
+export const agentWorker = (target: string) => `handoff-${target}`;
+export const AGENT_BEAT_MS = 30_000;
+/** Three missed beats, as the desk heartbeats count it. */
+export const AGENT_STALE_MS = 90_000;
+
+/**
+ * Whether an open on `target` should be refused at once because its agent is known to be gone: its beat exists and
+ * is stale. Only `pi-browser`: an open on the Mac can find it waking, so it keeps the wait. A missing row is not
+ * "gone" (an agent not yet running this build has never beaten), so it keeps the wait too. The refusal is not
+ * reported as an error: the agent's absence already reaches the responder through its machine's own heartbeats.
+ */
+export function agentGone(target: string, lastSeen: string | null | undefined, now = Date.now()): boolean {
+  if (target !== 'pi-browser' || !lastSeen) return false;
+  return now - new Date(lastSeen).getTime() > AGENT_STALE_MS;
+}
+
 /** The update ending a drive whose open no agent answered: failed, and claimed so the sweep skips it. */
 export function unansweredOpenEnd(error: string, host: string, now = new Date()) {
   return { status: 'failed', error, claimed_by: `${host}:unanswered`, updated_at: now.toISOString() };
@@ -454,6 +471,12 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
     const target = a.target || '';
     if (!(TARGETS as readonly string[]).includes(target)) throw new ValidationError(`target must be one of ${TARGETS.join(', ')}`);
     if (target === 'mac-screen' && !a.app) throw new ValidationError('mac-screen needs `app`: the app to bring to the front (its owner name, e.g. Terminal)');
+    const { data: pres, error: perr } = await getClient().from('worker_presence')
+      .select('last_seen').eq('worker', agentWorker(target)).maybeSingle();
+    if (perr) console.error(`[handoff] could not read the ${target} agent's presence: ${perr.message}`);
+    if (agentGone(target, pres?.last_seen)) {
+      throw new ValidationError(`nothing is answering ${target}: its agent was last seen ${pres!.last_seen} (${agentHint(target)})`);
+    }
     const sid = callerSessionId();
     if (sid) await supersede(sid, target);
     const { data, error } = await getClient().from('handoffs').insert({ target, app: a.app || null, driver: 'session',
