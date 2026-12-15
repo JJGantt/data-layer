@@ -228,3 +228,66 @@ class AddedTest(unittest.TestCase):
     def test_end_is_the_last_songs(self):
         self.assertTrue(_hp_placed(['p', 'a', 'x', 'y'], ['x', 'y'], 'end'))
         self.assertFalse(_hp_placed(['p', 'x', 'y', 'a'], ['x', 'y'], 'end'))
+
+
+class FakeSpeakers:
+    """A leader 'L' and a follower 'B' that plays along only after `join_after` reads of its own state."""
+
+    def __init__(self, leader_state, join_after):
+        self.reads, self.join_after, self.calls = 0, join_after, []
+        lead = SimpleNamespace(device_state=leader_state, itunes_store_identifier=7)
+        fake = self
+
+        async def lead_playing():
+            return lead
+
+        async def follower_playing():
+            fake.reads += 1
+            on = leader_state == P and fake.reads > fake.join_after
+            return SimpleNamespace(device_state=P if on else I, itunes_store_identifier=7 if on else None)
+
+        async def record(*a):
+            fake.calls.append(a)
+
+        audio = SimpleNamespace(remove_output_devices=record, add_output_devices=record)
+        self.atvs = {'L': SimpleNamespace(metadata=SimpleNamespace(playing=lead_playing), audio=audio),
+                     'B': SimpleNamespace(metadata=SimpleNamespace(playing=follower_playing), audio=audio)}
+
+    def uid(self, n):
+        return n
+
+    async def describe(self, n):
+        return n if n == 'L' else ('B along' if self.reads > self.join_after else 'B NOT PLAYING')
+
+
+class GroupTest(unittest.TestCase):
+    def run_group(self, sp):
+        import asyncio
+        orig_set, orig_sleep = hp.set_group, hp.asyncio.sleep
+
+        async def no_set(sp, names):
+            pass
+
+        async def no_sleep(s):
+            pass
+        hp.set_group, hp.asyncio.sleep = no_set, no_sleep
+        try:
+            return asyncio.run(hp.group(sp, ['L', 'B']))
+        finally:
+            hp.set_group, hp.asyncio.sleep = orig_set, orig_sleep
+
+    def test_a_follower_still_joining_is_waited_for_not_reported_silent(self):
+        sp = FakeSpeakers(P, join_after=8)
+        self.assertEqual(self.run_group(sp), 'L\nB along')
+        self.assertEqual(sp.calls, [])
+
+    def test_a_follower_that_never_plays_along_fails_naming_it(self):
+        sp = FakeSpeakers(P, join_after=10 ** 6)
+        with self.assertRaisesRegex(RuntimeError, 'B .*did not play along'):
+            self.run_group(sp)
+        self.assertEqual(len(sp.calls), 2)  # taken out and re-added once
+
+    def test_grouping_with_nothing_playing_does_not_wait(self):
+        sp = FakeSpeakers(I, join_after=0)
+        self.assertEqual(self.run_group(sp), 'L\nB NOT PLAYING')
+        self.assertEqual(sp.reads, 0)

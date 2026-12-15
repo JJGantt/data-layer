@@ -202,8 +202,10 @@ stream and relays it, and alphabetical order would give that to the mini.
 
 **Every speaker is checked by its own now-playing.** The leader's group list keeps a speaker that has
 stopped playing, so being listed proves nothing. A follower's own connection shows the leader's song
-and `Playing` while it really plays along; `play` waits for that on every member, removes and re-adds
-one that does not show it, and fails naming it if it still does not.
+and `Playing` while it really plays along; `play`, and `group` while the leader is playing, wait for that on
+every member, remove and re-add one that does not show it, and fail naming it if it still does not. A
+speaker joining a group takes several seconds to pick up the stream, so describing it straight after
+grouping reports it `NOT PLAYING` while it is still joining.
 
 **A leader that will not start the queue hands the lead on.** A HomePod can stop taking new queues while
 still obeying pause, next and resume: one wedged mid-song on a stalled stream answers every

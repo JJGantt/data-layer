@@ -318,6 +318,19 @@ async def play(sp, names, ids, shuffle, repeat, volumes):
     return out
 
 
+async def group(sp, names):
+    """names[0] leads a group of `names`. A follower takes several seconds to pick up the leader's stream,
+    so when the leader is playing, each member is waited on (and re-added once) until it plays along, as
+    `play` does; describing it straight away reports a speaker still joining as not playing."""
+    await set_group(sp, names)
+    leader = names[0]
+    if (await sp.atvs[leader].metadata.playing()).device_state == DeviceState.Playing:
+        await check_members(sp, names, leader)
+    else:
+        await asyncio.sleep(1.0)
+    return '\n'.join([await sp.describe(n) for n in names])
+
+
 STUCK_PREFIX = 'LEADER STUCK: '
 
 
@@ -472,9 +485,7 @@ async def run(args):
         if op == 'add':
             return await add(sp, names, args.get('song_ids') or [], args.get('where') or 'end')
         if op == 'group':
-            await set_group(sp, names)
-            await asyncio.sleep(1.0)
-            return '\n'.join([await sp.describe(n) for n in names])
+            return await group(sp, names)
         if op == 'ungroup':
             for n in names:
                 lead = sp.leader_of(n)
