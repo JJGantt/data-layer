@@ -268,7 +268,9 @@ speakers for half a minute while the Mac stays connected to them, so when the Pi
 quiet mid-command) for any op but `add`, `next` and `previous` (which would act twice), the caller (`ask` in `homeRequests.ts`, `retryOnMac`) asks once
 more with `on: 'mac'` in the args: the Pi leaves such a row alone and the Mac's home agent claims it at
 once. A Mac that has not claimed it within 5 s (asleep or away) has it withdrawn, and the Pi's failure
-stands. The Pi's failure is still reported as its error, because the Pi missed the speakers.
+stands. The Pi's failure is still reported as its error, because the Pi missed the speakers. A failure the Mac answered itself (its answers carry `machine: 'mac'`, as they do while the Pi is
+down and the Mac is the only answerer) is never sent back to it: that would repeat a play that may
+have half run. A bare timeout names the line in `homepods.py` that waited (`… at <function>:<line>`).
 
 **Setup on each answering machine**: `homepods/setup.sh` makes `homepods/.venv` from
 `requirements.txt`. The versions there are pinned because pyatv 0.17.0 with newer dependencies fails

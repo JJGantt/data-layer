@@ -42,7 +42,9 @@ const UNREACHED = 'no HomePod answered on the network';
 const TIMED_OUT = 'TimeoutError';
 const NOT_REPEATABLE = new Set(['add', 'next', 'previous']);
 export function retryOnMac(kind: string, args: Record<string, unknown>, result: Record<string, unknown>): boolean {
-  if (kind !== 'homepods' || args.on === 'mac' || result.ok) return false;
+  // `machine: 'mac'` is the Mac's own answer (while the Pi is down the Mac answers as the fallback):
+  // asking it again only repeats the failure, and a half-run play twice.
+  if (kind !== 'homepods' || args.on === 'mac' || result.ok || result.machine === 'mac') return false;
   const error = String(result.error || '');
   return error.includes(UNREACHED) || (error.startsWith(TIMED_OUT) && !NOT_REPEATABLE.has(String(args.op)));
 }
@@ -143,7 +145,7 @@ async function viaCloud(id: string, kind: string, args: Record<string, unknown>)
   return result;
 }
 
-async function answer(row: any): Promise<void> {
+async function answer(row: any, mac = false): Promise<void> {
   if (row.done_at) return;
   let result: Record<string, unknown>;
   try {
@@ -176,6 +178,7 @@ async function answer(row: any): Promise<void> {
     if (e instanceof ValidationError) { result.invalid = true; console.log(`[home_requests] ${row.id} (${row.kind} ${row.args?.op ?? ''}) refused: ${result.error}`); }
     else console.error(`[home_requests] ${row.id} (${row.kind} ${row.args?.op ?? ''}) failed: ${result.error}`);
   }
+  if (mac) result.machine = 'mac';   // so the caller does not send a HomePods failure back to the Mac (retryOnMac)
   const { error } = await getClient().from('home_requests').update({ done_at: new Date().toISOString(), result }).eq('id', row.id);
   if (error) console.error('[home] answer failed', error.message);
 }
@@ -189,7 +192,7 @@ export const forMac = (row: any): boolean => MAC_ONLY.has(row.kind) || row.args?
 /** The Pi (`mac` false) answers everything but the Mac-only kinds; the Mac's home agent answers those
  *  at once and the rest only after `deferMs`, as the Pi's fallback. */
 export function start(deferMs = 0, mac = false) {
-  if (mac) return onInserts('home_requests', answer, (row) => (forMac(row) ? 0 : deferMs));
+  if (mac) return onInserts('home_requests', (row) => answer(row, true), (row) => (forMac(row) ? 0 : deferMs));
   // The primary connects to the thermostat now, so the first command does not wait for the Matter stack
   // to start (about 7s on the Pi). The Mac, a fallback that is often away from home, connects on demand.
   thermostat.warm();

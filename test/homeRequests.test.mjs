@@ -24,6 +24,11 @@ test('a speaker that went quiet mid-command is retried on the Mac, for ops safe 
   assert.equal(retryOnMac('homepods', { op: 'play', on: 'mac' }, timedOut), false);
 });
 
+test('never back to the Mac when the Mac was the one that failed', () => {
+  assert.equal(retryOnMac('homepods', { op: 'play' }, { ...timedOut, machine: 'mac' }), false);
+  assert.equal(retryOnMac('homepods', { op: 'play' }, { ...unreached, machine: 'mac' }), false);
+});
+
 test('the Mac alone answers Mac-only kinds and rows sent to it', () => {
   assert.equal(forMac({ kind: 'music_app', args: {} }), true);
   assert.equal(forMac({ kind: 'homepods', args: { op: 'play', on: 'mac' } }), true);

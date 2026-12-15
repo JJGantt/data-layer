@@ -500,12 +500,22 @@ async def run(args):
         sp.close()
 
 
+def where(e):
+    """' at <function>:<line>' of the deepest frame in this file, so a bare timeout says which step waited."""
+    tb, found = e.__traceback__, ''
+    while tb:
+        if tb.tb_frame.f_code.co_filename == __file__:
+            found = f' at {tb.tb_frame.f_code.co_name}:{tb.tb_lineno}'
+        tb = tb.tb_next
+    return found
+
+
 def main():
     args = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {'op': 'status'}
     try:
         out = {'ok': True, 'text': asyncio.run(run(args))}
     except Exception as e:  # the caller reports it; this process only says what failed
-        out = {'ok': False, 'error': f'{type(e).__name__}: {e}' if str(e) else f'{type(e).__name__} (the HomePod did not answer in time)'}
+        out = {'ok': False, 'error': f'{type(e).__name__}: {e}' if str(e) else f'{type(e).__name__} (the HomePod did not answer in time){where(e)}'}
     print(json.dumps(out))
 
 
