@@ -125,7 +125,66 @@ async function mainChromePid(): Promise<number | null> {
   }
   return null;
 }
-async function raisePid(pid: number): Promise<void> { await hands(['activate', String(pid)]); }
+
+/** The pid of the app in front, as LaunchServices has it. */
+async function frontPid(): Promise<number | null> {
+  const { stdout } = await run('/usr/bin/lsappinfo', ['info', '-only', 'pid', 'front']).catch(() => ({ stdout: '' }));
+  const m = /\bpid"?\s*=\s*(\d+)/.exec(stdout);
+  return m ? Number(m[1]) : null;
+}
+
+// AN APP AT A PASSWORD PROMPT KEEPS THE FRONT. While the app in front holds secure keyboard input (Terminal
+// at a `sudo` Password: prompt turns it on by itself), macOS refuses every activation a background process
+// asks for: `hands activate` (Accessibility's frontmost), NSRunningApplication.activate and AppleScript's
+// `activate` all return success and change nothing, so the handoff showed that Terminal and his typing went
+// into its prompt. A LaunchServices open (`open -b`, what a Dock click does) is still honoured, and once
+// another app is in front the pid can be raised. So the raise is CHECKED; when it did not take, Finder
+// (always running, never holding a field) is opened in between and the raise retried. If his Chrome is
+// still not in front the action is refused: a step whose keys would go into another app's field must not
+// go ahead.
+export async function raiseToFront(pid: number, d: {
+  raise(pid: number): Promise<void>; front(): Promise<number | null>; unstick(): Promise<void>; sleep(ms: number): Promise<void>;
+}): Promise<'raised' | 'unstuck'> {
+  const settled = async () => { for (let i = 0; i < 5; i++) { if (await d.front() === pid) return true; await d.sleep(200); } return false; };
+  await d.raise(pid);
+  if (await settled()) return 'raised';
+  await d.unstick();
+  await d.sleep(300);
+  await d.raise(pid);
+  if (await settled()) return 'unstuck';
+  throw new Error(`could not bring his Chrome (pid ${pid}) to the front: pid ${await d.front() ?? '?'} keeps it`);
+}
+const macRaise = {
+  raise: async (pid: number) => { await hands(['activate', String(pid)]); },
+  front: frontPid,
+  unstick: async () => { await run('/usr/bin/open', ['-b', 'com.apple.finder'], { timeout: 10_000 }); },
+  sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
+};
+
+// HIS CHROME IN FRONT WITH NO WINDOW ON SCREEN (every window closed or minimized) has nothing to work on.
+// `reopen`, what a Dock click sends, brings a minimized window back or opens a new one. AppleScript names
+// Chrome by app, not pid, so it is sent only while his is the one Chrome running; with the YouTube one also
+// up, his (verified in front) is given cmd+N instead. A window on another Space (a full-screen movie) shows
+// once the Space switch finishes, so the reopen waits ~0.6 s for that first.
+export async function chromeWindow<W>(find: () => Promise<W | null>, d: {
+  reopen(): Promise<void>; sleep(ms: number): Promise<void>; tries?: number;
+}): Promise<W | null> {
+  const tries = d.tries ?? 7;
+  for (let i = 0; i < tries; i++) {
+    const w = await find();
+    if (w) return w;
+    if (i === 2) await d.reopen();
+    if (i < tries - 1) await d.sleep(300);
+  }
+  return null;
+}
+async function reopenChrome(): Promise<void> {
+  const { stdout } = await run('/usr/bin/pgrep', ['-x', 'Google Chrome']).catch(() => ({ stdout: '' }));
+  if (stdout.trim().split('\n').filter(Boolean).length === 1) {
+    await run('/usr/bin/osascript', ['-e', 'tell application "Google Chrome" to reopen'], { timeout: 10_000 });
+  } else await hands(['key', 'cmd+n']);
+  console.warn('[handoff] his Chrome had no window on screen; reopened one');
+}
 
 
 /** The app brought to the front so what he taps on is its window, and the screen area its windows cover. The app is the owner name
@@ -144,7 +203,11 @@ function macWindow(fixedApp?: string): Screen {
     if (h.target === 'mac-chrome') {
       const pid = await mainChromePid();
       if (!pid) throw new Error('his Chrome is not running');
-      await raisePid(pid);
+      if (await raiseToFront(pid, macRaise) === 'unstuck') console.warn(`[handoff] ${h.id}: another app held the front against his Chrome; raised it after opening Finder`);
+      const win = await chromeWindow(async () => { try { return JSON.parse(await hands(['window', app])) as Rect; } catch { return null; } },
+        { reopen: reopenChrome, sleep: macRaise.sleep });
+      if (!win) console.warn(`[handoff] ${h.id}: ${app} has no window on screen; showing the main display`);
+      return win;
     } else try {
       // `reopen` is what a click on the Dock icon sends: an app running with every window closed (Messages,
       // which stays running after its window is closed) opens its main window, and one that already has a

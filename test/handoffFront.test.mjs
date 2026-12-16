@@ -1,0 +1,63 @@
+// Bringing his Chrome to the front for a mac-chrome handoff (src/handoffAgent.ts raiseToFront, chromeWindow):
+// the raise is checked, an app holding the front is got past through LaunchServices, a Chrome that cannot
+// be raised refuses the step, and a Chrome with no window on screen is given one.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { raiseToFront, chromeWindow } from '../dist/handoffAgent.js';
+
+/** A Mac whose front app is `front`; `refuse` is how many raises are ignored (an app at a password prompt). */
+function mac({ front = 100, refuse = 0, unstickWorks = true } = {}) {
+  const log = [];
+  let holder = front, refused = 0, unstuck = false;
+  return {
+    log,
+    async raise(pid) {
+      log.push(`raise ${pid}`);
+      if (refused < refuse && !(unstuck && unstickWorks)) { refused++; return; }
+      holder = pid;
+    },
+    async front() { return holder; },
+    async unstick() { log.push('unstick'); unstuck = true; if (unstickWorks) holder = 1; },
+    async sleep() {},
+  };
+}
+
+test('a raise that takes is not retried', async () => {
+  const m = mac();
+  assert.equal(await raiseToFront(22508, m), 'raised');
+  assert.deepEqual(m.log, ['raise 22508']);
+});
+
+test('an app keeping the front (Terminal at a sudo prompt) is got past by opening Finder, then the raise is retried', async () => {
+  const m = mac({ refuse: Infinity });
+  assert.equal(await raiseToFront(22508, m), 'unstuck');
+  assert.deepEqual(m.log, ['raise 22508', 'unstick', 'raise 22508']);
+  assert.equal(await m.front(), 22508);
+});
+
+test('a Chrome that still cannot be raised refuses the step rather than leave the keys going to another app', async () => {
+  const m = mac({ refuse: Infinity, unstickWorks: false });
+  await assert.rejects(raiseToFront(22508, m), /could not bring his Chrome \(pid 22508\) to the front: pid 100 keeps it/);
+});
+
+test('a window on another Space is waited for, without a reopen when it shows in time', async () => {
+  let n = 0, reopened = 0;
+  const w = await chromeWindow(async () => (++n >= 2 ? { x: 0 } : null), { reopen: async () => { reopened++; }, sleep: async () => {} });
+  assert.deepEqual(w, { x: 0 });
+  assert.equal(reopened, 0);
+});
+
+test('a Chrome with no window on screen is reopened once, and its new window is used', async () => {
+  let open = false, reopened = 0;
+  const w = await chromeWindow(async () => (open ? { x: 1 } : null), { reopen: async () => { reopened++; open = true; }, sleep: async () => {} });
+  assert.deepEqual(w, { x: 1 });
+  assert.equal(reopened, 1);
+});
+
+test('a Chrome that shows no window even after the reopen falls back to the main display', async () => {
+  let reopened = 0, finds = 0;
+  const w = await chromeWindow(async () => { finds++; return null; }, { reopen: async () => { reopened++; }, sleep: async () => {} });
+  assert.equal(w, null);
+  assert.equal(reopened, 1);
+  assert.equal(finds, 7);
+});
