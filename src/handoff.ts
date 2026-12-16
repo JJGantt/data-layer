@@ -282,7 +282,9 @@ export function requeuedMessage(r: { id: string; taps: number; typed: number; no
     + `session's and will come back to Jared's phone when that one ends. Check now with your own tools whether the step is already done `
     + `(a queued ask has no screen, so drive_screen look cannot show it; drive_screen close with this id still works): `
     + `if it is done or no longer needed, end it with drive_screen close and this id and carry on. `
-    + `If it is still needed, end your turn without replying.`;
+    + `If it is still needed, or you cannot tell (your tools are busy or cannot see it), end your turn without replying: `
+    + `never tell Jared the step is not done unless you saw that yourself, since he may have done it on his phone or another device. `
+    + `Look beyond the screen too: a confirmation email, the account's own page.`;
 }
 
 // DRIVING A SCREEN — a session uses the same agents to work a screen itself, with nobody in the loop.

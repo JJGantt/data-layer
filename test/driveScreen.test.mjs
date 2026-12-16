@@ -48,6 +48,11 @@ describe('queuedRefuses', () => {
     assert.match(m, /drive_screen close with this id/);
     assert.doesNotMatch(m, /drive_screen look with this id/);
   });
+  test('the requeued message keeps a session that cannot check from telling him the step is not done', () => {
+    const m = requeuedMessage({ id: 'h1', taps: 0, typed: 0, note: 'Book it' });
+    assert.match(m, /cannot tell[^.]*end your turn without replying/);
+    assert.match(m, /never tell Jared the step is not done unless you saw that yourself/);
+  });
 });
 
 describe('actionRow', () => {

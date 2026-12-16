@@ -118,7 +118,8 @@ queue and the new one opens, because a forgotten ask holding the screen means th
 never reaches his phone. When the open one ends however it ends, `tellSession` opens
 the oldest queued one, which is when it is pushed. **An ask put back in the queue is checked by its
 session**: `takeFront` sends it `requeuedMessage`, telling it to check with its own tools whether the step is done (he may have
-done it at the Mac itself) and close it if so (a queued ask has no screen: the agent takes only a close on it, so
+done it at the Mac itself, or on his phone: a confirmation email counts) and close it if so; a session that cannot tell ends its turn
+without replying, because the message wakes it with nobody waiting and its reply goes to his phone (a queued ask has no screen: the agent takes only a close on it, so
 `drive_screen` refuses any other op there at once rather than waiting out its 30 s for a screenshot), which resumes a parked session to do it. Otherwise an ask he
 had already answered comes back to his phone the moment the screen frees up. A session's own drives never queue. The agent also retires a session's other waiting asks whenever that session's new one arrives, so a session whose tools predate `supersede` obeys the rule too.
 
