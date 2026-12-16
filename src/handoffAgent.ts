@@ -128,7 +128,10 @@ async function mainChromePid(): Promise<number | null> {
 
 /** The pid of the app in front, as LaunchServices has it. */
 async function frontPid(): Promise<number | null> {
-  const { stdout } = await run('/usr/bin/lsappinfo', ['info', '-only', 'pid', 'front']).catch(() => ({ stdout: '' }));
+  // `info front` in one call answers nothing when its output is not a terminal; the app's ASN is asked first.
+  const asn = (await run('/usr/bin/lsappinfo', ['front']).catch(() => ({ stdout: '' }))).stdout.trim();
+  if (!asn) return null;
+  const { stdout } = await run('/usr/bin/lsappinfo', ['info', '-only', 'pid', asn]).catch(() => ({ stdout: '' }));
   const m = /\bpid"?\s*=\s*(\d+)/.exec(stdout);
   return m ? Number(m[1]) : null;
 }
