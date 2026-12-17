@@ -1,4 +1,4 @@
-// The day's More info (migration 00357): a frame or the companion app queues a link for one person's phones with
+// The day's More info (migration 00358): a frame or the companion app queues a link for one person's phones with
 // frame_send_link, which wakes the game server; frame_push_recipients says who has a phone registered. The flag
 // takes the reason `match`.
 import { test, describe } from 'node:test';
