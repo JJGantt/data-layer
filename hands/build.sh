@@ -14,6 +14,7 @@ WEBRTC=158.0.0
 mkdir -p bin vendor
 [ -x bin/hands-launch ] || clang -O2 -Wall -o bin/hands-launch hands-launch.c
 swiftc -O -o bin/hands hands.swift
+swiftc -O -o bin/banner banner.swift
 if [ "$(cat vendor/WebRTC.version 2>/dev/null)" != "$WEBRTC" ]; then
   rm -rf vendor/WebRTC.framework vendor/x && mkdir vendor/x
   curl -fsSL -o vendor/x/w.zip "https://github.com/stasel/WebRTC/releases/download/$WEBRTC/WebRTC-M${WEBRTC%%.*}.xcframework.zip"

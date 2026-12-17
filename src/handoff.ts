@@ -442,6 +442,27 @@ export function terminalRefusal(target: string, app: string | undefined, macCanR
     + 'A Terminal here is only for when the Mac cannot start a session (its host down or its login expired).';
 }
 
+/** How long the Mac must have had no keyboard or mouse input before a session may drive it. */
+export const MAC_IN_USE_S = 300;
+
+/**
+ * Why a session's drive of a Mac screen is refused at open, or null when it may go ahead. A session never drives
+ * the Mac while Jared is using it: its clicks and typing would land in his own work. `idle_s` null means the idle
+ * time could not be read, which is refused too, since "maybe he is at it" is the case this guards.
+ */
+export function inUseRefusal(idle_s: number | null): string | null {
+  if (idle_s != null && idle_s >= MAC_IN_USE_S) return null;
+  return idle_s == null
+    ? 'not opened: could not tell whether Jared is using the Mac, and a session never drives it while he might be.'
+    : `not opened: Jared used the Mac ${idle_s}s ago, and a session never drives it while he is using it `
+      + `(it waits for ${MAC_IN_USE_S / 60} minutes untouched). Use request_handoff if he has to do the step, or try again later.`;
+}
+
+/** The words on the banner the Mac shows for as long as a session drives it (hands/banner.swift). */
+export function bannerText(note: string): string {
+  return `Claude is driving this Mac: ${(note || 'a session').replace(/\s+/g, ' ').trim().slice(0, 90)}`;
+}
+
 /** The update ending a drive whose open no agent answered: failed, and claimed so the sweep skips it. */
 export function unansweredOpenEnd(error: string, host: string, now = new Date()) {
   return { status: 'failed', error, claimed_by: `${host}:unanswered`, updated_at: now.toISOString() };
@@ -520,6 +541,8 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
       if (uerr || lerr) console.error(`[handoff] could not end unanswered drive ${data.id}: ${(uerr || lerr)!.message}`);
       throw e;
     }
+    // A refusal (inUseRefusal) is the guard working, not a fault: the session is told, nothing is reported.
+    if (r.status === 'failed' && String(r.error || '').startsWith('not opened:')) throw new ValidationError(String(r.error));
     if (r.status === 'failed') throw new Error(`the screen could not be opened: ${r.error}`);
     return shot(data.id);
   }

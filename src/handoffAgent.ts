@@ -13,7 +13,7 @@
  * On the Mac it is its own process (handoffMain.ts) under hands-launch (hands/), which holds Screen
  * Recording and Accessibility. On the Pi it runs inside data-http (http.ts), which needs no grant.
  */
-import { execFile } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -24,7 +24,7 @@ import { onInserts } from './realtime.js';
 import { uuid } from './helpers.js';
 import { BUCKET } from './images.js';
 import { cropPng, diffFraction } from './pngDiff.js';
-import { activityMessage, agentWorker, AGENT_BEAT_MS, endedMessage, requeuedMessage } from './handoff.js';
+import { activityMessage, agentWorker, AGENT_BEAT_MS, bannerText, endedMessage, inUseRefusal, requeuedMessage } from './handoff.js';
 import { followUp } from './desk.js';
 import { judgeShot, pauseVerdict, type Look } from './handoffOutcome.js';
 import { signedRow } from './desksign.js';
@@ -632,6 +632,38 @@ async function publish(h: Ask, extra: Record<string, unknown> = {}): Promise<voi
   if (!expiries.has(handoff)) arm(handoff);
 }
 
+// The banner process (hands/bin/banner) up on the Mac's screen for each drive, killed when the drive ends however it
+// ends. It exits by itself if this agent does, so a crash never leaves one up. A banner that cannot start is reported;
+// it does not stop the drive, whose push to his phone still tells him.
+const BANNER = path.join(path.dirname(HANDS), 'banner');
+const banners = new Map<string, ChildProcess>();
+
+function showBanner(handoff: string, note: string): void {
+  hideBanner(handoff);
+  const p = spawn(BANNER, [bannerText(note)], { stdio: 'ignore' });
+  p.on('error', (e) => console.error(`[handoff] ${handoff}: could not put the driving banner up: ${e.message}`));
+  p.on('exit', (code, sig) => {
+    if (banners.get(handoff) !== p) return;
+    banners.delete(handoff);
+    if (sig !== 'SIGTERM') console.error(`[handoff] ${handoff}: the driving banner exited during the drive (${sig || code})`);
+  });
+  banners.set(handoff, p);
+}
+
+function hideBanner(handoff: string): void {
+  const p = banners.get(handoff);
+  banners.delete(handoff);
+  if (p && p.exitCode == null) p.kill('SIGTERM');
+}
+
+/** End a drive refused at open: failed with the reason, which the opening session reads as its error. Not reported
+ *  as an error: the refusal is the guard working. */
+async function refuse(handoff: string, why: string): Promise<void> {
+  const { error } = await getClient().from('handoffs').update({ status: 'failed', error: why.slice(0, 300), updated_at: new Date().toISOString() }).eq('id', handoff);
+  if (error) console.error(`[handoff] ${handoff}: refusal not recorded: ${error.message}`);
+  drives.delete(handoff);
+}
+
 async function fail(handoff: string, why: string): Promise<void> {
   console.error(`[handoff] ${handoff} failed: ${why}`);
   await getClient().from('handoffs').update({ status: 'failed', error: why.slice(0, 300), updated_at: new Date().toISOString() }).eq('id', handoff);
@@ -755,6 +787,7 @@ async function tellSession(handoff: string, bySession = false): Promise<void> {
 }
 async function told(handoff: string, bySession: boolean): Promise<void> {
   await closeTerminalOf(handoff);
+  hideBanner(handoff);
   shown.delete(handoff);
   clearTimeout(expiries.get(handoff)); expiries.delete(handoff); drives.delete(handoff);
   clearTimeout(nudges.get(handoff)); nudges.delete(handoff);
@@ -781,7 +814,14 @@ async function idleSeconds(): Promise<number | null> {
 async function opened(row: any): Promise<void> {
   // A screen a session drives is opened with how long he has been away from it, read before the first
   // action posts input of its own, so the session can leave a screen he is using alone.
-  const idle = row.driver === 'session' && row.target.startsWith('mac-') ? { idle_s: await idleSeconds() } : {};
+  const macDrive = row.driver === 'session' && row.target.startsWith('mac-');
+  const idle = macDrive ? { idle_s: await idleSeconds() } : {};
+  // Never while he is using the Mac (handoff.ts inUseRefusal), and never without the banner up telling him.
+  if (macDrive) {
+    const refusal = inUseRefusal(idle.idle_s ?? null);
+    if (refusal) { console.log(`[handoff] ${row.id}: ${refusal}`); await refuse(row.id, refusal); return; }
+    showBanner(row.id, row.note || '');
+  }
   if (row.driver === 'session') drives.add(row.id);
   // A session driving Terminal gets a window of its own, so its typing can never land in one that is
   // running something else (another session's prompt, his shell).
