@@ -158,7 +158,7 @@ and Accessibility (posting clicks, scrolls, drags and keys). macOS ties a grant 
 ## Driving a screen: `drive_screen`
 
 `drive_screen` lets a session work a screen itself, from any machine, the Fly machine included: the
-Mac with one app in front (`mac-screen`, `app: "Terminal"` to run a command there), his Chrome on the
+Mac with one app in front (`mac-screen`), his Chrome on the
 Mac (`mac-chrome`, signed in to every account), or the Pi's automation browser (`pi-browser`). It is how
 work that needs the Mac gets done when the session cannot run on the Mac, for example renewing the
 Mac's Claude login from Fly when that login has expired.
@@ -231,6 +231,11 @@ The differences from `request_handoff`:
   scroll takes bigger steps): each post can wait on the app taking the last one, and every `hands` run is
   killed at 15 s, which a 15-screen scroll in 120 steps outran. A killed run fails `hands … timed out after
   15 s and was killed`.
+- **A Terminal on the Mac is refused while the Mac can start a session** (`terminalRefusal`): it is a visible
+  window that takes focus in front of whoever is at the Mac, and a click outside it sends the typing elsewhere. A
+  session that needs a shell on the Mac moves there with `transfer_session` (machine `mac`) and runs headless in
+  tmux. The Terminal stays open to a session only when the Mac cannot start one (its desk host down or its Claude
+  login expired), which is the case renewing that login from Fly needs.
 - **A Terminal it opens is a window of its own, and closes when the drive ends** (closed, failed or
   expired). The agent records the new window's shell tty at `open` and, at the end, asks the Mac
   orchestrator to close it (`close_window`), because the agent has no Automation grant for Terminal.

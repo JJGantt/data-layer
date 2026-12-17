@@ -3,6 +3,7 @@ import { getClient } from './client.js';
 import { ValidationError } from './helpers.js';
 import { BUCKET } from './images.js';
 import { callerSessionId } from './caller.js';
+import { machinesReady } from './desk.js';
 
 // HANDOFFS — a session stuck on something only Jared can do hands him the screen it is stuck on.
 //
@@ -426,6 +427,21 @@ export function agentGone(target: string, lastSeen: string | null | undefined, n
   return now - new Date(lastSeen).getTime() > AGENT_STALE_MS;
 }
 
+/**
+ * Why an open of a Terminal on the Mac's screen is refused, or null when it may go ahead. A Terminal there is a
+ * visible window that takes focus in front of whoever is at the Mac, so it is never a session's shell: a session
+ * that needs a shell on the Mac moves there (`transfer_session` to 'mac') and runs headless in tmux. Only when the
+ * Mac cannot start a session (its host down or its login expired, the case renewing that login from Fly is) is a
+ * Terminal on its screen the way in.
+ */
+export function terminalRefusal(target: string, app: string | undefined, macCanRunSessions: boolean): string | null {
+  if (target !== 'mac-screen' || !/^(terminal|iterm2?)$/i.test((app || '').trim())) return null;
+  if (!macCanRunSessions) return null;
+  return "not opened: a Terminal on the Mac's screen takes over a visible window in front of Jared. For a shell on the Mac, "
+    + "move this session there with transfer_session (machine 'mac'): it carries on headless in tmux with a real shell. "
+    + 'A Terminal here is only for when the Mac cannot start a session (its host down or its login expired).';
+}
+
 /** The update ending a drive whose open no agent answered: failed, and claimed so the sweep skips it. */
 export function unansweredOpenEnd(error: string, host: string, now = new Date()) {
   return { status: 'failed', error, claimed_by: `${host}:unanswered`, updated_at: now.toISOString() };
@@ -472,7 +488,11 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
   if (op === 'open') {
     const target = a.target || '';
     if (!(TARGETS as readonly string[]).includes(target)) throw new ValidationError(`target must be one of ${TARGETS.join(', ')}`);
-    if (target === 'mac-screen' && !a.app) throw new ValidationError('mac-screen needs `app`: the app to bring to the front (its owner name, e.g. Terminal)');
+    if (target === 'mac-screen' && !a.app) throw new ValidationError('mac-screen needs `app`: the app to bring to the front (its owner name, e.g. Finder)');
+    if (terminalRefusal(target, a.app, true)) {
+      const refusal = terminalRefusal(target, a.app, (await machinesReady()).mac.ok);
+      if (refusal) throw new ValidationError(refusal);
+    }
     const { data: pres, error: perr } = await getClient().from('worker_presence')
       .select('last_seen').eq('worker', agentWorker(target)).maybeSingle();
     if (perr) console.error(`[handoff] could not read the ${target} agent's presence: ${perr.message}`);
