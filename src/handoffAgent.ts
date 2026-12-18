@@ -517,7 +517,7 @@ const sameRect = (a: Rect, b: Rect) => ['x', 'y', 'w', 'h'].every((k) => Math.ab
 
 // ---- the work ---------------------------------------------------------------------------------------
 
-const ASK = 'id,target,app,region,selector,whole,session,driver';
+const ASK = 'id,target,app,region,selector,whole,session,driver,requested';
 
 // ONE AT A TIME ON ONE SCREEN. The Mac's display has one keyboard focus, so two sessions' asks open on it
 // at once take each other's typing (one session's keychain dialog held the focus while another's sign-in
@@ -816,9 +816,9 @@ async function opened(row: any): Promise<void> {
   // action posts input of its own, so the session can leave a screen he is using alone.
   const macDrive = row.driver === 'session' && row.target.startsWith('mac-');
   const idle = macDrive ? { idle_s: await idleSeconds() } : {};
-  // Never while he is using the Mac (handoff.ts inUseRefusal), and never without the banner up telling him.
+  // Not while he is using the Mac unless he asked for it (handoff.ts inUseRefusal), and never without the banner up telling him.
   if (macDrive) {
-    const refusal = inUseRefusal(idle.idle_s ?? null);
+    const refusal = inUseRefusal(idle.idle_s ?? null, !!row.requested);
     if (refusal) { console.log(`[handoff] ${row.id}: ${refusal}`); await refuse(row.id, refusal); return; }
     showBanner(row.id, row.note || '');
   }

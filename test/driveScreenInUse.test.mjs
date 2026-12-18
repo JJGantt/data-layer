@@ -23,3 +23,7 @@ test('the banner names what the session is doing, on one line', () => {
   assert.equal(bannerText(''), 'Claude is driving this Mac: a session');
   assert.ok(bannerText('x'.repeat(500)).length < 130);
 });
+
+test('a drive he asked for opens at once, whatever his last input', () => {
+  for (const s of [null, 0, 30, MAC_IN_USE_S - 1, 3600]) assert.equal(inUseRefusal(s, true), null);
+});

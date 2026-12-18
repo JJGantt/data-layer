@@ -446,16 +446,20 @@ export function terminalRefusal(target: string, app: string | undefined, macCanR
 export const MAC_IN_USE_S = 300;
 
 /**
- * Why a session's drive of a Mac screen is refused at open, or null when it may go ahead. A session never drives
- * the Mac while Jared is using it: its clicks and typing would land in his own work. `idle_s` null means the idle
- * time could not be read, which is refused too, since "maybe he is at it" is the case this guards.
+ * Why a session's drive of a Mac screen is refused at open, or null when it may go ahead. A session does not drive
+ * the Mac on its own initiative while Jared is using it: its clicks and typing would land in his own work. `idle_s`
+ * null means the idle time could not be read, which is refused too. `requested` means he asked for this very thing
+ * on his screen (put a movie up, move a window): then it goes ahead at once, whatever his last input, because
+ * what he wants is to KNOW his screen is being driven (the banner and the push say so), not to be made to wait.
  */
-export function inUseRefusal(idle_s: number | null): string | null {
+export function inUseRefusal(idle_s: number | null, requested = false): string | null {
+  if (requested) return null;
   if (idle_s != null && idle_s >= MAC_IN_USE_S) return null;
   return idle_s == null
     ? 'not opened: could not tell whether Jared is using the Mac, and a session never drives it while he might be.'
     : `not opened: Jared used the Mac ${idle_s}s ago, and a session never drives it while he is using it `
-      + `(it waits for ${MAC_IN_USE_S / 60} minutes untouched). Use request_handoff if he has to do the step, or try again later.`;
+      + `(it waits for ${MAC_IN_USE_S / 60} minutes untouched). If he asked for this on his screen, open again with \`requested: true\`; `
+      + 'if he has to do the step, use request_handoff.';
 }
 
 /** The words on the banner the Mac shows for as long as a session drives it (hands/banner.swift). */
@@ -504,7 +508,7 @@ export const closesOnTheRow = (op: string, status: string): boolean => op === 'c
 export const queuedRefuses = (op: string, status: string): boolean => status === 'queued' && op !== 'close';
 
 export async function driveScreen(op: DriveOp, a: { id?: string; target?: string; app?: string; x?: number; y?: number;
-  x2?: number; y2?: number; direction?: string; amount?: number; modifiers?: string[]; text?: string; key?: string; note?: string }): Promise<Shot> {
+  x2?: number; y2?: number; direction?: string; amount?: number; modifiers?: string[]; text?: string; key?: string; note?: string; requested?: boolean }): Promise<Shot> {
   if (!(DRIVE_OPS as readonly string[]).includes(op)) throw new ValidationError(`op must be one of ${DRIVE_OPS.join(', ')}`);
   if (op === 'open') {
     const target = a.target || '';
@@ -523,7 +527,7 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
     const sid = callerSessionId();
     if (sid) await supersede(sid, target);
     const { data, error } = await getClient().from('handoffs').insert({ target, app: a.app || null, driver: 'session',
-      note: (a.note || 'Driven by a session').slice(0, 300), session: sid || null }).select('id').single();
+      note: (a.note || 'Driven by a session').slice(0, 300), session: sid || null, requested: !!a.requested }).select('id').single();
     if (error) throw new Error(`could not open the screen: ${error.message}`);
     let r;
     try {
