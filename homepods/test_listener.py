@@ -291,3 +291,51 @@ class GroupTest(unittest.TestCase):
         sp = FakeSpeakers(I, join_after=0)
         self.assertEqual(self.run_group(sp), 'L\nB NOT PLAYING')
         self.assertEqual(sp.reads, 0)
+
+
+class StartQueueTest(unittest.TestCase):
+    """start_queue decides by the song playing, not by the command's answer."""
+    def run_start(self, send, playing_after):
+        import asyncio
+        reads = {'n': 0}
+
+        class Meta:
+            async def playing(self):
+                reads['n'] += 1
+                on = reads['n'] > playing_after
+                return SimpleNamespace(device_state=P if on else I, itunes_store_identifier='11' if on else None)
+        sp = SimpleNamespace(atvs={'L': SimpleNamespace(metadata=Meta())})
+        orig_mrp, orig_sleep = hp.mrp, hp.asyncio.sleep
+
+        async def no_sleep(s):
+            pass
+        hp.mrp = lambda atv: SimpleNamespace(protocol=SimpleNamespace(send_and_receive=send))
+        hp.asyncio.sleep = no_sleep
+        try:
+            return asyncio.run(hp.start_queue(sp, 'L', ['11', '12'], False))
+        finally:
+            hp.mrp, hp.asyncio.sleep = orig_mrp, orig_sleep
+
+    @staticmethod
+    async def late(msg, timeout=None):
+        import asyncio
+        raise asyncio.TimeoutError()
+
+    @staticmethod
+    async def answered(msg, timeout=None):
+        return SimpleNamespace(inner=lambda: SimpleNamespace(sendError=hp.pb.SendError.NoError))
+
+    def test_a_late_answer_with_the_queue_playing_is_a_start(self):
+        self.assertEqual(self.run_start(self.late, playing_after=8), (True, False))
+
+    def test_a_late_answer_with_nothing_playing_is_not_a_start(self):
+        self.assertEqual(self.run_start(self.late, playing_after=10 ** 6), (False, False))
+
+    def test_an_answered_queue_that_plays_is_a_start(self):
+        self.assertEqual(self.run_start(self.answered, playing_after=2), (True, True))
+
+    def test_a_refused_queue_raises(self):
+        async def refused(msg, timeout=None):
+            return SimpleNamespace(inner=lambda: SimpleNamespace(sendError=hp.pb.SendError.NoSuchPlayer if hasattr(hp.pb.SendError, 'NoSuchPlayer') else 1))
+        with self.assertRaisesRegex(RuntimeError, 'refused the queue'):
+            self.run_start(refused, playing_after=0)

@@ -26,6 +26,7 @@ RETRY_S = (2, 4, 8)
 # MRSystemAppPlaybackQueueCreateExternalRepresentation writes for one (PQst the store ids, PQip "play now").
 QUEUE_TYPE_STORE_TRACKLIST = 3
 VERIFY_S = 15
+ACK_S = 5  # pyatv's default wait for a command's answer
 
 
 def queue_blob(ids, shuffle=False, play_now=True):
@@ -293,14 +294,17 @@ async def play(sp, names, ids, shuffle, repeat, volumes):
     # A HomePod can stop taking new queues while still obeying transport commands (one wedged on a stalled
     # stream answered every SetPlaybackQueue as accepted and kept its old song), so a leader that does not
     # start the queue hands the lead to the next speaker rather than failing the whole request.
-    stuck = []
+    stuck, slow = [], []
     for leader in names:
         order = [leader] + [n for n in names if n != leader]
         await set_group(sp, order)
-        if await start_queue(sp, leader, ids, shuffle):
+        started, acked = await start_queue(sp, leader, ids, shuffle)
+        if not acked:
+            slow.append(leader)
+        if started:
             break
         p = await sp.atvs[leader].metadata.playing()
-        stuck.append(f'{leader} accepted the queue but did not start it within {VERIFY_S}s '
+        stuck.append(f'{leader} {"accepted" if acked else "did not answer"} the queue and did not start it within {VERIFY_S}s '
                      f'(now {p.device_state.name if p.device_state else "idle"}: {p.title or "nothing"})')
     else:
         raise RuntimeError('; '.join(stuck))
@@ -315,6 +319,9 @@ async def play(sp, names, ids, shuffle, repeat, volumes):
     if stuck:
         # Played, but only by routing around a speaker: the caller reports this as an error.
         out += '\n' + STUCK_PREFIX + '; '.join(stuck) + f'; {leader} leads instead'
+    if slow:
+        # Played, but a HomePod answered the queue command late: the caller counts it as an occurrence.
+        out += '\n' + SLOW_PREFIX + f'{", ".join(slow)} did not answer the queue within {ACK_S}s'
     return out
 
 
@@ -332,24 +339,30 @@ async def group(sp, names):
 
 
 STUCK_PREFIX = 'LEADER STUCK: '
+SLOW_PREFIX = 'SLOW ACK: '
 
 
 async def start_queue(sp, leader, ids, shuffle):
     """Send the queue to `leader` and wait for its now-playing (pushed to this connection) to show one of
-    these tracks actually playing: the command's answer only says the HomePod accepted it."""
+    these tracks actually playing: the command's answer only says the HomePod accepted it. Answers
+    (started, acked). A HomePod can answer the command after ACK_S and still start the queue (Living Room
+    started it seconds after the timeout), so a missing answer is not a failure: the playing song decides."""
     rc = mrp(sp.atvs[leader])
     msg = messages.command(pb.CommandInfo_pb2.SetPlaybackQueue, systemAppPlaybackQueueData=queue_blob(ids, bool(shuffle)))
     msg.inner().playerPath.client.bundleIdentifier = 'com.apple.Music'
-    resp = (await rc.protocol.send_and_receive(msg)).inner()
-    if resp.sendError != pb.SendError.NoError:
+    try:
+        resp = (await rc.protocol.send_and_receive(msg, timeout=ACK_S)).inner()
+    except asyncio.TimeoutError:
+        resp = None
+    if resp is not None and resp.sendError != pb.SendError.NoError:
         raise RuntimeError(f'the HomePod refused the queue: {pb.SendError.Enum.Name(resp.sendError)}')
     want = {str(i) for i in ids}
     for _ in range(VERIFY_S * 4):
         p = await sp.atvs[leader].metadata.playing()
         if p.device_state == DeviceState.Playing and str(p.itunes_store_identifier) in want:
-            return True
+            return True, resp is not None
         await asyncio.sleep(0.25)
-    return False
+    return False, resp is not None
 
 
 NOTHING_QUEUED = 'Nothing is queued to add to.'

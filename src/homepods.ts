@@ -22,6 +22,17 @@ const RUN_TIMEOUT_MS = 75_000;
 const PLAY_ASK_MS = 90_000;
 // homepods.py's last line when a play only started by handing the lead past a speaker that would not start it.
 const STUCK_PREFIX = 'LEADER STUCK: ';
+const SLOW_PREFIX = 'SLOW ACK: ';
+
+/** What a successful run's text says went wrong on the way. A speaker that would not take the queue is
+ *  a failure the fallback caught (an error); a HomePod that answered the queue command late but started
+ *  it is healed by the outcome check, so it is counted as an occurrence (console.warn). */
+export function reportNotes(text: string): void {
+  for (const l of text.split('\n')) {
+    if (l.startsWith(STUCK_PREFIX)) console.error(`[homepods] ${l.slice(STUCK_PREFIX.length)}`);
+    else if (l.startsWith(SLOW_PREFIX)) console.warn(`[homepods] ${l.slice(SLOW_PREFIX.length)}; it started the queue anyway`);
+  }
+}
 
 const list = (v: unknown): string[] => (Array.isArray(v) ? v : typeof v === 'string' && v ? v.split(',') : [])
   .map((x) => String(x).trim()).filter(Boolean);
@@ -97,9 +108,7 @@ export function local(args: Record<string, unknown>): Promise<string> {
         let out: any;
         try { out = JSON.parse(String(stdout).trim().split('\n').pop() || ''); } catch { out = undefined; }
         if (out?.ok) {
-          // The music plays, but a speaker would not take the queue: the fallback caught a failure.
-          const stuck = String(out.text).split('\n').find((l) => l.startsWith(STUCK_PREFIX));
-          if (stuck) console.error(`[homepods] ${stuck.slice(STUCK_PREFIX.length)}`);
+          reportNotes(String(out.text));
           return resolve(String(out.text));
         }
         reject(new Error(out?.error || `homepods.py ${err ? err.message : 'gave no answer'}${stderr ? `: ${String(stderr).slice(-300)}` : ''}`));

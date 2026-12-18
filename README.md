@@ -215,6 +215,13 @@ queue there; the stuck speaker then plays along as a follower. The answer ends w
 line, which `homepods.ts` logs as an error, so the stuck speaker is reported even though the music plays.
 Only when every speaker refuses does `play` fail.
 
+**The queue's answer can come late; the playing song decides.** A HomePod can answer `SetPlaybackQueue`
+after pyatv's 5 s wait and still start the queue a couple of seconds later, so a missing answer is not a
+failure: `start_queue` goes on to the 15 s check of what is playing like any other. When it plays, the
+answer ends with a `SLOW ACK:` line, which `homepods.ts` counts as an occurrence (`console.warn`); when it
+does not, the lead passes on as above. Failing on the missing answer instead reported a play that was
+playing as failed and skipped grouping the other speaker and recording the play.
+
 **`add` leaves a HomePod refusing new queues.** After an `InsertIntoPlaybackQueue`, the HomePod that
 took it answers every later `SetPlaybackQueue` as accepted and goes on playing its old queue (or nothing),
 until it is restarted (Home app, the HomePod's settings, Reset HomePod, Restart). `Stop` and
