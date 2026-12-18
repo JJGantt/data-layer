@@ -213,6 +213,11 @@ The differences from `request_handoff`:
   session closed it itself; reporting it read as "Jared finished".
 - **`open` reports `idle_s`**, the seconds since the Mac last had input from him (`ioreg` `HIDIdleTime`,
   read before the first action posts input of its own). A few minutes or less means he is at it.
+- **A Mac drive opens only after 5 minutes without his input (`inUseRefusal`), unless `requested: true`**:
+  he asked for this on his screen (put a movie up, move a window), so it opens at once. He wants to know
+  his screen is being driven, not to be locked out of it; the banner and push say so either way. The
+  window-moving AppleScript guard (claude-config `mac/bin/screen-guard`) works the same way: a command
+  starting with `JARED_ASKED=1` runs at once and pushes him a notice.
 - A step on a screen that changed since the last screenshot is dropped and answered with the new
   screen, exactly as for his taps; the caller looks and retries.
 - **Everything a mouse and keyboard do:** `tap` (with `modifiers` held), `double_tap`, `right_tap`,
