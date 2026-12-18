@@ -2,7 +2,7 @@
 // turns it into DevTools input (src/handoffAgent.ts cdpKey, scrollDelta).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeKey, actionRow, ownsHandoff, closesOnTheRow, queuedRefuses, requeuedMessage, agentHint, unansweredOpenEnd } from '../dist/handoff.js';
+import { normalizeKey, actionRow, ownsHandoff, closesOnTheRow, queuedRefuses, askExpired, ASK_EXPIRE_MS, agentHint, unansweredOpenEnd } from '../dist/handoff.js';
 import { cdpKey, scrollDelta } from '../dist/handoffAgent.js';
 
 describe('normalizeKey', () => {
@@ -43,15 +43,20 @@ describe('queuedRefuses', () => {
     assert.equal(queuedRefuses('close', 'queued'), false);
     for (const op of ['look', 'tap', 'close']) assert.equal(queuedRefuses(op, 'open'), false);
   });
-  test('the message to the session of a requeued ask asks only for what a queued ask takes', () => {
-    const m = requeuedMessage({ id: 'h1', taps: 0, typed: 0, note: 'Sign in' });
-    assert.match(m, /drive_screen close with this id/);
-    assert.doesNotMatch(m, /drive_screen look with this id/);
+});
+
+describe('askExpired', () => {
+  const now = Date.parse('2026-12-18T12:00:00Z');
+  test('an ask open or queued with nothing done on it for ASK_EXPIRE_MS has expired', () => {
+    for (const status of ['open', 'queued']) {
+      assert.equal(askExpired({ status }, now - ASK_EXPIRE_MS, now), true);
+      assert.equal(askExpired({ status }, now - 7 * 24 * 3_600_000, now), true);
+      assert.equal(askExpired({ status }, now - ASK_EXPIRE_MS + 1000, now), false);
+    }
   });
-  test('the requeued message keeps a session that cannot check from telling him the step is not done', () => {
-    const m = requeuedMessage({ id: 'h1', taps: 0, typed: 0, note: 'Book it' });
-    assert.match(m, /cannot tell[^.]*end your turn without replying/);
-    assert.match(m, /never tell Jared the step is not done unless you saw that yourself/);
+  test("a session's own drive, and an ask already ended, never expire as asks", () => {
+    assert.equal(askExpired({ status: 'open', driver: 'session' }, 0, now), false);
+    for (const status of ['done', 'cancelled', 'failed', 'new']) assert.equal(askExpired({ status }, 0, now), false);
   });
 });
 

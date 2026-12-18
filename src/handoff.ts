@@ -274,18 +274,15 @@ export function activityMessage(r: { id: string; taps: number; typed: number; no
     `If it is not done yet, end your turn without replying: another message comes when the outcome shows or the handoff ends.`;
 }
 
-/** Sent to the asking session when its ask, which he had left alone, is put back in the queue so another
- *  session's ask can reach him (handoffAgent `takeFront`). He may have done the step another way (at the
- *  Mac itself, on another device), and nothing else would ever say so. */
-export function requeuedMessage(r: { id: string; taps: number; typed: number; note?: string | null }): string {
-  const what = r.note ? ` ("${r.note}")` : '';
-  return `[Handoff ${r.id}] Your handoff${what} went untouched for a while, so it was put back in the queue behind another `
-    + `session's and will come back to Jared's phone when that one ends. Check now with your own tools whether the step is already done `
-    + `(a queued ask has no screen, so drive_screen look cannot show it; drive_screen close with this id still works): `
-    + `if it is done or no longer needed, end it with drive_screen close and this id and carry on. `
-    + `If it is still needed, or you cannot tell (your tools are busy or cannot see it), end your turn without replying: `
-    + `never tell Jared the step is not done unless you saw that yourself, since he may have done it on his phone or another device. `
-    + `Look beyond the screen too: a confirmation email, the account's own page.`;
+/** How long an ask to Jared (not a session's own drive) waits with no activity (being opened, a tap, typing,
+ *  screen-share input) before it ends by itself, open or queued. A step left that long is one he did another way
+ *  or is done with; the session is not woken to hear it (handoffAgent `expireAsk`). */
+export const ASK_EXPIRE_MS = Number(process.env.HANDOFF_ASK_EXPIRE_MS || 3 * 60 * 60_000);
+export const ASK_EXPIRED_ERROR = `expired: untouched for ${Math.round(ASK_EXPIRE_MS / 3_600_000)} h`;
+
+/** Whether an ask has expired: still waiting (open or queued), not a drive, and nothing done on it for ASK_EXPIRE_MS. */
+export function askExpired(r: { status: string; driver?: string | null }, lastActivityMs: number, now = Date.now()): boolean {
+  return !r.driver && (r.status === 'open' || r.status === 'queued') && now - lastActivityMs >= ASK_EXPIRE_MS;
 }
 
 // DRIVING A SCREEN — a session uses the same agents to work a screen itself, with nobody in the loop.

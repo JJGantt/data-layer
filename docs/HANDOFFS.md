@@ -24,10 +24,9 @@ waits until no screen share is live).
 | A session has one ask open; a new one ends the old | agent `retireOlder` on every ask that arrives |
 | One row per screen per session: driving a screen ends its asks on that target, asking for a screen ends its drives there | agent `opened` (`retireOlder`, `endDrives`) |
 | One ask on a screen at a time; one he is not touching makes way | agent `takeFront` / `promote` (`queued`) |
-| An ask put back in the queue is checked by its session before it returns to him | agent `takeFront` → `requeuedMessage` |
 | An ask names the outcome that ends his step (`done_when`, optionally `done_url`) | `outcomeError`, refused at the call |
 | The session is woken when that outcome shows, not at every pause, and closes the ask itself; he is never asked to press Done | agent `nudge` → `pauseVerdict` → `activityMessage` |
-| An ask never expires; one untouched for hours is reported | agent `checkStale` (`HANDOFF_STALE_MS`) |
+| An ask untouched for 3 h expires, open or queued, without waking its session | agent `expireAsk` (`askExpired`, `HANDOFF_ASK_EXPIRE_MS`) |
 | A session's drive left open expires | agent `expire` (`HANDOFF_EXPIRE_MS`) |
 | A tap lands only on the screen he saw | agent `act` (`diffFraction`) |
 | A handoff whose machine is down is reported | `sweepMissed` |
@@ -81,10 +80,8 @@ when it starts, and an action on one with no screenshot held is dropped and answ
 it is now, so a restart never ends a handoff. A share asked while the agent restarts (nobody subscribed) is claimed and answered at start if it is under 20 s old. A restart does end every live screen share (its helper
 dies with the agent), so restart it with `bin/restart-handoff-agent`, which waits until no share is open. A bare `launchctl kickstart` of it is refused on the Mac by claude-config `mac/bin/restart-guard`.
 
-**An ask to Jared never expires.** It waits on his phone until he comes back to it, and an ask he is not
-touching never holds the screen: a newer ask on the same screen puts it back in the queue (`takeFront`).
-Ending it on a timer, or waking its session to say so, makes the session ask again while he is away, each
-turn re-reading its whole conversation. **A drive expires** (a session's own screen, `drive_screen`),
+An ask he is not touching never holds the screen: a newer ask on the same screen puts it back in the
+queue (`takeFront`). An ask expires after 3 h (below). **A drive expires** (a session's own screen, `drive_screen`),
 30 minutes (`HANDOFF_EXPIRE_MS`) after its last activity: when it opened, its last action, or
 his last input through a screen share of the Mac (`active_at`, which the screen agent writes and counts
 in `taps` / `typed`). A session that dies mid-drive otherwise leaves it open with nobody behind it. The expiry counts an
@@ -92,12 +89,13 @@ occurrence (`[handoff] <id> expired: a drive untouched for N min`) and tells the
 Screenshots are not activity, so the fresh ones taken at start never keep a forgotten drive alive. The
 timer is held in memory per drive and re-armed at start.
 
-**An ask nobody touches is reported.** `HANDOFF_STALE_MS` (3 h) after its last activity, an ask still open
-or queued is reported to the responder as an error, once (`checkStale`): never expiring means one whose
-step he did some other way would otherwise wait forever and come back to his phone. The timer is held in
-memory and re-armed at start, so after a restart an ask that went stale before the process started is
-reported again as an occurrence, not an error: it stays counted without a fresh incident each restart.
-The incident agent looks at it, and tunes the threshold if it turns out to be noise.
+**An ask expires, quietly.** `HANDOFF_ASK_EXPIRE_MS` (3 h) after its last activity (being opened, a
+tap, typing, screen-share input), an ask still open or queued is cancelled with the error
+`expired: untouched for 3 h` (`expireAsk`, rule `askExpired` in handoff.ts), and the next queued ask on that
+screen opens. Its session is NOT woken: a step left that long is one he did another way or is done with,
+and a wake makes the session re-read its whole conversation to produce nothing. A session that later
+needs the step asks afresh. The timer is held in memory per ask; at start the agent ends every ask already
+past it before opening or queueing anything, so an old ask never comes back to his phone after a restart.
 
 **A session has one ask open at a time.** A new `request_handoff` from a session cancels its earlier asks
 still open (`superseded: …`), and `drive_screen` `open` cancels its asks on that target: he answered the
@@ -116,12 +114,10 @@ open on the same screen (both Mac targets are one screen) is `queued`: no screen
 activity for `HANDOFF_ACTIVE_MS` (2 min; an action, screen-share input, or being opened) goes back to the
 queue and the new one opens, because a forgotten ask holding the screen means the one he is waiting for
 never reaches his phone. When the open one ends however it ends, `tellSession` opens
-the oldest queued one, which is when it is pushed. **An ask put back in the queue is checked by its
-session**: `takeFront` sends it `requeuedMessage`, telling it to check with its own tools whether the step is done (he may have
-done it at the Mac itself, or on his phone: a confirmation email counts) and close it if so; a session that cannot tell ends its turn
-without replying, because the message wakes it with nobody waiting and its reply goes to his phone (a queued ask has no screen: the agent takes only a close on it, so
-`drive_screen` refuses any other op there at once rather than waiting out its 30 s for a screenshot), which resumes a parked session to do it. Otherwise an ask he
-had already answered comes back to his phone the moment the screen frees up. A session's own drives never queue. The agent also retires a session's other waiting asks whenever that session's new one arrives, so a session whose tools predate `supersede` obeys the rule too.
+the oldest queued one, which is when it is pushed. **An ask put back in the queue wakes nobody**: its session is not told (it is
+waiting for the ask's end, and a wake per requeue re-read its whole context for nothing); the ask comes back
+to his phone when the screen frees up, unless it expires first. A queued ask has no screen, so the agent takes
+only a close on it and `drive_screen` refuses any other op there at once. A session's own drives never queue. The agent also retires a session's other waiting asks whenever that session's new one arrives, so a session whose tools predate `supersede` obeys the rule too.
 
 **Where his typing will go is read with every Mac screenshot** (`hands focused`: the front app's focused
 field through Accessibility, which reaches a SecurityAgent dialog's fields too) and stored as
@@ -198,7 +194,7 @@ The differences from `request_handoff`:
   error, so it reaches the responder; an unreadable address with a screenshot to fall back on is a warning.
   An ask from before these fields existed has neither and wakes at every pause. The check runs only on a
   pause: an outcome that appears after his last input with nothing more from him (a slow page) is seen when
-  the handoff ends or by `checkStale`, so `done_when` names the state his last action produces, loading
+  the handoff ends, so `done_when` names the state his last action produces, loading
   included (the judge counts a page still loading after the final action as reached). A shell `until` loop on the Mac's Chrome tabs is no substitute:
   `osascript` lists no tab the Claude extension is driving. The check runs in the MCP process, so a
   session whose MCP server started before an ownership change still refuses until it is restarted.
