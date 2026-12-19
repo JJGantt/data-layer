@@ -587,3 +587,23 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
   const s = await shot(h.id);
   return done?.error ? { ...s, dropped: done.error } : s;
 }
+
+/** What screencapture says when the display it is asked for is asleep: there is no image to take. */
+export const DISPLAY_ASLEEP = /could not create image from rect/i;
+
+/**
+ * A Mac screenshot that wakes the display when it is asleep. A handoff or a drive often comes after the
+ * Mac has sat idle long enough for its display to sleep, and screencapture then fails outright; the
+ * screen is still there to work, it only has to be woken (`wake`, a declared user activity) and taken
+ * again once it is lit (`settleMs`). Any other failure, or a second one, is thrown as it is.
+ */
+export async function captureWaking<T>(capture: () => Promise<T>, wake: () => Promise<unknown>,
+  settleMs = 1500, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))): Promise<T> {
+  try { return await capture(); } catch (e: any) {
+    if (!DISPLAY_ASLEEP.test(String(e?.stderr || e?.message || ''))) throw e;
+    console.log('[handoff] the display was asleep; waking it to take the screenshot');
+    await wake();
+    await sleep(settleMs);
+    return capture();
+  }
+}

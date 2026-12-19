@@ -24,7 +24,7 @@ import { onInserts } from './realtime.js';
 import { uuid } from './helpers.js';
 import { BUCKET } from './images.js';
 import { cropPng, diffFraction } from './pngDiff.js';
-import { activityMessage, agentWorker, AGENT_BEAT_MS, ASK_EXPIRE_MS, ASK_EXPIRED_ERROR, askExpired, bannerText, endedMessage, inUseRefusal } from './handoff.js';
+import { activityMessage, agentWorker, captureWaking, AGENT_BEAT_MS, ASK_EXPIRE_MS, ASK_EXPIRED_ERROR, askExpired, bannerText, endedMessage, inUseRefusal } from './handoff.js';
 import { followUp } from './desk.js';
 import { judgeShot, pauseVerdict, type Look } from './handoffOutcome.js';
 import { signedRow } from './desksign.js';
@@ -101,7 +101,8 @@ async function captureRect(rect: Rect): Promise<Buffer> {
   const file = path.join(dir, 'shot.png');
   try {
     const r = [rect.x, rect.y, rect.w, rect.h].map((v) => Math.round(v)).join(',');
-    await run('/usr/sbin/screencapture', ['-x', '-t', 'png', `-R${r}`, file], { timeout: 15_000 });
+    await captureWaking(() => run('/usr/sbin/screencapture', ['-x', '-t', 'png', `-R${r}`, file], { timeout: 15_000 }),
+      () => run('/usr/bin/caffeinate', ['-u', '-t', '2'], { timeout: 5_000 }));
     return await readFile(file);
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
