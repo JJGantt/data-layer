@@ -855,6 +855,13 @@ On the Pi (BlueZ) the scan carries a discovery `Pattern` of the lock's address. 
 device in range is a D-Bus object whose every RSSI change is broadcast system-wide, which holds
 bluetoothd, dbus, wireplumber and upowerd at ~30% of a core and keeps the fanless Pi above 80°C.
 
+**A scan can go deaf while it still runs**: on the Mac, a CoreBluetooth scan started before a sleep or
+hibernation can hear nothing after the wake, and a new scan hears the lock at once. So a listener that
+has not heard the lock for `SILENT_S` (5 min) reports `no advertisement from the front door lock for Ns`
+once, and restarts its own scan whenever that scan has itself run 5 min without hearing it
+(`silence()`, `door/test_listener_silence.py`); `front door lock heard again` marks the recovery. The
+process beats only while adverts arrive, so a deaf scan also stops its heartbeat.
+
 `door_report(source, lock, door, …)` is the ONE writer of `door_events`, for every source: `ble` (the
 listeners), `command` (the hub's `POST /api/door`, the watch's toggle), `webhook` and `backstop` (the
 hub, status-hub `server/routes/switchbot.js`). Under an advisory lock it compares the report to the

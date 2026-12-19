@@ -77,6 +77,16 @@ def report(s, raw_hex):
         return json.load(r)
 
 
+def silence(gap, scan_age, reported):
+    """What to do about a lock unheard for `gap` s by a scan running `scan_age` s: (report, restart).
+    The scan is restarted once it has itself run SILENT_S without hearing the lock, so a CoreBluetooth
+    scan left deaf by the Mac waking from sleep or hibernation comes back by itself, at most every
+    SILENT_S while the lock stays silent. The silence is reported once whether or not a restart heals it."""
+    if gap <= SILENT_S:
+        return False, False
+    return not reported, scan_age > SILENT_S
+
+
 async def listen(q, last):
     """Scan until the scanner fails; adverts go on `q`. Returns only by raising."""
     def cb(device, adv):
@@ -95,19 +105,24 @@ async def listen(q, last):
     # fanless Pi past 80°C. The lock is the one device this needs. CoreBluetooth ignores the argument.
     async with BleakScanner(cb, bluez={"filters": {"Pattern": LOCK_MAC.upper()}}):
         log.info("listening for %s", LOCK_MAC)
-        silent_reported = False
+        started = time.monotonic()
         while True:
             try:
                 m = await asyncio.wait_for(q.get(), timeout=BEAT_S)
             except asyncio.TimeoutError:
                 m = None
             gap = time.monotonic() - last["heard"]
-            if gap > SILENT_S:
-                if not silent_reported:
-                    log.error("no advertisement from the front door lock for %ds", int(gap))
-                    silent_reported = True
-            else:
-                silent_reported = False
+            report, restart = silence(gap, time.monotonic() - started, last.get("silent_reported", False))
+            if report:
+                log.error("no advertisement from the front door lock for %ds", int(gap))
+                last["silent_reported"] = True
+            if restart:
+                log.info("restarting the Bluetooth scan after %ds without the lock", int(gap))
+                return
+            if gap <= SILENT_S:
+                if last.get("silent_reported"):
+                    log.info("front door lock heard again")
+                last["silent_reported"] = False
                 ops.beat(BEAT_S * 2)
             if m is None:
                 continue
