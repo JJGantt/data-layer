@@ -110,8 +110,40 @@ async function askOnce(kind: string, args: Record<string, unknown>, timeoutMs: n
     if (CLOUD[kind]) timers.push(setTimeout(() => viaCloud(id, kind, args).then(
       (r) => { if (r) finish(() => (r.invalid ? reject(new ValidationError(String(r.error))) : resolve({ result: r, claimedBy: `${hostname()}:cloud` }))); },
       (e) => console.error(`[home_requests] ${id} (${kind}) cloud fallback could not claim: ${e.message || e}`)), CLOUD_AFTER_MS));
-    timers.push(setTimeout(() => finish(() => resolve(`Failed: nothing answered in ${timeoutMs / 1000}s — ${MAC_ONLY.has(kind) ? 'the Mac (home agent) is asleep, away or not running' : 'neither the Pi (data-http) nor the Mac (home agent), or their browser hung'}.`)), timeoutMs));
+    timers.push(setTimeout(() => sb.from('home_requests').select('claimed_by').eq('id', id).maybeSingle().then(
+      ({ data }) => data?.claimed_by ?? null, () => undefined).then((claimedBy) => finish(() => {
+      const text = timeoutText(kind, timeoutMs, claimedBy);
+      // No answer is a failure whoever was meant to give it: reported here, the one place every ask passes.
+      console.error(`[home_requests] ${id} (${kind} ${args.op ?? ''}): ${text}`);
+      resolve(`Failed: ${text}`);
+    })), timeoutMs));
   });
+}
+
+/** What a request with no answer by its deadline says, from who claimed it (`undefined`: the row could
+ *  not be read). A claimed row with no answer means its answerer died or hung mid-request (a restart),
+ *  not that no machine was there. */
+export function timeoutText(kind: string, timeoutMs: number, claimedBy: string | null | undefined): string {
+  const s = timeoutMs / 1000;
+  if (claimedBy) return `${claimedBy} took the request but gave no answer in ${s}s (it restarted or hung mid-request).`;
+  return `nothing answered in ${s}s — ${MAC_ONLY.has(kind) ? 'the Mac (home agent) is asleep, away or not running' : 'neither the Pi (data-http) nor the Mac (home agent) claimed it'}.`;
+}
+
+/** Rows this host claimed and never answered: the process answering them died mid-request (launchd or
+ *  pull-repos restarting it, a crash). Checked at every start, so each claim ends in an answer or a report.
+ *  The caller has given up by now; the row is closed as failed so nothing waits on it. */
+export async function closeOrphans(host = hostname(), sb: any = getClient(), withinMs = 3600e3): Promise<number> {
+  const { data, error } = await sb.from('home_requests').select('id, kind, args, created_at').eq('claimed_by', host)
+    .is('done_at', null).gte('created_at', new Date(Date.now() - withinMs).toISOString());
+  if (error) throw new Error(error.message);
+  for (const row of data || []) {
+    const result = { ok: false, error: 'the answering process restarted before it finished this request' };
+    const { error: we } = await sb.from('home_requests').update({ done_at: new Date().toISOString(), result })
+      .eq('id', row.id).is('done_at', null);
+    if (we) throw new Error(we.message);
+    console.error(`[home_requests] ${row.id} (${row.kind} ${row.args?.op ?? ''}) claimed at ${row.created_at} by ${host} was never answered: the process restarted mid-request`);
+  }
+  return (data || []).length;
 }
 
 /** Close a row no machine has claimed, so none starts on it after the caller has moved on. True when
@@ -192,6 +224,7 @@ export const forMac = (row: any): boolean => MAC_ONLY.has(row.kind) || row.args?
 /** The Pi (`mac` false) answers everything but the Mac-only kinds; the Mac's home agent answers those
  *  at once and the rest only after `deferMs`, as the Pi's fallback. */
 export function start(deferMs = 0, mac = false) {
+  closeOrphans().catch((e) => console.error(`[home_requests] checking for requests left unanswered by a restart failed: ${e.message || e}`));
   if (mac) return onInserts('home_requests', (row) => answer(row, true), (row) => (forMac(row) ? 0 : deferMs));
   // The primary connects to the thermostat now, so the first command does not wait for the Matter stack
   // to start (about 7s on the Pi). The Mac, a fallback that is often away from home, connects on demand.

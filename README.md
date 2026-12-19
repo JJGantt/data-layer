@@ -146,6 +146,13 @@ down. Each agent sweeps for those every 10 minutes (`sweepMissed` in `realtime.t
 `<host>:missed` so it is reported once, and reports it as an error. It never acts on them; a TV command
 minutes late is worse than none.
 
+**A claimed row with no answer is reported at both ends.** A claim is only half the job: the answering
+process can die mid-request (`pull-repos` pulls new code and restarts the home agent, a crash), leaving the
+row claimed with no `done_at`. The caller's `ask` reports its own timeout as an error and says who claimed
+the row (`timeoutText`), so a restart reads as one rather than as no machine being there. Each answerer, at
+start, closes the rows its host claimed in the last hour and never answered as failed, and reports each
+(`closeOrphans`). That covers `home_requests`; `tv_commands` has neither yet.
+
 **A channel that hears nothing is recycled.** A realtime channel can report SUBSCRIBED and deliver
 nothing, and a deaf Mac behind a healthy Pi leaves no unclaimed row to find. So each agent's sweep also
 lists the rows inserted since its channel subscribed and compares them with the ids it actually received
