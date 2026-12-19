@@ -155,8 +155,9 @@ describe('frame_display_hold: the end of every hold is the database', () => {
     assert.equal((await display(c)).expires_at.getTime(), fresh);
 
     await deviceWrite(c, 'b', 'swipe');
-    await c.query(`update frame_display set expires_at = null`);
-    assert.equal((await display(c)).expires_at, null);    // a swipe's end is not the hold's
+    // A swipe stands for the rest of its slot (frame_display_zslot), not for the hold.
+    const { rows } = await c.query(`select ((floor(extract(epoch from now()) / 1800) + 1) * 1800000)::float8 as ms`);
+    assert.equal((await display(c)).expires_at.getTime(), Number(rows[0].ms));
     await deviceWrite(c, 'b', 'resume');
     assert.equal((await display(c)).expires_at.getTime(), fresh);
   }));
