@@ -167,10 +167,14 @@ deaf when it was opened) has no agent to carry a `close`, so `close` marks that 
 (`closesOnTheRow`). An `open` no agent claims within 30 s marks its own row `failed` and throws an
 error naming the machine that serves the target (`agentHint`): for `pi-browser` that is data-http on the
 Pi, which is stopped whenever the Pi's services are, and `mac-chrome` holds the same signed-in accounts.
-Every agent beats a `worker_presence` row per target it answers (`handoff-<target>`, every 30 s), and an
-`open` on `pi-browser` whose row is over 90 s old is refused at once with the same hint (`agentGone`),
-reported as nothing more: the Pi's own heartbeats already raise its absence. A missing row, and every Mac
-target (an open can find the Mac waking), keep the 30 s wait.
+Every agent beats a `worker_presence` row per target it answers (`handoff-<target>`, every 30 s). An `open`
+is refused at once, reported as nothing more (`agentGone`, `goneMessage`), when the machine serving the target
+is not beating: its session-host row (`desk` for the Mac, `pi-desk` for the Pi) is over 90 s old, which is the
+Mac asleep or the Pi off the network. Nothing wakes a sleeping Mac, so waiting out the 30 s there only turned
+each try into an incident; the machine's own heartbeats carry its absence. `pi-browser` is also refused when
+its own agent row is over 90 s old while the Pi beats (data-http stopped). A Mac agent whose row is stale while
+the Mac beats keeps the 30 s wait, so a broken agent still ends in the reported timeout. A missing row keeps
+the wait.
 The differences from `request_handoff`:
 
 - **Jared is pushed but not asked.** The hub sends the usual handoff push, so he sees a session working

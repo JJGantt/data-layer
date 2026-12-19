@@ -413,15 +413,39 @@ export const AGENT_BEAT_MS = 30_000;
 /** Three missed beats, as the desk heartbeats count it. */
 export const AGENT_STALE_MS = 90_000;
 
+/** The session-host beat of the machine whose agent serves `target` (desk.ts DESK_WORKER): its whole machine. */
+export const hostWorker = (target: string) => (target === 'pi-browser' ? 'pi-desk' : 'desk');
+
 /**
- * Whether an open on `target` should be refused at once because its agent is known to be gone: its beat exists and
- * is stale. Only `pi-browser`: an open on the Mac can find it waking, so it keeps the wait. A missing row is not
- * "gone" (an agent not yet running this build has never beaten), so it keeps the wait too. The refusal is not
- * reported as an error: the agent's absence already reaches the responder through its machine's own heartbeats.
+ * Whether an open on `target` should be refused at once because nothing can answer it. Two cases:
+ * - The MACHINE serving it is not beating (`hostLastSeen` stale): the Mac asleep, the Pi off the network. An open
+ *   there waits out its 30 s for nothing, since nothing wakes the machine, and reporting each such wait as an error
+ *   raises a machine's sleep as an incident every time a session tries it. A missing host row keeps the wait.
+ * - `pi-browser`'s own agent beat is stale (data-http stopped on a Pi that is up).
+ * An agent whose beat is stale while its own machine beats keeps the wait on the Mac, so a broken Mac agent still
+ * ends in the timeout error and reaches the responder. A missing agent row is not "gone" (an agent not yet running
+ * this build has never beaten). The refusal is not reported as an error: a machine's absence reaches the responder
+ * through its own heartbeats (or is a sleep it is marked to make).
  */
-export function agentGone(target: string, lastSeen: string | null | undefined, now = Date.now()): boolean {
-  if (target !== 'pi-browser' || !lastSeen) return false;
-  return now - new Date(lastSeen).getTime() > AGENT_STALE_MS;
+export function agentGone(target: string, lastSeen: string | null | undefined, now = Date.now(),
+  hostLastSeen?: string | null): boolean {
+  const stale = (t: string | null | undefined) => !!t && now - new Date(t).getTime() > AGENT_STALE_MS;
+  const fresh = (t: string | null | undefined) => !!t && !stale(t);
+  if (fresh(lastSeen)) return false;
+  if (stale(hostLastSeen)) return true;
+  return target === 'pi-browser' && stale(lastSeen);
+}
+
+/** The refusal an open gets when `agentGone`: which beat is stale, and where to go instead. */
+export function goneMessage(target: string, lastSeen: string | null | undefined, hostLastSeen: string | null | undefined,
+  now = Date.now()): string {
+  const hostStale = !!hostLastSeen && now - new Date(hostLastSeen).getTime() > AGENT_STALE_MS;
+  if (hostStale) {
+    const machine = target === 'pi-browser' ? 'the Pi' : 'the Mac';
+    const alt = target === 'pi-browser' ? ' mac-chrome is signed in to the same accounts.' : '';
+    return `nothing is answering ${target}: ${machine} has not beaten since ${hostLastSeen} (asleep or off the network).${alt}`;
+  }
+  return `nothing is answering ${target}: its agent was last seen ${lastSeen} (${agentHint(target)})`;
 }
 
 /**
@@ -516,10 +540,12 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
       if (refusal) throw new ValidationError(refusal);
     }
     const { data: pres, error: perr } = await getClient().from('worker_presence')
-      .select('last_seen').eq('worker', agentWorker(target)).maybeSingle();
+      .select('worker,last_seen').in('worker', [agentWorker(target), hostWorker(target)]);
     if (perr) console.error(`[handoff] could not read the ${target} agent's presence: ${perr.message}`);
-    if (agentGone(target, pres?.last_seen)) {
-      throw new ValidationError(`nothing is answering ${target}: its agent was last seen ${pres!.last_seen} (${agentHint(target)})`);
+    const seen = (w: string) => pres?.find((r) => r.worker === w)?.last_seen ?? null;
+    const agentSeen = seen(agentWorker(target)), hostSeen = seen(hostWorker(target));
+    if (agentGone(target, agentSeen, Date.now(), hostSeen)) {
+      throw new ValidationError(goneMessage(target, agentSeen, hostSeen));
     }
     const sid = callerSessionId();
     if (sid) await supersede(sid, target);
