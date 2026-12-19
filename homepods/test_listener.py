@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pyatv.const import DeviceState  # noqa: E402
-from listener import LateReply, Tracker, Outage, skipped, replaced_filter, removal_applies, REPLACED_WINDOW_S, REMOVED_FOR_S, BACKOFF_MAX_S  # noqa: E402
+from listener import knock_gave_up, loop_exception, LateReply, Tracker, Outage, skipped, replaced_filter, removal_applies, REPLACED_WINDOW_S, REMOVED_FOR_S, BACKOFF_MAX_S  # noqa: E402
 import datetime  # noqa: E402
 import requests  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
@@ -339,3 +339,58 @@ class StartQueueTest(unittest.TestCase):
             return SimpleNamespace(inner=lambda: SimpleNamespace(sendError=hp.pb.SendError.NoSuchPlayer if hasattr(hp.pb.SendError, 'NoSuchPlayer') else 1))
         with self.assertRaisesRegex(RuntimeError, 'refused the queue'):
             self.run_start(refused, playing_after=0)
+
+
+class KnockTest(unittest.TestCase):
+    """pyatv's abandoned wake-up knock on a speaker that is off Wi-Fi is counted, not raised; any other
+    unretrieved task exception still reaches asyncio's handler, which logs it as an error."""
+
+    def _ctx(self, coro_fn, exc, patch_connect=False):
+        import asyncio
+        from pyatv.support import knock
+
+        async def fail(*a, **k):
+            raise exc
+        orig = knock.asyncio.open_connection
+        if patch_connect:
+            knock.asyncio.open_connection = fail
+        loop = asyncio.new_event_loop()
+        try:
+            task = loop.create_task(coro_fn())
+            loop.run_until_complete(asyncio.wait([task]))
+            task.exception()  # retrieved here, so this test's own task is not reported at collection
+        finally:
+            loop.close()
+            knock.asyncio.open_connection = orig
+        return {'message': 'Task exception was never retrieved', 'exception': exc, 'future': task}
+
+    def test_a_knock_on_a_host_that_is_down_is_an_occurrence(self):
+        import errno
+        from pyatv.support import knock
+        exc = OSError(errno.EHOSTDOWN, 'Host is down')
+        ctx = self._ctx(lambda: knock._async_knock('10.0.0.2', 7000, 1), exc, patch_connect=True)
+        self.assertIs(ctx['future'].exception(), exc)
+        self.assertTrue(knock_gave_up(ctx))
+        calls = []
+        with self.assertLogs('homepod-listener', 'WARNING') as logs:
+            loop_exception(SimpleNamespace(default_exception_handler=calls.append), ctx)
+        self.assertEqual(calls, [])
+        self.assertEqual(logs.records[0].levelname, 'WARNING')
+        self.assertIn('did not answer the wake-up knock', logs.output[0])
+
+    def test_any_other_unretrieved_exception_goes_to_the_default_handler(self):
+        exc = OSError(64, 'Host is down')
+
+        async def something_else():
+            raise exc
+        ctx = self._ctx(something_else, exc)
+        self.assertFalse(knock_gave_up(ctx))
+        calls = []
+        loop_exception(SimpleNamespace(default_exception_handler=calls.append), ctx)
+        self.assertEqual(calls, [ctx])
+
+    def test_a_knock_failing_with_a_non_os_error_goes_to_the_default_handler(self):
+        from pyatv.support import knock
+        exc = RuntimeError('boom')
+        ctx = self._ctx(lambda: knock._async_knock('10.0.0.2', 7000, 1), exc, patch_connect=True)
+        self.assertFalse(knock_gave_up(ctx))

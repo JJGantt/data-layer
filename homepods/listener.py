@@ -55,6 +55,26 @@ class LateReply(logging.Filter):
         return True
 
 
+def knock_gave_up(context):
+    """True for the one unretrieved task pyatv leaves behind on purpose: its unicast scan 'knocks' on a
+    speaker's ports to wake it, and when the address answers EHOSTDOWN or EHOSTUNREACH (the speaker is off
+    Wi-Fi) `_async_knock` re-raises to abort the knock, in a task nobody awaits, so asyncio logs 'Task
+    exception was never retrieved' at ERROR (#2328). The scan just misses that speaker, which the
+    reconnect already handles (`listening without <name>`)."""
+    exc, task = context.get('exception'), context.get('future')
+    coro = getattr(task, 'get_coro', lambda: None)() if task is not None else None
+    return isinstance(exc, OSError) and getattr(coro, '__qualname__', '') == '_async_knock'
+
+
+def loop_exception(loop, context):
+    """The loop's handler for exceptions nothing retrieved: pyatv's abandoned knock is an occurrence, and
+    everything else goes to asyncio's own handler, which logs it as an error."""
+    if knock_gave_up(context):
+        log.warning('a HomePod did not answer the wake-up knock: %s', context['exception'])
+    else:
+        loop.default_exception_handler(context)
+
+
 def utc(t=None):
     return datetime.datetime.fromtimestamp(t if t is not None else time.time(), datetime.timezone.utc).isoformat()
 
@@ -320,6 +340,7 @@ class Listener:
 
     async def run(self):
         self.loop = asyncio.get_running_loop()
+        self.loop.set_exception_handler(loop_exception)
         self.loop.create_task(self.presence())
         outage = Outage()
         while True:

@@ -703,6 +703,10 @@ through `music_skip()` (migration 00232), which the queue builder weighs. Nothin
   then fails pyatv's connect (`Failed to set up remote control channel`, a mini on a lossy Wi-Fi link):
   the listener opens with `Speakers.open(partial=True)`, so only every speaker failing is a failed
   connect. Commands still open strictly and need every speaker.
+  A probe of a speaker that is off Wi-Fi makes pyatv "knock" on its ports to wake it; on `Host is down`
+  pyatv abandons the knock in a task nothing awaits, which asyncio would log as the error `Task exception
+  was never retrieved`. The listener's loop handler (`loop_exception`) counts that one case as the
+  occurrence `a HomePod did not answer the wake-up knock: …`; any other unretrieved task stays an error.
 - **The Pi loses its path to the HomePods for about a minute every ~20 minutes**, in episodes of several
   hours with quiet days between (`lost the connection to <name>: no response to POST /feedback`, one or
   both speakers). It is the home network, not the speakers or the listener: in that minute the Pi cannot
