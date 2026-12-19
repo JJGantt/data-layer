@@ -112,8 +112,8 @@ async def listen(q, last):
             except asyncio.TimeoutError:
                 m = None
             gap = time.monotonic() - last["heard"]
-            report, restart = silence(gap, time.monotonic() - started, last.get("silent_reported", False))
-            if report:
+            report_silence, restart = silence(gap, time.monotonic() - started, last.get("silent_reported", False))
+            if report_silence:
                 log.error("no advertisement from the front door lock for %ds", int(gap))
                 last["silent_reported"] = True
             if restart:
