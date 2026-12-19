@@ -24,7 +24,7 @@ import { onInserts } from './realtime.js';
 import { uuid } from './helpers.js';
 import { BUCKET } from './images.js';
 import { cropPng, diffFraction } from './pngDiff.js';
-import { activityMessage, agentWorker, captureWaking, AGENT_BEAT_MS, ASK_EXPIRE_MS, ASK_EXPIRED_ERROR, askExpired, bannerText, endedMessage, inUseRefusal } from './handoff.js';
+import { activityMessage, agentWorker, failureIsError, MAC_LOCKED, screenLocked, AGENT_BEAT_MS, ASK_EXPIRE_MS, ASK_EXPIRED_ERROR, askExpired, bannerText, endedMessage, inUseRefusal } from './handoff.js';
 import { followUp } from './desk.js';
 import { judgeShot, pauseVerdict, type Look } from './handoffOutcome.js';
 import { signedRow } from './desksign.js';
@@ -101,8 +101,13 @@ async function captureRect(rect: Rect): Promise<Buffer> {
   const file = path.join(dir, 'shot.png');
   try {
     const r = [rect.x, rect.y, rect.w, rect.h].map((v) => Math.round(v)).join(',');
-    await captureWaking(() => run('/usr/sbin/screencapture', ['-x', '-t', 'png', `-R${r}`, file], { timeout: 15_000 }),
-      () => run('/usr/bin/caffeinate', ['-u', '-t', '2'], { timeout: 5_000 }));
+    try {
+      await run('/usr/sbin/screencapture', ['-x', '-t', 'png', `-R${r}`, file], { timeout: 15_000 });
+    } catch (e) {
+      const { stdout } = await run('/usr/sbin/ioreg', ['-n', 'Root', '-d1'], { timeout: 5_000 }).catch(() => ({ stdout: '' }));
+      if (screenLocked(stdout)) throw new Error(MAC_LOCKED);
+      throw e;
+    }
     return await readFile(file);
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
@@ -661,7 +666,7 @@ async function refuse(handoff: string, why: string): Promise<void> {
 }
 
 async function fail(handoff: string, why: string): Promise<void> {
-  console.error(`[handoff] ${handoff} failed: ${why}`);
+  (failureIsError(why) ? console.error : console.warn)(`[handoff] ${handoff} failed: ${why}`);
   await getClient().from('handoffs').update({ status: 'failed', error: why.slice(0, 300), updated_at: new Date().toISOString() }).eq('id', handoff);
   await tellSession(handoff);
 }
