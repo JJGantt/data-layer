@@ -135,4 +135,24 @@ describe('frame_slot_tick', () => {
     assert.equal(d.expires_at.getTime() % (600 * 1000), 0);
     assert.equal(Number(d.slot), Number((await pick(c)).slot));
   }));
+
+  test('a new play order for the holiday playing moves the slot\'s photo at once', () => withRollback(async (c) => {
+    await clock(c, { fake: '2026-12-25' });
+    await c.query("delete from frame_holiday_order where holiday = 'Christmas'");
+    await c.query("delete from frame_holiday_media where holiday = 'Christmas'");
+    for (const g of ['o1', 'o2']) await photo(c, g);
+    for (const [g, src] of [['w1', 'o1'], ['w2', 'o2']]) {
+      await c.query(`insert into frame_holiday_media (guid, source_guid, holiday, style, storage_path, portrait_path, status)
+                     values ($1, $2, 'Christmas', 'realistic', 'y.jpg', 'y.jpg', 'ready')`, [g, src]);
+    }
+    const now = await pick(c);
+    assert.equal(now.holiday, 'Christmas');
+    await c.query(`insert into frame_holiday_order (holiday, slot_s, start_slot, guids, round_starts)
+                   values ('Christmas', 60, $1, '{w1,w2}', '{1}')
+                   on conflict (holiday) do update set slot_s = 60, start_slot = excluded.start_slot, guids = excluded.guids`,
+    [Number(now.slot)]);
+    assert.equal((await display(c)).guid, 'w1');
+    await c.query(`update frame_holiday_order set guids = '{w2,w1}' where holiday = 'Christmas'`);
+    assert.equal((await display(c)).guid, 'w2');
+  }));
 });
