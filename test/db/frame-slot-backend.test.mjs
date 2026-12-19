@@ -1,0 +1,138 @@
+// The back end choosing every slot's photo (migration 00364, non-local-frame docs/software.md § The back end chooses
+// the photo): frame_slot_pick by the frames' rules (frame/slideshow.py), frame_slot_tick writing it to frame_display,
+// and a swipe standing for the rest of its slot on the database's clock. frame_display and frame_clock are single
+// live rows, so every test runs in a rolled-back transaction and sets the clock it needs itself.
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { withRollback } from './db.mjs';
+
+const BACKEND = '00000000-0000-0000-0000-000000000000';
+const DEVICE = '11111111-1111-1111-1111-111111111111';
+
+// frame/slideshow.py _fnv1a and library_pick, as the frames compute them.
+function fnv1a(text) {
+  let h = 0x811c9dc5;
+  for (const b of Buffer.from(text, 'utf8')) h = Number((BigInt(h ^ b) * 0x01000193n) & 0xffffffffn);
+  return h;
+}
+function libraryPick(guids, slot) {
+  const g = [...new Set(guids.filter(Boolean))].sort();
+  if (!g.length) return null;
+  const rnd = Math.floor(slot / g.length), pos = slot % g.length;
+  return g.sort((a, b) => fnv1a(`${rnd}:${a}`) - fnv1a(`${rnd}:${b}`) || (a < b ? -1 : a > b ? 1 : 0))[pos];
+}
+
+async function clock(c, { slot = 1800, holiday = 60, fake = '2026-07-04' } = {}) {
+  await c.query('update frame_clock set slot_s = $1, holiday_slot_s = $2, fake_date = $3 where id', [slot, holiday, fake]);
+  await c.query('delete from frame_display');
+  await c.query('delete from frame_media');
+}
+
+async function photo(c, guid, ago = 86400 * 30) {
+  await c.query(`insert into frame_media (attachment_guid, message_guid, sent_at, claimed_by, claimed_at, status, storage_path,
+                   fill_box)
+                 values ($1, $1, now() - make_interval(secs => $2), 'test', now() - make_interval(secs => $2), 'ready', 'x.jpg',
+                   '{"x":0,"y":0,"w":1,"h":1}'::jsonb)`, [guid, ago]);
+}
+
+const display = async (c) => (await c.query('select * from frame_display')).rows[0];
+const pick = async (c, at = null) =>
+  (await c.query('select * from frame_slot_pick(coalesce($1::timestamptz, now()))', [at])).rows[0];
+
+describe('frame_slot_pick', () => {
+  test('the hash and the library shuffle are the frames\' own', () => withRollback(async (c) => {
+    for (const t of ['', '12:abc-é', '7:CC5A25C5-7C0F-4D06-9343-AE0126A2AF1E']) {
+      const { rows } = await c.query('select frame_fnv1a($1) h', [t]);
+      assert.equal(Number(rows[0].h), fnv1a(t), t);
+    }
+    const guids = Array.from({ length: 23 }, (_, i) => `g${i}-${(i * 7919) % 101}`);
+    for (const slot of [0, 5, 22, 23, 24, 29961104, 1498051]) {
+      const { rows } = await c.query('select frame_library_pick($1, $2) g', [guids, slot]);
+      assert.equal(rows[0].g, libraryPick(guids, slot), String(slot));
+    }
+  }));
+
+  test('a date with no versions plays the whole library in slots of slot_s', () => withRollback(async (c) => {
+    await clock(c);
+    for (const g of ['a', 'b', 'c', 'd']) await photo(c, g);
+    const p = await pick(c);
+    const { rows } = await c.query('select floor(extract(epoch from now()) / 1800)::bigint s');
+    assert.equal(Number(p.slot), Number(rows[0].s));
+    assert.equal(p.slot_s, 1800);
+    assert.equal(p.holiday, null);
+    assert.equal(p.guid, libraryPick(['a', 'b', 'c', 'd'], Number(p.slot)));
+  }));
+
+  test('a date with versions plays its play order in holiday slots, a photo sent today under its own guid', () =>
+    withRollback(async (c) => {
+      await clock(c, { fake: null });
+      const { rows: [{ d }] } = await c.query(`select to_char((now() at time zone 'America/New_York')::date, 'MM-DD') d`);
+      const name = d === '12-25' ? 'Christmas' : d;
+      await photo(c, 'today', 60);
+      await photo(c, 'old1');
+      await photo(c, 'old3');
+      await c.query('delete from frame_holiday_order where holiday = $1', [name]);
+      await c.query(`delete from frame_holiday_media where holiday = $1`, [name]);
+      for (const [g, src] of [['v1', 'old1'], ['v2', 'today'], ['v3', 'old3']]) {
+        await c.query(`insert into frame_holiday_media (guid, source_guid, holiday, style, storage_path, portrait_path, status)
+                       values ($1, $2, $3, 'realistic', 'y.jpg', 'y.jpg', 'ready')`, [g, src, name]);
+      }
+      const now = await pick(c);
+      await c.query(`insert into frame_holiday_order (holiday, slot_s, start_slot, guids, round_starts)
+                     values ($1, 60, $2, '{v3,v2,v1}', '{1}')
+                     on conflict (holiday) do update set slot_s = 60, start_slot = excluded.start_slot, guids = excluded.guids`,
+        [name, Number(now.slot)]);
+      const at = (k) => new Date((Number(now.slot) + k) * 60000 + 5000).toISOString();
+      const seq = [];
+      for (let k = 0; k < 4; k++) seq.push((await pick(c, at(k))).guid);
+      assert.deepEqual(seq, ['v3', 'today', 'v1', 'v3']);
+      assert.equal((await pick(c, at(0))).holiday, name);
+    }));
+});
+
+describe('frame_slot_tick', () => {
+  test('writes the slot\'s photo once, as the back end, with the slot\'s end', () => withRollback(async (c) => {
+    await clock(c);
+    for (const g of ['a', 'b', 'c']) await photo(c, g);
+    await c.query('select frame_slot_tick()');
+    const d = await display(c), p = await pick(c);
+    assert.equal(d.kind, 'slot');
+    assert.equal(d.guid, p.guid);
+    assert.equal(d.updated_by, BACKEND);
+    assert.equal(d.expires_at.getTime(), (Number(p.slot) + 1) * 1800 * 1000);
+    const at = d.updated_at;
+    await c.query('select frame_slot_tick()');
+    assert.equal((await display(c)).updated_at.getTime(), at.getTime(), 'nothing written again in the same slot');
+  }));
+
+  test('leaves a held arrival alone', () => withRollback(async (c) => {
+    await clock(c);
+    await photo(c, 'a');
+    await c.query(`insert into frame_display (id, guid, kind, slot, updated_by) values (true, 'a', 'resume', 1, $1)`, [DEVICE]);
+    await c.query('select frame_slot_tick()');
+    assert.equal((await display(c)).kind, 'resume');
+  }));
+
+  test('a swipe stands for the rest of its slot on the database\'s clock, and the tick leaves it', () =>
+    withRollback(async (c) => {
+      await clock(c);
+      for (const g of ['a', 'b']) await photo(c, g);
+      await c.query(`insert into frame_display (id, guid, kind, slot, updated_by) values (true, 'b', 'swipe', 3, $1)`, [DEVICE]);
+      const d = await display(c), p = await pick(c);
+      assert.equal(Number(d.slot), Number(p.slot), 'the slot is the database\'s, not the device\'s');
+      assert.equal(d.expires_at.getTime(), (Number(p.slot) + 1) * 1800 * 1000);
+      await c.query('select frame_slot_tick()');
+      assert.equal((await display(c)).kind, 'swipe');
+    }));
+
+  test('a change of slot length writes the pick again at once', () => withRollback(async (c) => {
+    await clock(c);
+    for (const g of ['a', 'b', 'c']) await photo(c, g);
+    await c.query('select frame_slot_tick()');
+    await c.query('update frame_clock set slot_s = 600 where id');
+    const d = await display(c);
+    assert.equal(d.kind, 'slot');
+    assert.equal(d.expires_at.getTime() % (600 * 1000), 0);
+    assert.equal(Number(d.slot), Number((await pick(c)).slot));
+  }));
+});
