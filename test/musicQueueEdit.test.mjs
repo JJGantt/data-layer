@@ -44,4 +44,10 @@ describe('addedQueue', () => {
   test('end goes after the last song', () => {
     assert.deepEqual(ids(addedQueue(q, 1, added, 'end')), ['a', 'b', 'c', 'd', 'x', 'y']);
   });
+  test('songs already recorded where they go are a retried add and are not spliced in twice', () => {
+    const once = addedQueue(q, 1, added, 'next');
+    assert.deepEqual(ids(addedQueue(once, 1, added, 'next')), ['a', 'b', 'x', 'y', 'c', 'd']);
+    const atEnd = addedQueue(q, 1, added, 'end');
+    assert.deepEqual(ids(addedQueue(atEnd, 1, added, 'end')), ['a', 'b', 'c', 'd', 'x', 'y']);
+  });
 });

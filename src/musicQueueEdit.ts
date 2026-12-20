@@ -43,6 +43,10 @@ export function jumpQueue(play: Pick<Play, 'songs' | 'removed'>, index: number):
 /** The play's songs once `added` went in `next` (straight after the song at `at`) or at the `end`, as the
  *  HomePod's own queue now has them. */
 export function addedQueue(songs: Song[], at: number, added: Song[], where: 'next' | 'end'): Song[] {
+  // Songs already recorded there are an add retried after one whose answer was lost: nothing to splice.
+  const ids = (l: Song[]) => l.map((s) => s.id).join(',');
+  const there = where === 'end' ? songs.slice(-added.length) : songs.slice(at + 1, at + 1 + added.length);
+  if (added.length && ids(there) === ids(added)) return songs;
   if (where === 'end') return [...songs, ...added];
   return [...songs.slice(0, at + 1), ...added, ...songs.slice(at + 1)];
 }

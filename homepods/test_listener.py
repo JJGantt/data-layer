@@ -230,6 +230,103 @@ class AddedTest(unittest.TestCase):
         self.assertFalse(_hp_placed(['p', 'x', 'y', 'a'], ['x', 'y'], 'end'))
 
 
+class AlreadyTest(unittest.TestCase):
+    """already() decides that an add was done before, so a retry inserts nothing."""
+    def test_next_songs_waiting_straight_after_the_song_playing_are_already_queued(self):
+        self.assertTrue(hp.already(['p', 'x', 'y', 'a'], ['x', 'y'], 'next'))
+        self.assertTrue(hp.already(['x', 'y', 'a'], ['x', 'y'], 'next'))
+
+    def test_next_songs_anywhere_else_are_not(self):
+        self.assertFalse(hp.already(['p', 'a', 'x', 'y'], ['x', 'y'], 'next'))
+        self.assertFalse(hp.already(['p', 'x', 'a', 'y'], ['x', 'y'], 'next'))
+
+    def test_one_song_that_is_playing_now_can_still_be_queued_next(self):
+        self.assertFalse(hp.already(['x', 'a'], ['x'], 'next'))
+        self.assertTrue(hp.already(['p', 'x', 'a'], ['x'], 'next'))
+
+    def test_end_is_the_last_songs(self):
+        self.assertTrue(hp.already(['p', 'a', 'x', 'y'], ['x', 'y'], 'end'))
+        self.assertFalse(hp.already(['p', 'x', 'y', 'a'], ['x', 'y'], 'end'))
+
+
+class FakeQueue:
+    """A HomePod's queue over the MRP calls add() makes. `lost_reads` queue reads go unanswered first;
+    `insert` is 'ok', 'lost' (inserted, answer never comes) or 'ignored' (no answer and nothing inserted)."""
+
+    def __init__(self, queue, lost_reads=0, insert='ok'):
+        self.queue, self.lost_reads, self.insert, self.inserts, self.reads = list(queue), lost_reads, insert, 0, 0
+
+    async def send(self, msg, timeout=None):
+        import asyncio
+        import plistlib
+        if msg.type == hp.pb.ProtocolMessage.PLAYBACK_QUEUE_REQUEST_MESSAGE:
+            self.reads += 1
+            if self.lost_reads:
+                self.lost_reads -= 1
+                raise asyncio.TimeoutError()
+            r = msg.inner()
+            items = [SimpleNamespace(identifier=f'c{c}', metadata=SimpleNamespace(iTunesStoreIdentifier=c))
+                     for c in self.queue[r.location:r.location + r.length]]
+            return SimpleNamespace(inner=lambda: SimpleNamespace(playbackQueue=SimpleNamespace(contentItems=items)))
+        self.inserts += 1
+        if self.insert != 'ignored':
+            self.queue[1:1] = plistlib.loads(msg.inner().options.systemAppPlaybackQueueData)['PQst']
+        if self.insert != 'ok':
+            raise asyncio.TimeoutError()
+        return SimpleNamespace(inner=lambda: SimpleNamespace(sendError=hp.pb.SendError.NoError, handlerReturnStatus=0))
+
+
+class AddTest(unittest.TestCase):
+    def run_add(self, fq, ids):
+        import asyncio
+        playing = SimpleNamespace(device_state=P, title='Desire')
+
+        async def now():
+            return playing
+
+        async def describe(n):
+            return n
+        sp = SimpleNamespace(atvs={'L': SimpleNamespace(metadata=SimpleNamespace(playing=now))},
+                             leader_of=lambda n: 'L', describe=describe)
+        orig = hp.mrp, hp.asyncio.sleep, hp.ADD_VERIFY_S
+
+        async def no_sleep(s):
+            pass
+        hp.mrp = lambda atv: SimpleNamespace(protocol=SimpleNamespace(send_and_receive=fq.send))
+        hp.asyncio.sleep, hp.ADD_VERIFY_S = no_sleep, 0.05
+        try:
+            return asyncio.run(hp.add(sp, ['L'], ids, 'next'))
+        finally:
+            hp.mrp, hp.asyncio.sleep, hp.ADD_VERIFY_S = orig
+
+    def test_the_queue_is_read_in_pages_past_one(self):
+        fq = FakeQueue(['p'] + [str(i) for i in range(60)])
+        self.assertRegex(self.run_add(fq, ['x']), '^Added 1 song')
+        self.assertEqual(fq.queue[:3], ['p', 'x', '0'])
+
+    def test_a_first_read_that_goes_unanswered_is_asked_again(self):
+        fq = FakeQueue(['p', 'a'], lost_reads=1)
+        self.assertRegex(self.run_add(fq, ['x', 'y']), '^Added 2 song')
+        self.assertEqual(fq.queue, ['p', 'x', 'y', 'a'])
+
+    def test_a_retry_of_an_add_already_done_inserts_nothing(self):
+        fq = FakeQueue(['p', 'x', 'y', 'a'])
+        self.assertTrue(self.run_add(fq, ['x', 'y']).startswith(hp.ALREADY_QUEUED))
+        self.assertEqual((fq.inserts, fq.queue), (0, ['p', 'x', 'y', 'a']))
+
+    def test_an_insert_whose_answer_is_lost_is_judged_by_the_queue(self):
+        fq = FakeQueue(['p', 'a'], insert='lost')
+        out = self.run_add(fq, ['x', 'y'])
+        self.assertRegex(out, '^Added 2 song')
+        self.assertIn(hp.SLOW_PREFIX, out)
+        self.assertEqual(fq.queue, ['p', 'x', 'y', 'a'])
+
+    def test_an_insert_with_no_answer_and_no_songs_fails_saying_a_retry_is_safe(self):
+        fq = FakeQueue(['p', 'a'], insert='ignored')
+        with self.assertRaisesRegex(RuntimeError, 'will not queue them twice'):
+            self.run_add(fq, ['x', 'y'])
+
+
 class FakeSpeakers:
     """A leader 'L' and a follower 'B' that plays along only after `join_after` reads of its own state."""
 

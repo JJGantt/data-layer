@@ -30,7 +30,7 @@ const SLOW_PREFIX = 'SLOW ACK: ';
 export function reportNotes(text: string): void {
   for (const l of text.split('\n')) {
     if (l.startsWith(STUCK_PREFIX)) console.error(`[homepods] ${l.slice(STUCK_PREFIX.length)}`);
-    else if (l.startsWith(SLOW_PREFIX)) console.warn(`[homepods] ${l.slice(SLOW_PREFIX.length)}; it started the queue anyway`);
+    else if (l.startsWith(SLOW_PREFIX)) console.warn(`[homepods] ${l.slice(SLOW_PREFIX.length)}; it went through anyway`);
   }
 }
 

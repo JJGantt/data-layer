@@ -366,7 +366,13 @@ async def start_queue(sp, leader, ids, shuffle):
 
 
 NOTHING_QUEUED = 'Nothing is queued to add to.'
-QUEUE_PAGE = 50   # a request for far more than the queue holds is never answered, so it is read in pages
+ALREADY_QUEUED = 'Already queued: '
+# A page's answer takes the HomePod about 30 ms an item to build, and over twice that with artwork, which is
+# why none is asked for. Small pages keep each answer far inside READ_S even while it is busy (a song
+# changing, a queue it has just been given).
+QUEUE_PAGE = 25
+READ_S = 10
+ADD_VERIFY_S = 15
 
 
 class QueueReadTimeout(RuntimeError):
@@ -380,11 +386,11 @@ async def read_queue(rc):
     while True:
         msg = messages.create(pb.PLAYBACK_QUEUE_REQUEST_MESSAGE, identifier=str(uuid.uuid4()).upper())
         r = msg.inner()
-        r.location, r.length, r.includeMetadata, r.artworkWidth, r.artworkHeight = len(out), QUEUE_PAGE, True, -1, 1
+        r.location, r.length, r.includeMetadata, r.artworkWidth, r.artworkHeight = len(out), QUEUE_PAGE, True, 0, 0
         try:
-            items = (await rc.protocol.send_and_receive(msg, timeout=5)).inner().playbackQueue.contentItems
+            items = (await rc.protocol.send_and_receive(msg, timeout=READ_S)).inner().playbackQueue.contentItems
         except asyncio.TimeoutError:
-            raise QueueReadTimeout(f'reading the queue got no answer in 5s (at item {len(out)})') from None
+            raise QueueReadTimeout(f'reading the queue got no answer in {READ_S}s (at item {len(out)})') from None
         out += [(c.identifier, str(c.metadata.iTunesStoreIdentifier)) for c in items]
         if len(items) < QUEUE_PAGE:
             return out
@@ -399,12 +405,23 @@ def placed(queue, want, where):
     return any(queue[i:i + n - k] == want[k:] for k in range(n) for i in (0, 1))
 
 
+def already(queue, want, where):
+    """Whether an add of `want` has already been done: all of them still waiting where they go (`next`
+    straight after the song playing, `end` last), or for `next`, the first of them playing and the rest
+    after it. What makes a retried add, after one whose answer was lost, a no-op instead of a second copy."""
+    n = len(want)
+    if where == 'end':
+        return queue[-n:] == want
+    return queue[1:1 + n] == want or (n > 1 and queue[:n] == want)
+
+
 async def add(sp, names, ids, where):
     """Put songs into the queue playing on the group of names[0] without interrupting it: `next` straight
     after the song playing (insertion position 0, Apple's Play Next), `end` after the queue's last song
     (position 0 anchored on that song's content item). Position 1 is Apple's Play Later, which lands after
     earlier Play Next songs but still ahead of the rest of the queue, and 3, though advertised, is refused.
-    Answers once a read of the queue shows the songs where they were put."""
+    Answers once a read of the queue shows the songs where they were put. Songs already sitting there are
+    not inserted again, so the add can be retried whatever happened to the last attempt."""
     if not ids:
         raise RuntimeError('add needs song_ids (catalog ids)')
     if where not in ('next', 'end'):
@@ -414,20 +431,27 @@ async def add(sp, names, ids, where):
     if p.device_state not in (DeviceState.Playing, DeviceState.Paused) or not p.title:
         return NOTHING_QUEUED   # not a failure: the caller plays the songs as a new queue instead
     rc = mrp(sp.atvs[leader])
-    before = await read_queue(rc)
+    try:
+        before = await read_queue(rc)
+    except QueueReadTimeout:
+        before = await read_queue(rc)   # nothing has been sent yet, so asking again is free
+    want = [str(i) for i in ids]
+    if already([c for _, c in before], want, where):
+        return f'{ALREADY_QUEUED}{len(want)} song(s) were already {"next" if where == "next" else "at the end of the queue"} ' \
+               f'on {leader}; nothing added. {len(before) - 1} still to come.\n' + await sp.describe(leader)
     opts = {'systemAppPlaybackQueueData': queue_blob(ids, play_now=False), 'playbackQueueInsertionPosition': 0}
     if where == 'end':
         opts['insertAfterContentItemID'] = before[-1][0]
     msg = messages.command(pb.CommandInfo_pb2.InsertIntoPlaybackQueue, **opts)
     msg.inner().playerPath.client.bundleIdentifier = 'com.apple.Music'
     try:
-        resp = (await rc.protocol.send_and_receive(msg)).inner()
+        resp = (await rc.protocol.send_and_receive(msg, timeout=ACK_S)).inner()
     except asyncio.TimeoutError:
-        raise RuntimeError(f'{leader} gave no answer to the insert command; the songs may or may not be queued') from None
-    if resp.sendError != pb.SendError.NoError or resp.handlerReturnStatus:
+        resp = None   # like the queue's answer to a play, it can come late: the queue read decides
+    if resp is not None and (resp.sendError != pb.SendError.NoError or resp.handlerReturnStatus):
         raise RuntimeError(f'{leader} refused the songs: {pb.SendError.Enum.Name(resp.sendError)}, status {resp.handlerReturnStatus}')
-    want = [str(i) for i in ids]
-    for _ in range(SETTLE_S * 2):
+    deadline = asyncio.get_event_loop().time() + ADD_VERIFY_S
+    while asyncio.get_event_loop().time() < deadline:
         await asyncio.sleep(0.5)
         try:
             now = [c for _, c in await read_queue(rc)]
@@ -435,8 +459,12 @@ async def add(sp, names, ids, where):
             continue   # a read can go unanswered while the song changes; the next one is asked
         if placed(now, want, where):
             return f'Added {len(want)} song(s) {"to play next" if where == "next" else "to the end of the queue"} ' \
-                   f'on {leader}; {len(now) - 1} still to come.\n' + await sp.describe(leader)
-    raise RuntimeError(f'{leader} accepted the songs but its queue does not show them {where} within {SETTLE_S}s')
+                   f'on {leader}; {len(now) - 1} still to come.\n' + await sp.describe(leader) + \
+                   ('' if resp is not None else f'\n{SLOW_PREFIX}{leader} did not answer the insert within {ACK_S}s')
+    if resp is None:
+        raise RuntimeError(f'{leader} gave no answer to the insert command and its queue does not show the songs '
+                           f'within {ADD_VERIFY_S}s; adding them again will not queue them twice')
+    raise RuntimeError(f'{leader} accepted the songs but its queue does not show them {where} within {ADD_VERIFY_S}s')
 
 
 REPEAT = {'off': RepeatState.Off, 'one': RepeatState.Track, 'all': RepeatState.All}

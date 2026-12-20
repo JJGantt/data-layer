@@ -254,9 +254,17 @@ straight after the song playing (Apple's Play Next). `end` is position 0 anchore
 `insertAfterContentItemID` on the queue's last content item: position 1 is Apple's Play Later, which lands
 after earlier Play Next songs but still ahead of the rest of the queue, and position 3, though the HomePod
 lists it, is refused (status 106). The queue itself is read with a `PlaybackQueueRequest` (`read_queue`),
-which the HomePod answers only when the message carries an identifier, and in pages: a page past the end
-comes back empty. `add` answers once that read shows the songs where they were put; with nothing playing
+which the HomePod answers only when the message carries an identifier, and in pages of 25: a page past the
+end comes back empty. The HomePod takes about 30 ms an item to build a page with metadata and over twice
+that with artwork, so none is asked for (`artworkWidth`/`Height` 0); with artwork a 65-song queue took 4 to
+8 s to read, past the old 5 s wait. A page gets 10 s (`READ_S`).
+`add` answers once that read shows the songs where they were put; with nothing playing
 or paused it answers `Nothing is queued to add to.` rather than failing, and the caller plays instead.
+**An add can be retried safely.** Its first read goes unanswered sometimes, and nothing has been sent then,
+so it is asked again. Songs that already sit where they were asked for (`already`) are not inserted again:
+the answer starts `Already queued:`. A lost answer to the insert itself is judged by the queue, like a play
+(`SLOW ACK:`). `musicQueueEdit.addedQueue` likewise leaves the play row alone when the songs are already
+recorded there.
 The songs are spliced into the queue's `music_plays` row (`musicQueueEdit.noteAdded`), so the music pane
 and its edits see them; a queue the assistant did not start has no row and is left so.
 
