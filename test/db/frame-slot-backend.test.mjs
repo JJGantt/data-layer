@@ -15,11 +15,25 @@ function fnv1a(text) {
   for (const b of Buffer.from(text, 'utf8')) h = Number((BigInt(h ^ b) * 0x01000193n) & 0xffffffffn);
   return h;
 }
-function libraryPick(guids, slot) {
-  const g = [...new Set(guids.filter(Boolean))].sort();
-  if (!g.length) return null;
-  const rnd = Math.floor(slot / g.length), pos = slot % g.length;
-  return g.sort((a, b) => fnv1a(`${rnd}:${a}`) - fnv1a(`${rnd}:${b}`) || (a < b ? -1 : a > b ? 1 : 0))[pos];
+const mod = (a, n) => ((a % n) + n) % n;
+const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+function roundWalk(n, rnd) {
+  const base = Math.floor(n * 0.381966 + 0.5), jitter = Math.max(1, Math.floor(n / 25));
+  let s = Math.max(1, base + (fnv1a(`s:${rnd}`) % jitter) - Math.floor(jitter / 2));
+  while (gcd(s, n) !== 1) s += 1;
+  return [mod(rnd * (Math.floor(n / 2) - base), n), s % n || 1];
+}
+// `sent`: guid -> a sortable sent time; without it every photo ties and the guid decides.
+function libraryPick(guids, slot, sent = {}) {
+  const at = (g) => sent[g] ?? 0;
+  const g = [...new Set(guids.filter(Boolean))].sort((a, b) => at(a) - at(b) || (a < b ? -1 : a > b ? 1 : 0));
+  const n = g.length;
+  if (!n) return null;
+  const rnd = Math.floor(slot / n), pos = slot % n, prev = roundWalk(n, rnd - 1)[0];
+  let [c, step] = roundWalk(n, rnd);
+  const gap = (a, b) => Math.min(mod(a - b, n), mod(b - a, n));
+  if (gap(c - step, prev) > gap(c + step, prev)) step = -step;
+  return g[mod(c + (pos + 1) * step, n)];
 }
 
 async function clock(c, { slot = 1800, holiday = 60, fake = '2026-07-04' } = {}) {
@@ -40,7 +54,7 @@ const pick = async (c, at = null) =>
   (await c.query('select * from frame_slot_pick(coalesce($1::timestamptz, now()))', [at])).rows[0];
 
 describe('frame_slot_pick', () => {
-  test('the hash and the library shuffle are the frames\' own', () => withRollback(async (c) => {
+  test('the hash and the library walk are the frames\' own', () => withRollback(async (c) => {
     for (const t of ['', '12:abc-é', '7:CC5A25C5-7C0F-4D06-9343-AE0126A2AF1E']) {
       const { rows } = await c.query('select frame_fnv1a($1) h', [t]);
       assert.equal(Number(rows[0].h), fnv1a(t), t);
@@ -49,6 +63,26 @@ describe('frame_slot_pick', () => {
     for (const slot of [0, 5, 22, 23, 24, 29961104, 1498051]) {
       const { rows } = await c.query('select frame_library_pick($1, $2) g', [guids, slot]);
       assert.equal(rows[0].g, libraryPick(guids, slot), String(slot));
+    }
+  }));
+
+  test('photos sent close together never play one after the other, every photo once a round', () => withRollback(async (c) => {
+    await clock(c);
+    const n = 40, sent = {}, guids = [];
+    for (let i = 0; i < n; i++) {
+      const g = `p${(i * 17) % n}`;                        // guid order unlike sent order
+      guids.push(g); sent[g] = i;
+      await photo(c, g, 86400 * 90 - i * 600);             // ten minutes apart
+    }
+    const first = n * 37000;
+    const { rows } = await c.query(
+      'select s::int, frame_library_pick($1, s) g from generate_series($2::bigint, $2::bigint + $3) s order by s', [guids, first, 3 * n]);
+    const seq = rows.map((r) => r.g);
+    assert.deepEqual(seq, rows.map((r) => libraryPick(guids, r.s, sent)), 'ranked by sent_at, as the frames do');
+    assert.equal(new Set(seq.slice(0, n)).size, n);
+    for (let i = 1; i < seq.length; i++) {
+      const d = mod(sent[seq[i]] - sent[seq[i - 1]], n);
+      assert.ok(Math.min(d, n - d) >= 0.3 * n, `${seq[i - 1]} then ${seq[i]}`);
     }
   }));
 

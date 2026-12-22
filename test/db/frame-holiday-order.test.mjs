@@ -87,6 +87,24 @@ describe('frame_holiday_order', () => {
     for (let i = 1; i < seq.length; i++) assert.notEqual(seq[i], seq[i - 1], `same style back to back at ${i}`);
   }));
 
+  test('versions of photos sent close together never play back to back, nor the same style', () => withRollback(async (c) => {
+    // 20 bursts of three photos sent minutes apart, the bursts days apart: one style run through each burst.
+    await photos(c, 60);
+    for (let i = 0; i < 60; i++) {
+      await c.query('update frame_media set sent_at = now() - make_interval(days => $2, mins => $3) where attachment_guid = $1',
+        [`p${i}`, 3 * Math.floor(i / 3), i % 3]);
+      await version(c, `v${i}`, `p${i}`, style(`style${i % 8}`));
+    }
+    const o = await order(c, 1000);
+    const src = await sources(c);
+    const seq = o.guids.map((g) => src.get(g));
+    const burst = (v) => Math.floor(Number(v.source_guid.slice(1)) / 3);
+    for (let i = 1; i < seq.length; i++) {
+      assert.notEqual(burst(seq[i]), burst(seq[i - 1]), `same burst back to back at ${i}`);
+      assert.notEqual(seq[i].casting.treatment, seq[i - 1].casting.treatment, `same style back to back at ${i}`);
+    }
+  }));
+
   test('characters in their own photo are not a style, their roles are spaced', () => withRollback(async (c) => {
     await photos(c, 4);
     await version(c, 'e0', 'p0', figures('elf'));
