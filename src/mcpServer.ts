@@ -41,6 +41,7 @@ import { createRequire } from 'node:module';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { callerSessionId } from './caller.js';
+import { watchStdout } from './stdoutGone.js';
 
 // Errors go to the ops responder (health/responder). ops_report.cjs is a copy of its reporter (edit
 // it there). This runs as a subprocess of every session and of the voice worker, not as a service, so
@@ -979,6 +980,7 @@ return server;
 // Over stdio (the supervisor's child, the voice worker's copy) this file is the server. The shared HTTP
 // server (mcpHttp.ts) imports createServer instead, and must not start a stdio server here.
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  watchStdout(process.stdout, (code) => { process.exitCode = code; setTimeout(() => process.exit(code), 500); });
   createServer().connect(new StdioServerTransport())
     .catch((err) => { console.error('MCP server error:', err); process.exit(1); });
 }
