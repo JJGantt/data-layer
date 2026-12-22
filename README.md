@@ -718,6 +718,9 @@ through `music_skip()` (migration 00232), which the queue builder weighs. Nothin
   then fails pyatv's connect (`Failed to set up remote control channel`, a mini on a lossy Wi-Fi link):
   the listener opens with `Speakers.open(partial=True)`, so only every speaker failing is a failed
   connect. Commands still open strictly and need every speaker.
+  A connection can also come up without the protocol that lists a speaker's outputs (pyatv `NotSupportedError:
+  output_devices is not supported` from `leader_of`), and stays that way until it is made again: the listener
+  counts it as the occurrence `a HomePod connection cannot list its outputs (…); reconnecting` and reconnects.
   A probe of a speaker that is off Wi-Fi makes pyatv "knock" on its ports to wake it; on `Host is down`
   pyatv abandons the knock in a task nothing awaits, which asyncio would log as the error `Task exception
   was never retrieved`. The listener's loop handler (`loop_exception`) counts that one case as the

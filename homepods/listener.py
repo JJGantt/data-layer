@@ -230,9 +230,23 @@ class Listener:
             log.exception('moving past %s, removed from the queue, failed on %s', title, name)
 
     # -- events --
+    def leader(self, name):
+        """The leader of `name`'s group, or None when a connection came up without the protocol that lists a speaker's
+        outputs (pyatv NotSupportedError on output_devices). Such a connection stays that way until it is made again,
+        so it is counted and the speakers are reconnected; the next push after that is recorded as usual."""
+        try:
+            return self.sp.leader_of(name)
+        except pyatv.exceptions.NotSupportedError as e:
+            log.warning('a HomePod connection cannot list its outputs (%s); reconnecting', e)
+            self.lost.set()
+            return None
+
     def on_playing(self, name, p):
         try:
-            if self.sp.leader_of(name) != name:
+            leader = self.leader(name)
+            if leader is None:
+                return
+            if leader != name:
                 # A speaker playing along reports its leader's song; the leader records it. One that was
                 # recording on its own (its leader was unreachable) hands the song back without a write.
                 self.trackers.pop(name, None)
@@ -280,7 +294,7 @@ class Listener:
         try:
             if not self.recording():
                 return
-            cur = self.trackers.get(self.sp.leader_of(name), Tracker()).cur or {}
+            cur = self.trackers.get(self.leader(name) or name, Tracker()).cur or {}
             self.db.insert('music_volume_changes', {'machine': self.machine, 'speaker': name,
                            'from_level': round(old) if old is not None else None, 'to_level': round(new),
                            'catalog_id': cur.get('song_id'), 'title': cur.get('title')})

@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pyatv.const import DeviceState  # noqa: E402
-from listener import knock_gave_up, loop_exception, LateReply, Tracker, Outage, skipped, replaced_filter, removal_applies, REPLACED_WINDOW_S, REMOVED_FOR_S, BACKOFF_MAX_S  # noqa: E402
+from listener import Listener, knock_gave_up, loop_exception, LateReply, Tracker, Outage, skipped, replaced_filter, removal_applies, REPLACED_WINDOW_S, REMOVED_FOR_S, BACKOFF_MAX_S  # noqa: E402
 import datetime  # noqa: E402
 import requests  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
@@ -159,6 +159,40 @@ class CacheTest(unittest.TestCase):
     def test_a_new_address_replaces_the_old_one(self):
         self.assertEqual(hp.merged({'Bathroom': '10.0.0.97'}, [self.conf('Bathroom', '10.0.0.50'), self.conf('Living Room', '10.0.0.2')]),
                          {'Bathroom': '10.0.0.50', 'Living Room': '10.0.0.2'})
+
+
+class HalfConnectedTest(unittest.TestCase):
+    """A connection made without the protocol that lists a speaker's outputs: counted, reconnected, nothing raised."""
+
+    def listener(self):
+        import asyncio
+        import pyatv
+
+        def no_outputs(name):
+            raise pyatv.exceptions.NotSupportedError('output_devices is not supported')
+        li = Listener.__new__(Listener)
+        li.machine, li.fallback, li.trackers, li.open_rows = 'mac', False, {}, {}
+        li.lost, li.sp = asyncio.Event(), SimpleNamespace(leader_of=no_outputs)
+        li.rows = []
+        li.db = SimpleNamespace(insert=lambda t, r: li.rows.append((t, r)) or {'id': 1}, get=lambda *a, **k: [],
+                                patch=lambda *a: None)
+        return li
+
+    def test_a_now_playing_push_reconnects_without_an_error(self):
+        li = self.listener()
+        p = SimpleNamespace(device_state=P, itunes_store_identifier=1, title='T', artist='A', album='B', position=0, total_time=200)
+        with self.assertLogs('homepod-listener', 'WARNING') as logs:
+            li.on_playing('Bathroom', p)
+        self.assertTrue(li.lost.is_set(), 'the speakers are reconnected')
+        self.assertEqual([r.levelname for r in logs.records], ['WARNING'])
+        self.assertEqual(li.rows, [])
+
+    def test_a_volume_change_is_still_recorded(self):
+        li = self.listener()
+        with self.assertLogs('homepod-listener', 'WARNING'):
+            li.on_volume('Bathroom', 20, 30)
+        self.assertEqual([(t, r['speaker'], r['to_level']) for t, r in li.rows], [('music_volume_changes', 'Bathroom', 30)])
+        self.assertTrue(li.lost.is_set())
 
 
 class OpenTest(unittest.TestCase):
