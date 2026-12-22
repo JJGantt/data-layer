@@ -1,7 +1,7 @@
 // drive_screen open refuses a screen whose agent is known to be gone (src/handoff.ts agentGone).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { agentGone, agentWorker, hostWorker, goneMessage, AGENT_STALE_MS } from '../dist/handoff.js';
+import { agentGone, agentWorker, hostWorker, goneMessage, beatFailureLevel, AGENT_BEAT_MS, AGENT_STALE_MS } from '../dist/handoff.js';
 
 const now = Date.parse('2026-12-15T01:12:22Z');
 const ago = (ms) => new Date(now - ms).toISOString();
@@ -49,4 +49,10 @@ test('each target beats its own row', () => {
   assert.notEqual(agentWorker('mac-chrome'), agentWorker('pi-browser'));
   assert.equal(hostWorker('pi-browser'), 'pi-desk');
   assert.equal(hostWorker('mac-screen'), 'desk');
+});
+
+test('a failed beat is an occurrence until the row would go stale, then one error for the run', () => {
+  const levels = [1, 2, 3, 4, 5].map(beatFailureLevel);
+  assert.deepEqual(levels, ['warn', 'warn', 'error', null, null]);
+  assert.equal((levels.indexOf('error') + 1) * AGENT_BEAT_MS, AGENT_STALE_MS);
 });

@@ -412,6 +412,15 @@ export const agentWorker = (target: string) => `handoff-${target}`;
 export const AGENT_BEAT_MS = 30_000;
 /** Three missed beats, as the desk heartbeats count it. */
 export const AGENT_STALE_MS = 90_000;
+/** Failed beats in a row that leave the row stale: from here the agent reads as gone, so it is an error. */
+export const AGENT_BEAT_FAILS = AGENT_STALE_MS / AGENT_BEAT_MS;
+
+/** How the `failed`th presence beat to fail in a row is reported: an occurrence (`warn`) while the next beat can
+ * still heal it before the row goes stale, one `error` when it does go stale, then nothing more for that run. */
+export function beatFailureLevel(failed: number): 'warn' | 'error' | null {
+  if (failed < AGENT_BEAT_FAILS) return 'warn';
+  return failed === AGENT_BEAT_FAILS ? 'error' : null;
+}
 
 /** The session-host beat of the machine whose agent serves `target` (desk.ts DESK_WORKER): its whole machine. */
 export const hostWorker = (target: string) => (target === 'pi-browser' ? 'pi-desk' : 'desk');

@@ -167,7 +167,8 @@ deaf when it was opened) has no agent to carry a `close`, so `close` marks that 
 (`closesOnTheRow`). An `open` no agent claims within 30 s marks its own row `failed` and throws an
 error naming the machine that serves the target (`agentHint`): for `pi-browser` that is data-http on the
 Pi, which is stopped whenever the Pi's services are, and `mac-chrome` holds the same signed-in accounts.
-Every agent beats a `worker_presence` row per target it answers (`handoff-<target>`, every 30 s). An `open`
+Every agent beats a `worker_presence` row per target it answers (`handoff-<target>`, every 30 s). A failed beat
+is an occurrence, and the third in a row, which leaves the row stale, is an error (`beatFailureLevel`). An `open`
 is refused at once, reported as nothing more (`agentGone`, `goneMessage`), when the machine serving the target
 is not beating: its session-host row (`desk` for the Mac, `pi-desk` for the Pi) is over 90 s old, which is the
 Mac asleep or the Pi off the network. Nothing wakes a sleeping Mac, so waiting out the 30 s there only turned

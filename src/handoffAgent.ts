@@ -24,7 +24,7 @@ import { onInserts } from './realtime.js';
 import { uuid } from './helpers.js';
 import { BUCKET } from './images.js';
 import { cropPng, diffFraction } from './pngDiff.js';
-import { activityMessage, agentWorker, failureIsError, MAC_LOCKED, screenLocked, AGENT_BEAT_MS, ASK_EXPIRE_MS, ASK_EXPIRED_ERROR, askExpired, bannerText, endedMessage, inUseRefusal } from './handoff.js';
+import { activityMessage, agentWorker, failureIsError, MAC_LOCKED, screenLocked, AGENT_BEAT_MS, ASK_EXPIRE_MS, ASK_EXPIRED_ERROR, askExpired, bannerText, beatFailureLevel, endedMessage, inUseRefusal } from './handoff.js';
 import { followUp } from './desk.js';
 import { judgeShot, pauseVerdict, type Look } from './handoffOutcome.js';
 import { signedRow } from './desksign.js';
@@ -1013,16 +1013,21 @@ export function start(targets: string[]): void {
 
 /** Every AGENT_BEAT_MS, a `worker_presence` row per target this agent answers (`agentWorker`), so an open on a
  *  screen nobody is answering is refused at once instead of waiting out its step (handoff.ts `agentGone`).
- *  A failed beat is reported once per run of failures, not every tick. */
+ *  A failed beat is an occurrence; enough in a row to leave the row stale is one error (`beatFailureLevel`). */
 function beat(targets: string[]): void {
-  let failing = false;
+  let failed = 0;
   const once = async () => {
     const now = new Date().toISOString();
     const { error } = await getClient().from('worker_presence')
       .upsert(targets.map((t) => ({ worker: agentWorker(t), last_seen: now, info: { host: hostname() } })), { onConflict: 'worker' });
-    if (error && !failing) console.error(`[handoff-agent] presence beat failed: ${error.message}`);
-    if (!error && failing) console.log('[handoff-agent] presence beat working again');
-    failing = !!error;
+    if (!error) {
+      if (failed) console.log('[handoff-agent] presence beat working again');
+      failed = 0;
+      return;
+    }
+    const level = beatFailureLevel(++failed);
+    if (level === 'warn') console.warn(`[handoff-agent] presence beat failed (will retry): ${error.message}`);
+    if (level === 'error') console.error(`[handoff-agent] presence beat failed ${failed} times in a row: ${error.message}`);
   };
   once();
   setInterval(once, AGENT_BEAT_MS).unref();
