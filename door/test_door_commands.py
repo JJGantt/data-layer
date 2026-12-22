@@ -1,4 +1,5 @@
-"""Which door_commands rows the commander sends to the lock: only the ones the hub signed.
+"""Which door_commands rows the commander sends to the lock (only the ones the hub signed), and which its backstop reports
+as missed by realtime.
 
 Run: door/.venv/bin/python -m unittest discover -s door -p 'test_*.py'
 """
@@ -8,6 +9,8 @@ import os
 import sys
 import time
 import unittest
+from datetime import datetime, timezone
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
@@ -95,6 +98,81 @@ class Handle(unittest.TestCase):
         with self.assertLogs("door.cmd", "ERROR"):
             self.run_handle({"id": 3, "want": "unlocked", "token": token(want="locked")})
         self.assertEqual(self.claimed, [])
+
+
+class Rows:
+    """A stand-in session: every read answers with `rows`."""
+    def __init__(self, rows):
+        self.rows = rows
+
+    def get(self, *_a, **_k):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return False
+
+    def raise_for_status(self):
+        pass
+
+    async def json(self):
+        return self.rows
+
+
+class Backstop(unittest.TestCase):
+    """Which rows count as ones realtime should have delivered."""
+    NOW = 1_797_960_000.0
+
+    def setUp(self):
+        self.now = self.NOW
+        for p in (mock.patch.object(commander.time, "time", lambda: self.now),
+                  mock.patch.dict(os.environ, {"SUPABASE_KEY": "k"})):
+            p.start()
+            self.addCleanup(p.stop)
+        self.c = commander.Commander("test", {})
+
+    def row(self, i, at):
+        return {"id": i, "at": datetime.fromtimestamp(at, timezone.utc).isoformat(), "claimed_by": "mac"}
+
+    def back(self, *rows):
+        asyncio.run(self.c.backstop(Rows(list(rows))))
+
+    def test_rows_from_while_the_machine_was_off_are_not_reported(self):
+        self.now = self.NOW - 8 * 86400       # the clock at boot, before the network set it
+        self.c = commander.Commander("test", {})
+        self.now = self.NOW
+        self.c.joined()
+        self.now += 60
+        with self.assertNoLogs("door.cmd", "ERROR"):
+            self.back(self.row(51, self.NOW - 3 * 86400), self.row(65, self.NOW - 5))
+
+    def test_a_row_realtime_missed_after_the_join_is_reported_once(self):
+        self.c.joined()
+        self.now += 60
+        with self.assertLogs("door.cmd", "ERROR") as logs:
+            self.back(self.row(66, self.NOW + 20))
+            self.now += 5
+            self.back(self.row(66, self.NOW + 20))
+        self.assertEqual(len(logs.records), 1)
+
+    def test_a_row_missed_while_the_socket_was_down_is_reported_after_the_rejoin(self):
+        self.c.joined()
+        self.now += 60
+        self.back()
+        self.now += 300
+        self.c.joined()
+        self.now += 60
+        with self.assertLogs("door.cmd", "ERROR"):
+            self.back(self.row(67, self.NOW + 200))
+
+    def test_a_delivered_row_is_not_reported(self):
+        self.c.joined()
+        self.c.delivered[68] = self.NOW + 20
+        self.now += 60
+        with self.assertNoLogs("door.cmd", "ERROR"):
+            self.back(self.row(68, self.NOW + 20))
 
 
 if __name__ == "__main__":

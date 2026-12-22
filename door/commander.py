@@ -16,7 +16,8 @@ door/fetch-lock-key.py. Without it this does nothing and says so once.
 Realtime can go deaf while looking connected, so a slow backstop (BACKSTOP_S) checks the outcome: every
 row inserted since its last pass that is older than GRACE_S and that realtime never delivered here is
 reported, whoever ended up claiming it. A row younger than GRACE_S is not judged, because realtime's
-normal delay can put the backstop's read ahead of the frame. Unclaimed rows of the last RECENT_S
+normal delay can put the backstop's read ahead of the frame. Rows from before this process first heard
+realtime are not judged either: a machine that was off, or offline at boot, was never sent them. Unclaimed rows of the last RECENT_S
 seconds are also acted on, since the hub only waits briefly (CLAIM_MS) before the cloud.
 """
 import asyncio
@@ -71,7 +72,7 @@ class Commander:
         self.delivered = {}       # row id -> time.time() realtime delivered it
         self.reported = set()     # row ids already reported as missed
         self.refused = set()      # row ids already reported as not signed by the hub
-        self.checked_to = time.time()   # rows inserted before this have been judged
+        self.checked_to = None    # rows inserted before this have been judged; None until realtime is first joined
 
     def load_key(self):
         try:
@@ -142,6 +143,12 @@ class Commander:
             except Exception as e2:  # noqa: BLE001
                 log.error("recording a failed door command failed: %s", e2)
 
+    def joined(self):
+        """Realtime is up. The first time, rows are judged from here on; a later join keeps the point judged to, so a
+        row missed while the socket was down is still reported."""
+        if self.checked_to is None:
+            self.checked_to = time.time()
+
     async def backstop(self, session):
         url, h = _rest()
         now = time.time()
@@ -153,7 +160,7 @@ class Commander:
         judged_to = now - GRACE_S
         for row in rows:
             at = datetime.fromisoformat(row["at"]).timestamp()
-            if at <= judged_to and row["id"] not in self.delivered and row["id"] not in self.reported:
+            if self.checked_to - 1 <= at <= judged_to and row["id"] not in self.delivered and row["id"] not in self.reported:
                 self.reported.add(row["id"])
                 log.error("backstop found door command %s that realtime never delivered", row["id"])
             if not row.get("claimed_by") and now - at < RECENT_S:
@@ -180,6 +187,7 @@ class Commander:
                         await ws.send_json({"topic": "realtime:door-commands", "event": "phx_join", "ref": "1", "payload": {
                             "config": {"postgres_changes": [{"event": "INSERT", "schema": "public", "table": "door_commands"}]}}})
                         log.info("listening for door commands as %s", self.machine)
+                        self.joined()
                         delay, ref, next_beat, next_back = 2, 1, time.monotonic() + 25, time.monotonic() + BACKSTOP_S
                         while True:
                             try:
