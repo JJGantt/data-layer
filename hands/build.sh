@@ -13,7 +13,10 @@ cd "$(dirname "$0")"
 WEBRTC=158.0.0
 mkdir -p bin vendor
 [ -x bin/hands-launch ] || clang -O2 -Wall -o bin/hands-launch hands-launch.c
-swiftc -O -o bin/hands hands.swift
+# typing.swift is compiled into both; swiftc takes top-level code beside another file only from a main.swift.
+M=$(mktemp -d); trap 'rm -rf "$M"' EXIT
+mkdir "$M/hands" "$M/share" && cp hands.swift "$M/hands/main.swift" && cp screenshare.swift "$M/share/main.swift"
+swiftc -O -swift-version 5 -o bin/hands "$M/hands/main.swift" typing.swift
 swiftc -O -o bin/banner banner.swift
 if [ "$(cat vendor/WebRTC.version 2>/dev/null)" != "$WEBRTC" ]; then
   rm -rf vendor/WebRTC.framework vendor/x && mkdir vendor/x
@@ -23,7 +26,7 @@ if [ "$(cat vendor/WebRTC.version 2>/dev/null)" != "$WEBRTC" ]; then
   rm -rf vendor/x && echo "$WEBRTC" > vendor/WebRTC.version
 fi
 rm -rf bin/WebRTC.framework && cp -R vendor/WebRTC.framework bin/
-swiftc -O -swift-version 5 -F vendor -framework WebRTC -Xlinker -rpath -Xlinker @executable_path -o bin/screenshare screenshare.swift
+swiftc -O -swift-version 5 -F vendor -framework WebRTC -Xlinker -rpath -Xlinker @executable_path -o bin/screenshare "$M/share/main.swift" typing.swift
 # The macOS firewall asks once whether screenshare may accept incoming connections, and remembers the
 # answer against the binary's signature. Ad hoc, that is the build's hash, so every rebuild asks again and
 # the direct path on the home network is blocked until someone answers; signed with the login keychain's

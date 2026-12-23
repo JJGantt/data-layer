@@ -119,6 +119,12 @@ waiting for the ask's end, and a wake per requeue re-read its whole context for 
 to his phone when the screen frees up, unless it expires first. A queued ask has no screen, so the agent takes
 only a close on it and `drive_screen` refuses any other op there at once. A session's own drives never queue. The agent also retires a session's other waiting asks whenever that session's new one arrives, so a session whose tools predate `supersede` obeys the rule too.
 
+**Typing on the Mac presses the real keys** (`hands/typing.swift`, for `drive_screen`, a handoff and the live
+screen alike): each character is its own key, with Shift itself held for a capital or symbol. Text carried on key
+code 0 instead works in ordinary Mac apps, but NoMachine reads only the key code, so every character arrives there as
+"a". Characters no key types, and texts over 200 characters, go as carried text. `hands typeplan` prints the keys
+without pressing them.
+
 **Where his typing will go is read with every Mac screenshot** (`hands focused`: the front app's focused
 field through Accessibility, which reaches a SecurityAgent dialog's fields too) and stored as
 `typing_into` {label, secure, x, y, w, h}, the rectangle in fractions of `full_image`. The phone outlines

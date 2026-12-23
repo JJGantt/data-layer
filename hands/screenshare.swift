@@ -179,17 +179,7 @@ func handle(_ m: [String: Any]) {
         post(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0))
     case "text":
         guard let s = m["s"] as? String else { return }
-        let units = Array(s.utf16)
-        var i = 0
-        while i < units.count {            // CGEvent carries at most 20 UTF-16 units per event
-            var chunk = Array(units[i..<min(i + 20, units.count)])
-            for down in [true, false] {
-                let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
-                e?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
-                post(e)
-            }
-            i += 20
-        }
+        typeText(s) { post($0, $1); usleep(5_000) }
     case "key":
         guard let k = m["k"] as? String else { return }
         let code: CGKeyCode? = KEYS[k] ?? (k.count == 1 ? CHARKEYS[Character(k.lowercased())] : nil)
@@ -460,6 +450,8 @@ pc.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: offerForUs)) { 
         }
     }
 }
+
+_ = typingKeys   // read here, on the main thread (typing.swift)
 
 Task {
     do { try await capture.start() }

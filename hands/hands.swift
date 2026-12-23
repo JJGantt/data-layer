@@ -17,6 +17,7 @@
 //                                  the way the view travels, so dy < 0 shows what is above)
 //   hands drag <x> <y> <x2> <y2> → press at the first point, move to the second, let go
 //   hands type                   → types stdin as it is (any characters; nothing is echoed)
+//   hands typeplan               → the keys `type` would press for stdin, one JSON line each; presses nothing
 //   hands key <combo>            → a key with any modifiers: 'enter', 'down', 'pagedown', 'cmd+a',
 //                                  'cmd+shift+z' (handoff.normalizeKey's form: modifiers, then the key)
 //   hands activate <pid>         → brings that process's app to the front, switching Space (one of two Chromes)
@@ -54,7 +55,7 @@ func json(_ obj: [String: Any]) {
 var posted = false
 func settle() { if posted { usleep(400_000) } }
 
-func post(_ e: CGEvent?, _ flags: CGEventFlags = []) {
+func post(_ e: CGEvent?, _ flags: CGEventFlags = [], pause: UInt32 = 20_000) {
     guard CGPreflightPostEventAccess() else {
         fail("the Mac has not allowed clicks and keystrokes: turn on hands-launch under System Settings > Privacy & Security > Accessibility")
     }
@@ -62,7 +63,7 @@ func post(_ e: CGEvent?, _ flags: CGEventFlags = []) {
     e.flags = flags
     e.post(tap: .cghidEventTap)
     posted = true
-    usleep(20_000)
+    usleep(pause)
 }
 
 /// The modifier flags named in 'cmd+shift' form; nil when one is not a modifier.
@@ -250,17 +251,11 @@ case "drag":
 
 case "type":
     let text = String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8) ?? ""
-    let units = Array(text.utf16)
-    var i = 0
-    while i < units.count {            // CGEvent carries at most 20 UTF-16 units per event
-        var chunk = Array(units[i..<min(i + 20, units.count)])
-        for down in [true, false] {
-            let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
-            e?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
-            post(e)
-        }
-        i += 20
-    }
+    typeText(text) { post($0, $1, pause: 5_000) }
+
+case "typeplan":
+    let text = String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    for k in typingPlan(text) { json(["code": Int(k.code), "shift": k.shift, "text": k.text]) }
 
 case "key":
     let usage = "hands key [cmd+][ctrl+][option+][shift+]<key>"
