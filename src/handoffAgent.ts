@@ -28,8 +28,11 @@ import { activityMessage, agentWorker, failureIsError, MAC_LOCKED, screenLocked,
 import { followUp } from './desk.js';
 import { judgeShot, pauseVerdict, type Look } from './handoffOutcome.js';
 import { signedRow } from './desksign.js';
+import { appEnv } from './appEnv.js';
 
-const run = promisify(execFile);
+const execFileP = promisify(execFile);
+/** Every command here gets the bare environment: `osascript` and `open` pass theirs to an app they start (appEnv.ts). */
+const run = (file: string, args: string[], opts: { timeout?: number; maxBuffer?: number } = {}) => execFileP(file, args, { ...opts, env: appEnv() });
 
 const HANDS = process.env.HANDS_BIN || path.join(process.cwd(), 'hands/bin/hands');
 const CDP = process.env.HANDOFF_CDP || 'http://127.0.0.1:9223';
@@ -196,6 +199,32 @@ async function reopenChrome(): Promise<void> {
 }
 
 
+// `tell application … activate` STARTS an app that is not running. That is wanted the first time a handoff
+// names it, and wrong afterwards: a tap closed it (Installer's Close button), and starting it again leaves a
+// stray copy, often with no window. So an app that has quit during its handoff is left quit and the main
+// display is shown. `running` null (could not tell) raises it as usual.
+export function appRaiser(running: (app: string) => Promise<boolean | null>, keep = 50) {
+  const raised = new Set<string>();   // handoffs whose app has been raised once, oldest first; bounded
+  return async (id: string, app: string): Promise<'raise' | 'quit'> => {
+    const key = `${id} ${app}`;
+    if (raised.has(key)) return (await running(app)) === false ? 'quit' : 'raise';
+    raised.add(key);
+    if (raised.size > keep) raised.delete(raised.values().next().value!);
+    return 'raise';
+  };
+}
+/** `is running` never starts the app it asks about. */
+async function appRunning(app: string): Promise<boolean | null> {
+  try {
+    const { stdout } = await run('/usr/bin/osascript', ['-e', `application ${JSON.stringify(app)} is running`], { timeout: 10_000 });
+    return stdout.trim() === 'true' ? true : stdout.trim() === 'false' ? false : null;
+  } catch (e: any) {
+    console.warn(`[handoff] could not tell whether ${app} is running: ${String(e.stderr || e.message).trim().split('\n')[0]}`);
+    return null;
+  }
+}
+const raiseOrQuit = appRaiser(appRunning);
+
 /** The app brought to the front so what he taps on is its window, and the screen area its windows cover. The app is the owner name
  *  `hands windows` lists ('Google Chrome' for mac-chrome). */
 function macWindow(fixedApp?: string): Screen {
@@ -217,7 +246,12 @@ function macWindow(fixedApp?: string): Screen {
         { reopen: reopenChrome, sleep: macRaise.sleep });
       if (!win) console.warn(`[handoff] ${h.id}: ${app} has no window on screen; showing the main display`);
       return win;
-    } else try {
+    }
+    if (await raiseOrQuit(h.id, app) === 'quit') {
+      console.log(`[handoff] ${h.id}: ${app} has quit since it was shown; left quit, showing the main display`);
+      return null;
+    }
+    try {
       // `reopen` is what a click on the Dock icon sends: an app running with every window closed (Messages,
       // which stays running after its window is closed) opens its main window, and one that already has a
       // window is left as it is. `activate` alone brings a windowless app forward with nothing to show.

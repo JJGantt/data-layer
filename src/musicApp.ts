@@ -8,6 +8,7 @@
 // persistent ids, which `app_playlists` and `app_playlist` list.
 import { execFile } from 'child_process';
 import * as homeRequests from './homeRequests.js';
+import { appEnv } from './appEnv.js';
 
 export const OPS = ['app_playlists', 'app_playlist', 'remove_from_playlist', 'delete_playlist', 'rename_playlist', 'remove_from_library'] as const;
 export type Op = typeof OPS[number];
@@ -65,7 +66,7 @@ function run(argv) {
 
 function osa(args: Record<string, unknown>): Promise<any> {
   return new Promise((resolve, reject) => {
-    execFile('osascript', ['-l', 'JavaScript', '-e', SCRIPT, JSON.stringify(args)], { timeout: RUN_TIMEOUT_MS }, (err, stdout, stderr) => {
+    execFile('osascript', ['-l', 'JavaScript', '-e', SCRIPT, JSON.stringify(args)], { timeout: RUN_TIMEOUT_MS, env: appEnv() }, (err, stdout, stderr) => {
       if (err) return reject(new Error(`Music app: ${String(stderr || err.message).trim().slice(-300)}`));
       try { resolve(JSON.parse(String(stdout))); } catch { reject(new Error(`Music app gave no answer: ${String(stdout).slice(0, 200)}`)); }
     });
