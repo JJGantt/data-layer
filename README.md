@@ -725,6 +725,11 @@ through `music_skip()` (migration 00232), which the queue builder weighs. Nothin
   pyatv abandons the knock in a task nothing awaits, which asyncio would log as the error `Task exception
   was never retrieved`. The listener's loop handler (`loop_exception`) counts that one case as the
   occurrence `a HomePod did not answer the wake-up knock: …`; any other unretrieved task stays an error.
+- **The Mac away from home** (`Away`): a failed connect on the fallback, while none of the machine's networks
+  contains a known speaker's address, is the one occurrence `away from the HomePods' network; still trying
+  every 300 s` per departure, not a failed connect. It keeps trying every 5 minutes, which is how it finds the
+  speakers on its return, and its beat says `away: true`. Another network that happens to use the home subnet
+  reads as home and counts as failures. The Pi never moves, so it is never away.
 - **The Pi loses its path to the HomePods for about a minute every ~20 minutes**, in episodes of several
   hours with quiet days between (`lost the connection to <name>: no response to POST /feedback`, one or
   both speakers). It is the home network, not the speakers or the listener: in that minute the Pi cannot

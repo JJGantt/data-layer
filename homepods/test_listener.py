@@ -7,11 +7,14 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pyatv.const import DeviceState  # noqa: E402
-from listener import Listener, knock_gave_up, loop_exception, LateReply, Tracker, Outage, skipped, replaced_filter, removal_applies, REPLACED_WINDOW_S, REMOVED_FOR_S, BACKOFF_MAX_S  # noqa: E402
+from listener import Away, Listener, knock_gave_up, loop_exception, LateReply, Tracker, Outage, skipped, replaced_filter, removal_applies, REPLACED_WINDOW_S, REMOVED_FOR_S, BACKOFF_MAX_S  # noqa: E402
 import datetime  # noqa: E402
 import requests  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 import importlib.util  # noqa: E402
+import ipaddress  # noqa: E402
+from unittest import mock  # noqa: E402
+import listener  # noqa: E402
 _spec = importlib.util.spec_from_file_location('homepods_module', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'homepods.py'))
 hp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(hp)
@@ -138,6 +141,62 @@ class OutageTest(unittest.TestCase):
         errors = [e for _, e in (o.failed() for _ in range(10))]
         self.assertEqual(errors.count(True), 1)
         self.assertFalse(errors[0])
+
+
+class AwayTest(unittest.TestCase):
+    """The Mac taken out of the house: no HomePod can answer, and that is not the speakers failing."""
+    HOME, OUT = [ipaddress.ip_network('10.0.0.0/24')], [ipaddress.ip_network('192.168.4.0/22')]
+
+    def run_failures(self, nets, fallback=True, speakers=('10.0.0.2', '10.0.0.97')):
+        """What each failed connect logs and waits, on the networks given in turn."""
+        li = Listener.__new__(Listener)
+        li.fallback, li.away, outage, waits = fallback, Away(), Outage(), []
+        with mock.patch.object(listener.hp, 'addresses', lambda: list(speakers)), \
+                mock.patch.object(listener, 'networks', side_effect=nets), \
+                self.assertLogs('homepod-listener', 'WARNING') as logs:
+            for _ in nets:
+                waits.append(li.connect_failed(outage))
+        return li, waits, [(r.levelname, r.getMessage()) for r in logs.records]
+
+    def test_away_is_counted_once_and_keeps_trying(self):
+        li, waits, logs = self.run_failures([self.OUT] * 20)
+        self.assertEqual(waits, [BACKOFF_MAX_S] * 20)
+        self.assertEqual([lv for lv, _ in logs], ['WARNING'])
+        self.assertIn('away from the HomePods', logs[0][1])
+        self.assertTrue(li.away.now)
+
+    def test_at_home_speakers_that_stay_silent_are_still_an_error(self):
+        li, _, logs = self.run_failures([self.HOME] * 10)
+        self.assertEqual([lv for lv, _ in logs].count('ERROR'), 1)
+        self.assertFalse(li.away.now)
+
+    def test_back_home_with_silent_speakers_is_a_new_outage(self):
+        _, waits, logs = self.run_failures([self.OUT] * 5 + [self.HOME] * 10)
+        self.assertEqual(waits[5], 5)
+        self.assertEqual([lv for lv, _ in logs].count('ERROR'), 1)
+
+    def test_no_network_keeps_the_last_answer(self):
+        li, _, logs = self.run_failures([self.OUT, [], self.OUT])
+        self.assertTrue(li.away.now)
+        self.assertEqual(len(logs), 1)
+        li, _, logs = self.run_failures([[]] * 10)
+        self.assertFalse(li.away.now)
+        self.assertEqual([lv for lv, _ in logs].count('ERROR'), 1)
+
+    def test_the_primary_never_moves_so_it_is_never_away(self):
+        _, _, logs = self.run_failures([self.OUT] * 10, fallback=False)
+        self.assertEqual([lv for lv, _ in logs].count('ERROR'), 1)
+
+    def test_no_known_speaker_is_not_away(self):
+        li, _, _ = self.run_failures([self.OUT], speakers=())
+        self.assertFalse(li.away.now)
+
+    def test_loopback_link_local_and_tailscale_are_not_networks_it_is_on(self):
+        def ad(ip, prefix):
+            return SimpleNamespace(ips=[SimpleNamespace(is_IPv4=True, ip=ip, network_prefix=prefix)])
+        with mock.patch.object(listener.ifaddr, 'get_adapters', lambda: [
+                ad('127.0.0.1', 8), ad('169.254.3.4', 16), ad('100.104.4.100', 32), ad('10.0.0.5', 24)]):
+            self.assertEqual(listener.networks(), self.HOME)
 
 
 class CacheTest(unittest.TestCase):

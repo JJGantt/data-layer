@@ -14,12 +14,14 @@ timer is the presence beat (and the responder's heartbeat) every PRESENCE_EVERY_
 """
 import asyncio
 import datetime
+import ipaddress
 import json
 import logging
 import os
 import sys
 import time
 
+import ifaddr
 import pyatv
 import requests
 from pyatv.const import DeviceState
@@ -157,6 +159,28 @@ class Outage:
         return wait, error
 
 
+def networks():
+    """The private IPv4 networks this machine is on now, loopback and Tailscale left out."""
+    found = [ipaddress.IPv4Interface(f'{a.ip}/{a.network_prefix}') for ad in ifaddr.get_adapters() for a in ad.ips if a.is_IPv4]
+    return [i.network for i in found if i.ip.is_private and not i.ip.is_loopback and not i.ip.is_link_local]
+
+
+class Away:
+    """Whether the fallback has left the speakers' network. The Mac goes out of the house, and there no
+    HomePod can answer, which is not the speakers failing. Judged only after a connect has failed, so a
+    speaker that answers at a new address is found first."""
+
+    def __init__(self):
+        self.now = False
+
+    def check(self, speakers, nets):
+        """Whether it is away, given the speakers' known addresses and this machine's networks. With no
+        network at all (just woken, Wi-Fi off) the last answer stands."""
+        if speakers and nets:
+            self.now = not any(ipaddress.ip_address(s) in n for s in speakers for n in nets)
+        return self.now
+
+
 class Db:
     """Supabase over REST, with the service key from data-layer's .env (or the environment)."""
 
@@ -203,6 +227,7 @@ class Listener:
         self.machine, self.fallback, self.db = machine, fallback, Db()
         self.trackers, self.open_rows = {}, {}   # by leader name
         self.sp, self.lost = None, asyncio.Event()
+        self.away = Away()
 
     # -- whether this machine records right now --
     def recording(self):
@@ -347,10 +372,25 @@ class Listener:
             try:
                 if not self.fallback:
                     self.db.beat('homepod-listener-pi', {'speakers': sorted(self.sp.atvs) if self.sp else []})
-                ops.beat(PRESENCE_EVERY_S * 3)
+                ops.beat(PRESENCE_EVERY_S * 3, info={'away': True} if self.away.now else None)
             except Exception:
                 log.exception('presence beat failed')
             await asyncio.sleep(PRESENCE_EVERY_S)
+
+    def connect_failed(self, outage):
+        """Reports a connect that reached no speaker; answers with the seconds to wait before the next."""
+        was = self.away.now
+        if self.fallback and self.away.check(hp.addresses(), networks()):
+            if not was:
+                log.warning("away from the HomePods' network; still trying every %d s", BACKOFF_MAX_S)
+            outage.connected()   # back on their network, a failure is a new outage
+            return BACKOFF_MAX_S
+        wait, error = outage.failed()
+        if error:
+            log.exception('connecting to the HomePods keeps failing')
+        else:
+            log.warning('connecting to the HomePods failed, retrying', exc_info=True)
+        return wait
 
     async def run(self):
         self.loop = asyncio.get_running_loop()
@@ -362,6 +402,7 @@ class Listener:
             try:
                 self.lost.clear()
                 await self.connect()
+                self.away.now = False
                 missing = hp.known() - set(self.sp.atvs)
                 if missing:
                     # Some speakers answered and some did not: listen to those that did, and look for the
@@ -380,11 +421,7 @@ class Listener:
                     outage.connected()
                     await self.lost.wait()
             except Exception:
-                wait, error = outage.failed()
-                if error:
-                    log.exception('connecting to the HomePods keeps failing')
-                else:
-                    log.warning('connecting to the HomePods failed, retrying', exc_info=True)
+                wait = self.connect_failed(outage)
             if self.sp:
                 self.sp.close()
                 self.sp = None

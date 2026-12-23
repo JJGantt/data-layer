@@ -44,12 +44,7 @@ async def discover(loop, full):
     addresses takes about 0.1 s and a multicast scan takes the whole SCAN_S; a full scan runs when the
     cache is empty, misses a speaker it knew, or `full` asks for one (a speaker named that the cache
     does not know), which is how a new HomePod is found."""
-    cached = {}
-    try:
-        with open(CACHE) as f:
-            cached = json.load(f)
-    except (OSError, ValueError):
-        pass
+    cached = _cache()
     probed = []
     if cached and not full:
         probed = [c for c in await pyatv.scan(loop, hosts=list(cached.values()), timeout=SCAN_S) if is_homepod(c)]
@@ -86,13 +81,22 @@ def merged(cached, confs):
     return {**cached, **{c.name: str(c.address) for c in confs}}
 
 
-def known():
-    """The names of every HomePod the cache knows."""
+def _cache():
     try:
         with open(CACHE) as f:
-            return set(json.load(f))
+            return json.load(f)
     except (OSError, ValueError):
-        return set()
+        return {}
+
+
+def known():
+    """The names of every HomePod the cache knows."""
+    return set(_cache())
+
+
+def addresses():
+    """The address each HomePod the cache knows last answered from."""
+    return list(_cache().values())
 
 
 class Speakers:
