@@ -3,14 +3,16 @@
 // EACH CHARACTER IS THE KEY THAT TYPES IT, pressed as a keyboard would: its own key code, with the Shift key
 // itself held for a capital or a symbol. An event can also carry any text on key code 0, and ordinary Mac
 // apps read that text; NoMachine reads only the key code (0 is "a") and Shift only from its own key, so there
-// every character of a password arrives as "a" and still looks right as dots.
+// every character of a password arrives as "a" and still looks right as dots. The key's event carries no text
+// at all: with text set on it, NoMachine gets "a" even when the key code is right.
 //
 // A character no key types (an emoji, an accent), and all of a text too long to press key by key, goes as text.
 import Carbon
 import CoreGraphics
 import Foundation
 
-struct KeyPress: Equatable { let code: CGKeyCode; let shift: Bool; let text: String }
+/// `keyed`: `code` is the key that types `text`; false carries the text instead.
+struct KeyPress: Equatable { let code: CGKeyCode; let shift: Bool; let text: String; let keyed: Bool }
 
 /// What each key types on the current keyboard layout, plain and with Shift. First read on the main thread:
 /// the input source calls are refused anywhere else.
@@ -43,13 +45,13 @@ let KEYED_MAX = 200
 func typingPlan(_ text: String) -> [KeyPress] {
     if text.count <= KEYED_MAX {
         return text.map { c in
-            if let (code, shift) = typingKeys[c] { return KeyPress(code: code, shift: shift, text: String(c)) }
-            return KeyPress(code: 0, shift: false, text: String(c))
+            if let (code, shift) = typingKeys[c] { return KeyPress(code: code, shift: shift, text: String(c), keyed: true) }
+            return KeyPress(code: 0, shift: false, text: String(c), keyed: false)
         }
     }
     let units = Array(text.utf16)
     return stride(from: 0, to: units.count, by: 20).map {
-        KeyPress(code: 0, shift: false, text: String(decoding: units[$0..<min($0 + 20, units.count)], as: UTF16.self))
+        KeyPress(code: 0, shift: false, text: String(decoding: units[$0..<min($0 + 20, units.count)], as: UTF16.self), keyed: false)
     }
 }
 
@@ -62,7 +64,7 @@ func typeText(_ text: String, _ send: (CGEvent?, CGEventFlags) -> Void) {
         var units = Array(k.text.utf16)
         for down in [true, false] {
             let e = CGEvent(keyboardEventSource: nil, virtualKey: k.code, keyDown: down)
-            e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+            if !k.keyed { e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units) }
             send(e, f)
         }
         if k.shift { send(CGEvent(keyboardEventSource: nil, virtualKey: SHIFT, keyDown: false), []) }

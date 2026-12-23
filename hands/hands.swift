@@ -255,7 +255,7 @@ case "type":
 
 case "typeplan":
     let text = String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8) ?? ""
-    for k in typingPlan(text) { json(["code": Int(k.code), "shift": k.shift, "text": k.text]) }
+    for k in typingPlan(text) { json(["code": Int(k.code), "shift": k.shift, "text": k.text, "keyed": k.keyed]) }
 
 case "key":
     let usage = "hands key [cmd+][ctrl+][option+][shift+]<key>"

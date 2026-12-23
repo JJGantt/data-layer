@@ -121,7 +121,7 @@ only a close on it and `drive_screen` refuses any other op there at once. A sess
 
 **Typing on the Mac presses the real keys** (`hands/typing.swift`, for `drive_screen`, a handoff and the live
 screen alike): each character is its own key, with Shift itself held for a capital or symbol. Text carried on key
-code 0 instead works in ordinary Mac apps, but NoMachine reads only the key code, so every character arrives there as
+code 0, or set beside the right key code, works in ordinary Mac apps, but NoMachine then reads every character as
 "a". Characters no key types, and texts over 200 characters, go as carried text. `hands typeplan` prints the keys
 without pressing them.
 

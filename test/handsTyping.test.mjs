@@ -20,6 +20,7 @@ test('every printable character has a key of its own', { skip }, () => {
   const got = plan(all);
   assert.equal(got.map((k) => k.text).join(''), all);
   assert.deepEqual(got.filter((k) => k.code === 0).map((k) => k.text).sort(), ['A', 'a']);
+  assert.ok(got.every((k) => k.keyed));   // pressed as keys, with no text set on the event
   assert.equal(new Set(got.map((k) => `${k.code}/${k.shift}`)).size, 95);
 });
 
