@@ -77,19 +77,29 @@ def report(s, raw_hex):
         return json.load(r)
 
 
-def silence(gap, scan_age, reported):
-    """What to do about a lock unheard for `gap` s by a scan running `scan_age` s: (report, restart).
-    The scan is restarted once it has itself run SILENT_S without hearing the lock, so a CoreBluetooth
-    scan left deaf by the Mac waking from sleep or hibernation comes back by itself, at most every
-    SILENT_S while the lock stays silent. The silence is reported once whether or not a restart heals it."""
+def silence(gap, scan_age, others_gap):
+    """What a lock unheard for `gap` s means, to a scan running `scan_age` s whose last advert from any
+    device was `others_gap` s ago: (state, restart).
+
+    state: None, the lock is heard; "deaf", nothing at all is heard, so the radio, the grant or the scan is
+    broken; "away", other devices are heard and the lock is not, so it is out of range (the Mac taken out of
+    the house) or its battery is dead; "unknown", not judged yet.
+    Only a scan started since the lock was last heard is judged, once it has run BEAT_S: a CoreBluetooth scan
+    can come back from a sleep or hibernation deaf, and a new one hears the lock within seconds. So a scan is
+    restarted once it has itself run SILENT_S without the lock, at most every SILENT_S while that lasts.
+    On BlueZ the scan's Pattern lets only the lock through, so the Pi, which never moves, is never "away"."""
     if gap <= SILENT_S:
-        return False, False
-    return not reported, scan_age > SILENT_S
+        return None, False
+    restart = scan_age > SILENT_S
+    if scan_age > gap or scan_age < BEAT_S:
+        return "unknown", restart
+    return ("away" if others_gap <= BEAT_S else "deaf"), restart
 
 
 async def listen(q, last):
     """Scan until the scanner fails; adverts go on `q`. Returns only by raising."""
     def cb(device, adv):
+        last["any"] = time.monotonic()
         m = adv.manufacturer_data.get(2409)
         if not m or m[:6].hex(":") != LOCK_MAC:
             return
@@ -111,19 +121,33 @@ async def listen(q, last):
                 m = await asyncio.wait_for(q.get(), timeout=BEAT_S)
             except asyncio.TimeoutError:
                 m = None
-            gap = time.monotonic() - last["heard"]
-            report_silence, restart = silence(gap, time.monotonic() - started, last.get("silent_reported", False))
-            if report_silence:
-                log.error("no advertisement from the front door lock for %ds", int(gap))
-                last["silent_reported"] = True
+            now = time.monotonic()
+            gap = now - last["heard"]
+            state, restart = silence(gap, now - started, now - last["any"])
+            if state == "unknown":
+                state = last["lost"]   # what the scan before this one found, until this one is judged
+            elif state != last["lost"]:
+                if state == "deaf":
+                    log.error("no advertisement from the front door lock for %ds", int(gap))
+                elif state == "away":
+                    log.warning("front door lock out of range: other Bluetooth devices heard, the lock not for %ds", int(gap))
+                else:
+                    log.info("front door lock heard again")
+                last["lost"] = state
+            elif state is None and last["restarted"]:
+                log.warning("front door lock heard again only after the Bluetooth scan was restarted")
+            if state is None:
+                last["restarted"] = False
+            # The beat says this listener works. The hub offers door commands to a beating listener unless
+            # the beat says it is out of range (status-hub lib/doorcmd.js listenerReady).
+            if gap <= SILENT_S:
+                ops.beat(BEAT_S * 2)
+            elif state == "away":
+                ops.beat(BEAT_S * 2, info={"out_of_range": True})
             if restart:
                 log.info("restarting the Bluetooth scan after %ds without the lock", int(gap))
+                last["restarted"] = True
                 return
-            if gap <= SILENT_S:
-                if last.get("silent_reported"):
-                    log.info("front door lock heard again")
-                last["silent_reported"] = False
-                ops.beat(BEAT_S * 2)
             if m is None:
                 continue
             s = parse(m)
@@ -144,7 +168,7 @@ async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     ops.install(machine=MACHINE, service="door-listener")
     q: asyncio.Queue = asyncio.Queue()
-    last = {"key": None, "heard": time.monotonic()}
+    last = {"key": None, "heard": time.monotonic(), "any": time.monotonic(), "lost": None, "restarted": False}
     # Bluetooth lock / unlock commands from the hub, sharing this scanner's view of the lock.
     commander = asyncio.create_task(Commander(MACHINE, last).run())
     commander.add_done_callback(lambda t: t.cancelled() or (t.exception() and log.error("door commander stopped: %s", t.exception())))

@@ -874,11 +874,20 @@ device in range is a D-Bus object whose every RSSI change is broadcast system-wi
 bluetoothd, dbus, wireplumber and upowerd at ~30% of a core and keeps the fanless Pi above 80°C.
 
 **A scan can go deaf while it still runs**: on the Mac, a CoreBluetooth scan started before a sleep or
-hibernation can hear nothing after the wake, and a new scan hears the lock at once. So a listener that
-has not heard the lock for `SILENT_S` (5 min) reports `no advertisement from the front door lock for Ns`
-once, and restarts its own scan whenever that scan has itself run 5 min without hearing it
-(`silence()`, `door/test_listener_silence.py`); `front door lock heard again` marks the recovery. The
-process beats only while adverts arrive, so a deaf scan also stops its heartbeat.
+hibernation can hear nothing after the wake, and a new scan hears the lock at once. So a scan
+that has itself run `SILENT_S` (5 min) without hearing the lock is restarted, every 5 minutes while that
+lasts, and a restarted scan is judged after a minute (`silence()`, `door/test_listener_silence.py`):
+
+- **It hears nothing at all**: deaf. Reported once as the error `no advertisement from the front door lock
+  for Ns`, and the heartbeat stops.
+- **It hears other devices but not the lock**: out of range, which is the Mac taken out of the house (or a
+  dead lock battery). One occurrence, `front door lock out of range`, and it keeps beating with
+  `info: {out_of_range: true}`. The hub offers no door command to a listener whose beat says that
+  (status-hub docs/DOOR.md § Bluetooth commands), so a new reader of the beat must check it too.
+
+`front door lock heard again` marks the recovery; a scan its restart cured before it was judged is the
+occurrence `front door lock heard again only after the Bluetooth scan was restarted`. The Pi's scan is filtered to the lock, so it hears nothing
+else and its silence is always the error; a dead lock battery shows up there.
 
 `door_report(source, lock, door, …)` is the ONE writer of `door_events`, for every source: `ble` (the
 listeners), `command` (the hub's `POST /api/door`, the watch's toggle), `webhook` and `backstop` (the
@@ -926,9 +935,8 @@ Pi listener uses them yet.
 The listener runs under `door/bin/door-launch` (built by `door/build.sh`, gitignored), a launcher with
 an embedded Info.plist that holds the Mac's Bluetooth grant, so the grant does not ride on the venv's
 interpreter. Without the grant CoreBluetooth answers "Bluetooth device is turned off"; the listener
-reports Bluetooth unavailable once per outage and retries with backoff up to ten minutes. It beats to
-the responder only while the lock's adverts are being heard, and reports when none has arrived for five
-minutes. Resident memory, measured on the Mac: about 19 MB (Python with bleak) plus under 1 MB for the launcher.
+reports Bluetooth unavailable once per outage and retries with backoff up to ten minutes. Its
+heartbeat is described under the deaf scan above. Resident memory, measured on the Mac: about 19 MB (Python with bleak) plus under 1 MB for the launcher.
 
 The hub's backstop reads the lock every five minutes through the cloud; a change it finds that no
 source recorded becomes a `backstop` row and is reported as an error, because every event path

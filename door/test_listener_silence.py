@@ -1,5 +1,5 @@
-"""When the listener reports a silent lock and when it restarts its own Bluetooth scan, and that an
-advert heard by the scan is reported."""
+"""What the listener makes of a silent lock (deaf, or out of range), when it restarts its own Bluetooth
+scan, what its beat says meanwhile, and that an advert heard by the scan is reported."""
 import asyncio
 import os
 import sys
@@ -18,29 +18,59 @@ ADVERT = bytes.fromhex(listener.LOCK_MAC.replace(":", "")) + bytes([7, 0x80, 0x0
 
 class Silence(unittest.TestCase):
     def test_lock_heard_recently_does_nothing(self):
-        self.assertEqual(silence(5, 10_000, False), (False, False))
-        self.assertEqual(silence(SILENT_S, 10_000, True), (False, False))
+        self.assertEqual(silence(5, 10_000, 1), (None, False))
+        self.assertEqual(silence(SILENT_S, 10_000, 1), (None, False))
 
-    def test_first_silence_reports_and_restarts_a_scan_that_ran_the_whole_time(self):
-        # The scan was started before the Mac slept and has heard nothing since it woke.
-        self.assertEqual(silence(SILENT_S + 42, SILENT_S + 42, False), (True, True))
+    def test_a_scan_that_once_heard_the_lock_is_restarted_before_it_is_judged(self):
+        # Started before the Mac slept, silent since it woke, whatever else it hears.
+        self.assertEqual(silence(SILENT_S + 42, 10_000, 1), ("unknown", True))
+        self.assertEqual(silence(SILENT_S + 42, 10_000, 9_000), ("unknown", True))
 
-    def test_silence_is_reported_once(self):
-        self.assertEqual(silence(SILENT_S + 400, SILENT_S + 60, True), (False, True))
+    def test_a_fresh_scan_gets_time_to_hear_the_lock(self):
+        self.assertEqual(silence(SILENT_S + 30, 30, 1), ("unknown", False))
 
-    def test_a_fresh_scan_gets_its_own_window_before_another_restart(self):
-        # Restarted at 5 min; the lock is still silent a minute later (its battery, or out of range).
-        self.assertEqual(silence(SILENT_S + 60, 60, True), (False, False))
-        self.assertEqual(silence(SILENT_S + 60, 60, False), (True, False))
+    def test_a_fresh_scan_that_hears_nothing_at_all_is_deaf(self):
+        self.assertEqual(silence(SILENT_S + 60, 60, SILENT_S), ("deaf", False))
+
+    def test_a_fresh_scan_that_hears_only_other_devices_is_away(self):
+        self.assertEqual(silence(SILENT_S + 60, 60, 1), ("away", False))
+
+    def test_the_scan_keeps_restarting_while_the_lock_stays_silent(self):
+        self.assertEqual(silence(5_000, SILENT_S + 1, 1), ("away", True))
+        self.assertEqual(silence(5_000, SILENT_S + 1, 5_000), ("deaf", True))
 
 
 class FakeScanner:
-    """Calls the listener's callback with ADVERT as soon as the scan starts."""
     def __init__(self, cb, **_):
         self.cb = cb
 
+
+OTHER = SimpleNamespace(manufacturer_data={76: b"\x01"})
+LOCK = SimpleNamespace(manufacturer_data={2409: ADVERT})
+
+
+def scanner(*adverts):
+    """A scan that hears `adverts` again and again for as long as it runs."""
+    class Hears(FakeScanner):
+        async def __aenter__(self):
+            async def go():
+                while True:
+                    for a in adverts:
+                        self.cb(None, a)
+                    await asyncio.sleep(0.002)
+            self.task = asyncio.create_task(go())
+            return self
+
+        async def __aexit__(self, *_):
+            self.task.cancel()
+            return False
+    return Hears
+
+
+class HeardOnce(FakeScanner):
+    """A scan that hears the lock as it starts and then goes deaf, as over a sleep."""
     async def __aenter__(self):
-        self.cb(None, SimpleNamespace(manufacturer_data={2409: ADVERT}))
+        asyncio.get_running_loop().call_later(0.02, self.cb, None, LOCK)
         return self
 
     async def __aexit__(self, *_):
@@ -48,40 +78,69 @@ class FakeScanner:
 
 
 class Listen(unittest.TestCase):
-    def run_listen(self, report, wall_gap, scanner=FakeScanner, silent_s=None):
-        last = {"key": None, "heard": time.monotonic() - wall_gap}
-        self.returned = False
+    def run_scans(self, *scanners, report=None):
+        """One listen() per scanner, sharing `last` as main() does; each ends by asking for a restart, except
+        the last, which is cut off. Returns the last scan's beats, as their `info`."""
+        now = time.monotonic()
+        self.last = {"key": None, "heard": now, "any": now, "lost": None, "restarted": False}
+        beat = mock.Mock()
 
         async def go():
-            with mock.patch.object(listener, "BleakScanner", scanner), \
-                    mock.patch.object(listener, "SILENT_S", silent_s or listener.SILENT_S), \
-                    mock.patch.object(listener, "report", report), \
-                    mock.patch.object(listener.ops, "beat"), \
-                    mock.patch.object(listener, "BEAT_S", 0.01):
-                await asyncio.wait_for(listener.listen(asyncio.Queue(), last), 1)
-                self.returned = True
-        try:
-            asyncio.run(go())
-        except asyncio.TimeoutError:
-            pass
-        return last
+            with mock.patch.object(listener, "SILENT_S", 0.3), mock.patch.object(listener, "BEAT_S", 0.06), \
+                    mock.patch.object(listener, "report", report or mock.Mock(return_value=[])), \
+                    mock.patch.object(listener.ops, "beat", beat):
+                for i, s in enumerate(scanners):
+                    beat.reset_mock()
+                    final = i == len(scanners) - 1
+                    with mock.patch.object(listener, "BleakScanner", s):
+                        try:
+                            await asyncio.wait_for(listener.listen(asyncio.Queue(), self.last), 0.25 if final else 3)
+                        except asyncio.TimeoutError:
+                            self.assertTrue(final, "a silent scan never asked for a restart")
+        asyncio.run(go())
+        return [c.kwargs.get("info") for c in beat.call_args_list]
 
-    def test_an_advert_is_reported_as_the_lock_state(self):
+    def test_an_advert_is_reported_as_the_lock_state_and_beats_as_ready(self):
         report = mock.Mock(return_value=[{"event": "locked"}])
-        self.run_listen(report, 0)
+        beats = self.run_scans(scanner(OTHER, LOCK), report=report)
         state = report.call_args.args[0]
         self.assertEqual((state["lock"], state["door"], state["battery"], state["seq"]), ("locked", "closed", 63, 7))
+        self.assertTrue(beats)
+        self.assertTrue(all(b is None for b in beats))
 
-
-    def test_a_scan_that_hears_nothing_is_reported_and_ends_for_a_restart(self):
-        class Deaf(FakeScanner):
-            async def __aenter__(self):
-                return self
-        with self.assertLogs("door", "ERROR") as logs:
-            last = self.run_listen(mock.Mock(), 0, scanner=Deaf, silent_s=0.05)
-        self.assertTrue(self.returned)
-        self.assertTrue(last["silent_reported"])
+    def test_hearing_nothing_is_an_error_once_and_stops_the_beat(self):
+        with self.assertLogs("door", "WARNING") as logs:
+            beats = self.run_scans(scanner(), scanner(), scanner())
+        self.assertEqual(beats, [])
+        self.assertEqual([r.levelname for r in logs.records], ["ERROR"])
         self.assertIn("no advertisement from the front door lock", logs.output[0])
+
+    def test_the_lock_out_of_range_is_one_occurrence_and_every_beat_says_so(self):
+        with self.assertLogs("door", "WARNING") as logs:
+            beats = self.run_scans(scanner(OTHER), scanner(OTHER), scanner(OTHER))
+        self.assertTrue(beats)
+        self.assertTrue(all(b == {"out_of_range": True} for b in beats))
+        self.assertEqual([r.levelname for r in logs.records], ["WARNING"])
+        self.assertIn("out of range", logs.output[0])
+
+    def test_a_deaf_scan_healed_by_its_restart_is_one_occurrence(self):
+        with self.assertLogs("door", "WARNING") as logs:
+            beats = self.run_scans(HeardOnce, scanner(LOCK))
+        self.assertEqual([r.levelname for r in logs.records], ["WARNING"])
+        self.assertIn("only after the Bluetooth scan was restarted", logs.output[0])
+        self.assertTrue(all(b is None for b in beats) and beats)
+
+    def test_going_deaf_while_away_is_an_error(self):
+        with self.assertLogs("door", "WARNING") as logs:
+            self.run_scans(scanner(OTHER), scanner(OTHER), scanner())
+        self.assertEqual([r.levelname for r in logs.records], ["WARNING", "ERROR"])
+
+    def test_coming_home_beats_as_ready_again(self):
+        with self.assertLogs("door", "INFO") as logs:
+            beats = self.run_scans(scanner(OTHER), scanner(OTHER), scanner(OTHER, LOCK))
+        self.assertIsNone(beats[-1])
+        self.assertIsNone(self.last["lost"])
+        self.assertTrue(any("heard again" in o for o in logs.output))
 
 
 if __name__ == "__main__":
