@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { getClient } from './client.js';
 import { ValidationError } from './helpers.js';
@@ -59,65 +60,142 @@ async function read(id: string): Promise<Row> {
   return data as Row;
 }
 
-let waits = 0;
+let watches = 0;
 
-/** Resolves with the row once `done` says so, however long that takes. `backstopMs` is the read behind
- *  the realtime subscription; a session driving a screen waits on it in seconds, not minutes. `signal` gives
- *  up the wait (a step's time limit): its channel and backstop close and the promise rejects with the reason.
- *  Each wait has a channel of its own: the client hands back an open channel of the same name, and adding a
+type WatchDeps = { sb?: any; read?: (id: string) => Promise<Row> };
+export interface HandoffWatch {
+  /** Resolves with the row once `done` says so. `backstopMs` is the read behind realtime; `signal` gives up the
+   *  wait and rejects with its reason. A closed watch still answers, from the backstop alone. */
+  wait(done: (r: Row) => boolean, backstopMs: number, signal?: AbortSignal): Promise<Row>;
+  /** Whether its channel can still be relied on: not closed, errored, or caught deaf. */
+  usable(): boolean;
+  close(): void;
+}
+
+/** One realtime channel on a handoff's row, which any number of waits share, one after another or at once.
+ *  Each watch has a channel of its own: the client hands back an open channel of the same name, and adding a
  *  listener to one already subscribed throws. `deps` stand in for the client and the row read in tests. */
-export function until(id: string, done: (r: Row) => boolean, backstopMs = BACKSTOP_MS,
-  signal?: AbortSignal, deps: { sb?: any; read?: (id: string) => Promise<Row> } = {}): Promise<Row> {
+export function watchHandoff(id: string, deps: WatchDeps = {}): HandoffWatch {
   const readRow = deps.read || read;
-  return new Promise((resolve, reject) => {
-    const sb = deps.sb || getClient();
-    let finished = false;
-    let subscribedAt: number | null = null;
-    let channelStatus = 'joining';
-    let settle: ReturnType<typeof setTimeout> | undefined;
-    const stop = () => {
-      finished = true;
-      clearInterval(backstop);
+  const sb = deps.sb || getClient();
+  const waiting = new Set<(r: Row) => void>();
+  let last: Row | null = null;
+  let closed = false;
+  let deaf = false;
+  let subscribedAt: number | null = null;
+  let channelStatus = 'joining';
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  const saw = (r: Row) => {
+    // A read answered late never replaces a newer row.
+    if (!last || (r.seq || 0) >= (last.seq || 0)) last = r;
+    for (const w of [...waiting]) w(r);
+  };
+  const ch = sb.channel(`handoff-${id}-${++watches}`)
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'handoffs', filter: `id=eq.${id}` },
+      (p: any) => { if (!closed) saw(p.new); })
+    .subscribe((status: string) => {
+      if (closed) return;
+      channelStatus = status;
+      // Read once subscribed, so an end that landed before the channel was up is not missed, and again
+      // once the listener has settled: a change in the first JOIN_SETTLE_MS after SUBSCRIBED comes after
+      // the first read and is not delivered by realtime, and left to the backstop it is a race every time.
+      // A rejoin starts the same window again.
+      if (status !== 'SUBSCRIBED') { subscribedAt = null; return; }
+      subscribedAt = Date.now();
+      const check = (when: string) => readRow(id).then((r) => { if (!closed) saw(r); })
+        .catch((e) => { if (!closed) console.warn(`[handoff] read ${when} failed (backstop retries): ${e.message}`); });
+      check('on subscribe');
+      clearTimeout(settle);
+      settle = setTimeout(() => check('after settle'), JOIN_SETTLE_MS);
+    });
+  return {
+    wait: (done, backstopMs, signal) => new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason);
+      if (last && done(last)) return resolve(last);
+      const stop = () => { waiting.delete(see); clearInterval(backstop); signal?.removeEventListener('abort', giveUp); };
+      const see = (r: Row) => { if (done(r)) { stop(); resolve(r); } };
+      const giveUp = () => { stop(); reject(signal!.reason); };
+      const backstop = setInterval(() => {
+        readRow(id).then((r) => {
+          if (!waiting.has(see) || !done(r)) return;
+          if (backstopMiss(subscribedAt, r.updated_at, Date.now()) === 'deaf') {
+            deaf = true;
+            console.error(`[handoff] ${id} reached ${r.status} without its update arriving over realtime`);
+          } else {
+            console.warn(`[handoff] ${id} reached ${r.status} before realtime delivered it (channel ${channelStatus})`);
+          }
+          see(r);
+        }).catch((e) => { if (waiting.has(see)) console.error(`[handoff] backstop read failed: ${e.message}`); });
+      }, backstopMs);
+      waiting.add(see);
+      signal?.addEventListener('abort', giveUp, { once: true });
+    }),
+    usable: () => !closed && !deaf && (channelStatus === 'joining' || channelStatus === 'SUBSCRIBED'),
+    close: () => {
+      if (closed) return;
+      closed = true;
+      subscribedAt = null;
+      channelStatus = 'closed';
       clearTimeout(settle);
       sb.removeChannel(ch);
-    };
-    const finish = (r: Row) => {
-      if (finished) return;
-      stop();
-      resolve(r);
-    };
-    const ch = sb.channel(`handoff-${id}-${++waits}`)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'handoffs', filter: `id=eq.${id}` },
-        (p: any) => { if (done(p.new)) finish(p.new); })
-      .subscribe((status: string) => {
-        channelStatus = status;
-        // Read once subscribed, so an end that landed before the channel was up is not missed, and again
-        // once the listener has settled: a change in the first JOIN_SETTLE_MS after SUBSCRIBED comes after
-        // the first read and is not delivered by realtime, and left to the backstop it is a race every time.
-        if (status === 'SUBSCRIBED') {
-          if (subscribedAt == null) subscribedAt = Date.now();
-          const check = (when: string) => readRow(id).then((r) => { if (done(r)) finish(r); })
-            .catch((e) => { if (!finished) console.warn(`[handoff] read ${when} failed (backstop retries): ${e.message}`); });
-          check('on subscribe');
-          clearTimeout(settle);
-          settle = setTimeout(() => { if (!finished) check('after settle'); }, JOIN_SETTLE_MS);
-        }
-      });
-    const backstop = setInterval(() => {
-      readRow(id).then((r) => {
-        if (!done(r) || finished) return;
-        if (backstopMiss(subscribedAt, r.updated_at, Date.now()) === 'deaf') {
-          console.error(`[handoff] ${id} reached ${r.status} without its update arriving over realtime`);
-        } else {
-          console.warn(`[handoff] ${id} reached ${r.status} before realtime delivered it (channel ${channelStatus})`);
-        }
-        finish(r);
-      }).catch((e) => { if (!finished) console.error(`[handoff] backstop read failed: ${e.message}`); });
-    }, backstopMs);
-    const giveUp = () => { if (finished) return; stop(); reject(signal!.reason); };
-    if (signal?.aborted) giveUp();
-    else signal?.addEventListener('abort', giveUp, { once: true });
-  });
+    },
+  };
+}
+
+/** One wait on a handoff, with a channel for just that wait. */
+export function until(id: string, done: (r: Row) => boolean, backstopMs = BACKSTOP_MS,
+  signal?: AbortSignal, deps: WatchDeps = {}): Promise<Row> {
+  const w = watchHandoff(id, deps);
+  return w.wait(done, backstopMs, signal).finally(() => w.close());
+}
+
+/** How long a drive's channel is kept with no step waiting on it. The next step opens another. */
+export const DRIVE_WATCH_IDLE_MS = 10 * 60_000;
+type Drive = { w: HandoffWatch; idle?: ReturnType<typeof setTimeout>; steps: number };
+const drives = new Map<string, Drive>();
+
+/** Starts the drive's channel, or keeps the one it has. Called before a step is sent, so the channel is
+ *  listening (or at least joining) by the time the step is answered. One channel serves the whole drive: a channel
+ *  per step puts every step inside its join window, where realtime delivers nothing. */
+export function watchDrive(id: string, deps: WatchDeps = {}): Drive {
+  const have = drives.get(id);
+  if (have?.w.usable()) return have;
+  if (have) dropDrive(id);
+  const d: Drive = { w: watchHandoff(id, deps), steps: 0 };
+  drives.set(id, d);
+  idleDrive(id, d);
+  return d;
+}
+
+function idleDrive(id: string, d: Drive): void {
+  clearTimeout(d.idle);
+  d.idle = setTimeout(() => { if (!d.steps && drives.get(id) === d) dropDrive(id); }, DRIVE_WATCH_IDLE_MS);
+  d.idle.unref?.();
+}
+
+/** Closes a drive's channel: the drive ended, or its channel is no use. */
+export function dropDrive(id: string): void {
+  const d = drives.get(id);
+  if (!d) return;
+  drives.delete(id);
+  clearTimeout(d.idle);
+  d.w.close();
+}
+
+/** Waits for one drive step's answer on the drive's channel, which stays open for the next step unless the
+ *  drive ended. */
+export async function driveStep(id: string, done: (r: Row) => boolean, signal?: AbortSignal,
+  backstopMs = DRIVE_BACKSTOP_MS, deps: WatchDeps = {}): Promise<Row> {
+  const d = watchDrive(id, deps);
+  d.steps++;
+  try {
+    const r = await d.w.wait(done, backstopMs, signal);
+    if (ended(r) && drives.get(id) === d) dropDrive(id);
+    return r;
+  } finally {
+    d.steps--;
+    if (drives.get(id) === d) idleDrive(id, d);
+  }
 }
 
 export interface Framing {
@@ -558,13 +636,17 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
     }
     const sid = callerSessionId();
     if (sid) await supersede(sid, target);
-    const { data, error } = await getClient().from('handoffs').insert({ target, app: a.app || null, driver: 'session',
+    // The id is chosen here so the drive's channel is joining before the agent can answer.
+    const id = randomUUID();
+    watchDrive(id);
+    const { data, error } = await getClient().from('handoffs').insert({ id, target, app: a.app || null, driver: 'session',
       note: (a.note || 'Driven by a session').slice(0, 300), session: sid || null, requested: !!a.requested }).select('id').single();
-    if (error) throw new Error(`could not open the screen: ${error.message}`);
+    if (error) { dropDrive(id); throw new Error(`could not open the screen: ${error.message}`); }
     let r;
     try {
-      r = await within((sig) => until(data.id, (x) => x.status !== 'new', DRIVE_BACKSTOP_MS, sig), 'open', target);
+      r = await within((sig) => driveStep(data.id, (x) => x.status !== 'new', sig), 'open', target);
     } catch (e) {
+      dropDrive(data.id);
       // No agent answered: end the row here. Claiming it as well is what keeps the never-claimed sweep
       // (realtime.ts sweepMissed, which reads only claimed_by) from reporting this same miss a second time.
       const sb = getClient();
@@ -612,10 +694,11 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
   if (op === 'close') row.kind = 'done';
   else if (op === 'look') row.kind = 'refresh';
   else Object.assign(row, actionRow(op, a));
+  watchDrive(h.id);
   const { data: act, error: ins } = await getClient().from('handoff_actions').insert(row).select('id').single();
   if (ins) throw new Error(`could not send the ${op}: ${ins.message}`);
-  const r = await within((sig) => until(h.id, (x) => (x.seq || 0) > h.seq || ended(x), DRIVE_BACKSTOP_MS, sig), op, h.target);
-  if (op === 'close') return { ...(await shot(h.id)), png: null };
+  const r = await within((sig) => driveStep(h.id, (x) => (x.seq || 0) > h.seq || ended(x), sig), op, h.target);
+  if (op === 'close') { dropDrive(h.id); return { ...(await shot(h.id)), png: null }; }
   if (r.status === 'failed') throw new Error(`the screen failed: ${r.error}`);
   // A new screenshot arrives whether the step was done or refused; only the action row says which.
   const { data: done } = await getClient().from('handoff_actions').select('error').eq('id', act.id).single();
