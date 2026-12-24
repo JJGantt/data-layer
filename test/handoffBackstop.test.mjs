@@ -15,8 +15,8 @@ test('subscribed and settled, change visible longer than the grace with no event
   assert.equal(backstopMiss(t0, iso(ch), ch + DELIVERY_GRACE_MS), 'deaf');
 });
 
-test('subscribed and settled, change still inside the grace: a race', () => {
-  assert.equal(backstopMiss(t0, iso(t0 + 2_000), t0 + 3_000), 'race');
+test('subscribed and settled, change still inside the grace: early, its event may be in flight', () => {
+  assert.equal(backstopMiss(t0, iso(t0 + 2_000), t0 + 3_000), 'early');
 });
 
 test('change made before the channel was up, or while it settled: a race, however long ago', () => {

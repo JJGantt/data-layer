@@ -147,3 +147,38 @@ test('a channel caught deaf is reported and replaced, not kept for the steps aft
     dropDrive('d5');
   } finally { console.warn = warn; console.error = error; }
 });
+
+/** A drive on a settled channel whose answer lands just before its backstop read; `then` runs once it is answered.
+ *  Returns what was logged by the end of the grace. */
+async function earlyAnswer(id, then) {
+  const sb = fakeClient(), said = [], { warn, error } = console;
+  let row = pending;
+  const deps = { sb, read: async () => row };
+  console.warn = () => said.push('warn'); console.error = () => said.push('error');
+  try {
+    watchDrive(id, deps);
+    await new Promise((r) => setTimeout(r, 1_700)); // past the settle read
+    const step = driveStep(id, (x) => x.seq > 0, undefined, 300, deps);
+    await new Promise((r) => setTimeout(r, 200));
+    row = { ...pending, status: 'open', seq: 1, updated_at: new Date().toISOString() };
+    assert.equal((await step).seq, 1);
+    assert.ok(Date.now() - Date.parse(row.updated_at) < 1_000, 'answered at once, not after the grace');
+    then(sb, row);
+    await new Promise((r) => setTimeout(r, 2_100));
+    const joins = sb.joins;
+    watchDrive(id, deps);
+    return { said, replaced: sb.joins > joins };
+  } finally { dropDrive(id); console.warn = warn; console.error = error; }
+}
+
+test('an answer the backstop reads while its event is in flight reports nothing once the event arrives', { concurrency: false }, async () => {
+  assert.deepEqual(await earlyAnswer('e1', (sb, row) => deliver(sb, row)), { said: [], replaced: false });
+});
+
+test('an answer the backstop reads early whose event never arrives is a deaf channel, replaced', { concurrency: false }, async () => {
+  assert.deepEqual(await earlyAnswer('e2', () => {}), { said: ['error'], replaced: true });
+});
+
+test('a drive that ends before the event is due leaves an occurrence', { concurrency: false }, async () => {
+  assert.deepEqual((await earlyAnswer('e3', () => dropDrive('e3'))).said, ['warn']);
+});

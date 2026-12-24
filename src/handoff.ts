@@ -38,16 +38,16 @@ export const DELIVERY_GRACE_MS = 2_000;
 
 /** What a backstop read that found the row already there means. `deaf` (an error) only when the change
  *  landed at least JOIN_SETTLE_MS after the channel was SUBSCRIBED and then went DELIVERY_GRACE_MS with no
- *  event. A change made before that, or within the grace, is a race the backstop won (an occurrence): the
- *  drive path's 3 s backstop races a fresh channel's join on every step. */
-export function backstopMiss(subscribedAt: number | null, updatedAt: string | undefined, now: number): 'deaf' | 'race' {
+ *  event. A change made before the channel settled is a `race` the backstop won (an occurrence). One made
+ *  after it and still within the grace is `early`: its event may be in flight, so whether it arrives decides. */
+export function backstopMiss(subscribedAt: number | null, updatedAt: string | undefined, now: number): 'deaf' | 'race' | 'early' {
   if (subscribedAt == null) return 'race';
   const changed = updatedAt ? Date.parse(updatedAt) : NaN;
   if (!Number.isFinite(changed)) return now - subscribedAt >= DELIVERY_GRACE_MS ? 'deaf' : 'race';
   // Realtime never replays a change made before the channel listened, and its listener is still settling
   // just after SUBSCRIBED: a change in that window is the subscribe-time read's to catch, not a deaf channel.
   if (changed < subscribedAt + JOIN_SETTLE_MS) return 'race';
-  return now - changed >= DELIVERY_GRACE_MS ? 'deaf' : 'race';
+  return now - changed >= DELIVERY_GRACE_MS ? 'deaf' : 'early';
 }
 /** How long after SUBSCRIBED a change may still be missed by a healthy channel. */
 export const JOIN_SETTLE_MS = 1_500;
@@ -85,6 +85,29 @@ export function watchHandoff(id: string, deps: WatchDeps = {}): HandoffWatch {
   let subscribedAt: number | null = null;
   let channelStatus = 'joining';
   let settle: ReturnType<typeof setTimeout> | undefined;
+  let heard = -Infinity; // the newest updated_at realtime itself has delivered
+  const late = new Set<() => void>(); // answers the backstop gave early, their events still due
+  const missed = (r: Row) => {
+    deaf = true;
+    console.error(`[handoff] ${id} reached ${r.status} without its update arriving over realtime`);
+  };
+  const raced = (r: Row) =>
+    console.warn(`[handoff] ${id} reached ${r.status} before realtime delivered it (channel ${channelStatus})`);
+  /** The backstop answered before the change's event could be called late: the event arriving within the grace
+   *  is a healthy channel and reports nothing; none is a deaf one. A watch closed, or a channel dropped, before
+   *  that is known leaves an occurrence. */
+  const expectEvent = (r: Row) => {
+    const changed = Date.parse(r.updated_at!);
+    const since = subscribedAt;
+    const settleUp = () => {
+      clearTimeout(timer);
+      late.delete(settleUp);
+      if (heard >= changed) return;
+      if (!closed && subscribedAt === since) missed(r); else raced(r);
+    };
+    const timer = setTimeout(settleUp, Math.max(0, changed + DELIVERY_GRACE_MS - Date.now()));
+    late.add(settleUp);
+  };
   const saw = (r: Row) => {
     // A read answered late never replaces a newer row.
     if (!last || (r.seq || 0) >= (last.seq || 0)) last = r;
@@ -92,7 +115,11 @@ export function watchHandoff(id: string, deps: WatchDeps = {}): HandoffWatch {
   };
   const ch = sb.channel(`handoff-${id}-${++watches}`)
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'handoffs', filter: `id=eq.${id}` },
-      (p: any) => { if (!closed) saw(p.new); })
+      (p: any) => {
+        if (closed) return;
+        heard = Math.max(heard, Date.parse(p.new.updated_at) || -Infinity);
+        saw(p.new);
+      })
     .subscribe((status: string) => {
       if (closed) return;
       channelStatus = status;
@@ -118,12 +145,10 @@ export function watchHandoff(id: string, deps: WatchDeps = {}): HandoffWatch {
       const backstop = setInterval(() => {
         readRow(id).then((r) => {
           if (!waiting.has(see) || !done(r)) return;
-          if (backstopMiss(subscribedAt, r.updated_at, Date.now()) === 'deaf') {
-            deaf = true;
-            console.error(`[handoff] ${id} reached ${r.status} without its update arriving over realtime`);
-          } else {
-            console.warn(`[handoff] ${id} reached ${r.status} before realtime delivered it (channel ${channelStatus})`);
-          }
+          const miss = backstopMiss(subscribedAt, r.updated_at, Date.now());
+          if (miss === 'deaf') missed(r);
+          else if (miss === 'race') raced(r);
+          else expectEvent(r);
           see(r);
         }).catch((e) => { if (waiting.has(see)) console.error(`[handoff] backstop read failed: ${e.message}`); });
       }, backstopMs);
@@ -134,6 +159,7 @@ export function watchHandoff(id: string, deps: WatchDeps = {}): HandoffWatch {
     close: () => {
       if (closed) return;
       closed = true;
+      for (const settleUp of [...late]) settleUp();
       subscribedAt = null;
       channelStatus = 'closed';
       clearTimeout(settle);

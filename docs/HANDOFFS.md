@@ -186,7 +186,9 @@ the wait.
 inserted and is held between steps until the drive ends or goes 10 minutes without a step. Realtime
 delivers nothing until a channel has settled (up to 1.5 s after SUBSCRIBED) and most steps are answered in 1-3 s, so a
 channel per step would leave many of them to the 3 s backstop read. A channel that errored, closed or was caught deaf is replaced
-at the next step.
+at the next step. A step's answer can also land just as the backstop reads, with its event still in flight: the step is
+answered at once, and the event then has the rest of the 2 s grace to arrive. If it does, nothing is reported; if
+not, the channel is deaf.
 
 The differences from `request_handoff`:
 
