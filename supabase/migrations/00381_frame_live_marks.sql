@@ -5,7 +5,7 @@
 -- version is held (a marked new photo turns into its holiday version once that is past and its hold still runs).
 -- frame_reactions.version_guid is the holiday version a reaction was placed on, null for the original.
 -- frame_clock.react_hold_s is how long a reaction holds a picture; a stroke holds it draw_hold_s.
--- frame_mark writes the hold of a mark. Nothing calls it yet: the triggers come with the release that follows it (00381).
+-- frame_mark writes the hold of a mark. Nothing calls it yet: the triggers come with the release that follows it (00382).
 
 alter table public.frame_display add column if not exists version text;
 alter table public.frame_display add column if not exists mark boolean not null default false;
