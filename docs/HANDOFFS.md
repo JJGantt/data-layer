@@ -53,6 +53,10 @@ caller with no `HUB_SESSION_ID` (no session to wake) still waits for the end.
 | `mac-chrome` | his Chrome, found by pid (the main `Google Chrome` process with no `--user-data-dir`, since an on-demand second Chrome can be running and AppleScript's "Google Chrome" may mean either) and raised with `hands activate`, checked in front (an app at a password prompt, such as Terminal at `sudo`, makes macOS ignore the raise: Finder is opened through LaunchServices in between and the raise retried, and a Chrome still not in front fails the action rather than let his keys go to that prompt; a Chrome with no window on screen is sent `reopen`), as it stands: whatever window Chrome has in front. No tab is selected, ever: a page he works through opens windows of its own (a card form, a bank's check) in front of the one he was on, and selecting a tab before each screenshot or tap puts the old window back over the new one, so he sees the unchanged page and each tap opens another copy behind it. The session puts its page in Chrome's front window before asking | the same |
 | `pi-browser` | the Pi's automation browser, over CDP on :9223 | data-http on the Pi (`HOME_AGENT=1` turns it on; `HANDOFF_TARGETS` overrides) |
 
+**Jared gets a link, every time.** The tool's answer carries `/handoff/<id>` on the hub, and the session puts it in its
+reply; he should never have to look for the notification. In the hub app a tap on it goes to the same screen the
+notification does (status-hub `public/handofflink.js`); in a browser it is the tap page.
+
 **A Mac handoff is the whole screen, unframed.** His phone opens its plain live view of the Mac (status-hub
 `docs/SCREEN.md`), where he can tap and type anywhere; nothing about the handoff scopes or frames it. A
 `region` on a Mac handoff is optional and frames only the watch's picture. **A `pi-browser` handoff carries

@@ -1,3 +1,4 @@
+import { hubUrl } from './hub.js';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { getClient } from './client.js';
@@ -290,7 +291,7 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
       const { error: ins } = await getClient().from('handoff_actions')
         .insert({ handoff: h.id, target: h.target, seq: h.seq, full: true, source: 'session', kind: 'refresh' });
       if (ins) console.error(`[handoff] ${h.id} handed over, but its refresh failed: ${ins.message}`);
-      return `Handed to Jared (handoff ${h.id}, the screen you were driving). End your turn now and do not wait for it: `
+      return `Handed to Jared (handoff ${h.id}, the screen you were driving). ${linkLine(h.id)} End your turn now and do not wait for it: `
         + `once the outcome you named shows, and when it ends, a message starting "[Handoff ${h.id}]" arrives and starts your next turn.`;
     }
     // It ended between the read and the update: a new handoff follows.
@@ -305,7 +306,7 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
   const r = await until(data.id, (x) => x.status !== 'new');
   if (ended(r)) return endedMessage(r);
   if (r.status === 'queued') return QUEUED(data.id);
-  return `Handed to Jared (handoff ${data.id}). End your turn now and do not wait for it: once the outcome you named shows, `
+  return `Handed to Jared (handoff ${data.id}). ${linkLine(data.id)} End your turn now and do not wait for it: once the outcome you named shows, `
     + `and when it ends, a message starting "[Handoff ${data.id}]" arrives and starts your next turn.`;
 }
 
@@ -340,6 +341,10 @@ async function screenBusy(target: string): Promise<boolean> {
   if (error) { console.error(`[handoff] could not read the open handoffs on ${target}: ${error.message}`); return false; }
   return !!data?.length;
 }
+
+/** The step's own address: in the hub app a tap on it goes to that screen, so Jared never looks for the notification. */
+export const linkLine = (id: string): string => `ALWAYS put this link in your reply, as the way to it, never "on your phone" `
+  + `or "the notification": [Go to the screen](${hubUrl()}/handoff/${id}).`;
 
 const QUEUED = (id: string) => `Queued (handoff ${id}): another session's handoff is open on that screen, and this one goes to Jared `
   + `when that one ends. End your turn now and do not wait for it: a message starting "[Handoff ${id}]" arrives when he finishes.`;
