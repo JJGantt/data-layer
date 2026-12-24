@@ -182,3 +182,49 @@ test('an answer the backstop reads early whose event never arrives is a deaf cha
 test('a drive that ends before the event is due leaves an occurrence', { concurrency: false }, async () => {
   assert.deepEqual((await earlyAnswer('e3', () => dropDrive('e3'))).said, ['warn']);
 });
+
+/** A drive whose channel is up before its row is written. `table.row` is that row, null until it is. */
+async function watchedBeforeInsert(id, then) {
+  const sb = fakeClient(), said = [], { warn, error } = console;
+  const table = { row: null, reads: 0 };
+  let inserted;
+  const deps = { sb, inserted: new Promise((r) => { inserted = r; }), read: async () => {
+    table.reads++;
+    if (!table.row) throw new Error('Cannot coerce the result to a single JSON object');
+    return table.row;
+  } };
+  console.warn = (m) => said.push(m); console.error = (m) => said.push(m);
+  try {
+    watchDrive(id, deps);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(table.reads, 0, 'the row is not read before it is written');
+    await then({ table, inserted, deps });
+    return said;
+  } finally { dropDrive(id); console.warn = warn; console.error = error; }
+}
+
+test('a drive whose channel is up before its row is written reads it once it is, and reports nothing', { concurrency: false }, async () => {
+  assert.deepEqual(await watchedBeforeInsert('i1', async ({ table, inserted, deps }) => {
+    table.row = { ...pending, status: 'open', seq: 1 }; // answered with no event delivered
+    inserted();
+    assert.equal((await driveStep('i1', (r) => r.seq > 0, AbortSignal.timeout(1_000), 60_000, deps)).seq, 1);
+  }), []);
+});
+
+test('a row still missing after its insert is reported', { concurrency: false }, async () => {
+  const said = await watchedBeforeInsert('i2', async ({ inserted }) => {
+    inserted();
+    await new Promise((r) => setTimeout(r, 50));
+  });
+  assert.equal(said.length, 1);
+  assert.match(said[0], /read on subscribe failed/);
+});
+
+test('a drive dropped because its insert failed reads and reports nothing', { concurrency: false }, async () => {
+  assert.deepEqual(await watchedBeforeInsert('i3', async ({ table, inserted }) => {
+    dropDrive('i3');
+    inserted();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(table.reads, 0);
+  }), []);
+});

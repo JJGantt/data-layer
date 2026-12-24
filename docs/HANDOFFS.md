@@ -187,7 +187,8 @@ its own agent row is over 90 s old while the Pi beats (data-http stopped). A Mac
 the Mac beats keeps the 30 s wait, so a broken agent still ends in the reported timeout. A missing row keeps
 the wait.
 **One realtime channel serves a whole drive** (`watchDrive`, `driveStep`): it starts joining before the row is
-inserted and is held between steps until the drive ends or goes 10 minutes without a step. Realtime
+inserted and is held between steps until the drive ends or goes 10 minutes without a step. The channel can be up
+before the insert lands, so the watch's own reads wait for it; one that finds no row after that is reported. Realtime
 delivers nothing until a channel has settled (up to 1.5 s after SUBSCRIBED) and most steps are answered in 1-3 s, so a
 channel per step would leave many of them to the 3 s backstop read. A channel that errored, closed or was caught deaf is replaced
 at the next step. A step's answer can also land just as the backstop reads, with its event still in flight: the step is

@@ -63,7 +63,9 @@ async function read(id: string): Promise<Row> {
 
 let watches = 0;
 
-type WatchDeps = { sb?: any; read?: (id: string) => Promise<Row> };
+/** `inserted` is given when the watch starts before its row is written, and resolves once it is: the watch's own
+ *  reads wait for it, so a row they do not find is one that is really missing. */
+type WatchDeps = { sb?: any; read?: (id: string) => Promise<Row>; inserted?: Promise<unknown> };
 export interface HandoffWatch {
   /** Resolves with the row once `done` says so. `backstopMs` is the read behind realtime; `signal` gives up the
    *  wait and rejects with its reason. A closed watch still answers, from the backstop alone. */
@@ -130,7 +132,8 @@ export function watchHandoff(id: string, deps: WatchDeps = {}): HandoffWatch {
       // A rejoin starts the same window again.
       if (status !== 'SUBSCRIBED') { subscribedAt = null; return; }
       subscribedAt = Date.now();
-      const check = (when: string) => readRow(id).then((r) => { if (!closed) saw(r); })
+      const check = (when: string) => (deps.inserted ? deps.inserted.then(() => (closed ? null : readRow(id))) : readRow(id))
+        .then((r) => { if (r && !closed) saw(r); })
         .catch((e) => { if (!closed) console.warn(`[handoff] read ${when} failed (backstop retries): ${e.message}`); });
       check('on subscribe');
       clearTimeout(settle);
@@ -667,12 +670,15 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
     }
     const sid = callerSessionId();
     if (sid) await supersede(sid, target);
-    // The id is chosen here so the drive's channel is joining before the agent can answer.
+    // The id is chosen here so the drive's channel is joining before the agent can answer. The channel can be up
+    // before the insert lands, so its reads wait for the row.
     const id = randomUUID();
-    watchDrive(id);
+    let inserted!: () => void;
+    watchDrive(id, { inserted: new Promise<void>((done) => { inserted = done; }) });
     const { data, error } = await getClient().from('handoffs').insert({ id, target, app: a.app || null, driver: 'session',
       note: (a.note || 'Driven by a session').slice(0, 300), session: sid || null, requested: !!a.requested }).select('id').single();
     if (error) { dropDrive(id); throw new Error(`could not open the screen: ${error.message}`); }
+    inserted();
     let r;
     try {
       r = await within((sig) => driveStep(data.id, (x) => x.status !== 'new', sig), 'open', target);
