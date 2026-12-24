@@ -145,6 +145,23 @@ async function frontPid(): Promise<number | null> {
   return m ? Number(m[1]) : null;
 }
 
+/** The name of the app in front, which for an ordinary app is the owner name `hands windows` lists. */
+async function frontName(): Promise<string | null> {
+  const asn = (await run('/usr/bin/lsappinfo', ['front']).catch(() => ({ stdout: '' }))).stdout.trim();
+  if (!asn) return null;
+  const { stdout } = await run('/usr/bin/lsappinfo', ['info', '-only', 'name', asn]).catch(() => ({ stdout: '' }));
+  return appNameIn(stdout);
+}
+/** The app name in `lsappinfo info -only name`'s answer, which opens `"Messages" ASN:0x0-0x3b03b: `. */
+export const appNameIn = (info: string): string | null => /^\s*"(.*?)" ASN:/.exec(info)?.[1] ?? null;
+
+/** The app's window when the app is already in front with one on screen, so there is nothing to raise; null
+ *  otherwise. An app with a menu or popover open answers no Apple Events until it closes, so asking it to
+ *  `activate` before every step held each step 10 s for an app that was in front all along. */
+export async function alreadyUp<W>(app: string, d: { front(): Promise<string | null>; window(): Promise<W | null> }): Promise<W | null> {
+  return (await d.front()) === app ? d.window() : null;
+}
+
 // AN APP AT A PASSWORD PROMPT KEEPS THE FRONT. While the app in front holds secure keyboard input (Terminal
 // at a `sudo` Password: prompt turns it on by itself), macOS refuses every activation a background process
 // asks for: `hands activate` (Accessibility's frontmost), NSRunningApplication.activate and AppleScript's
@@ -251,6 +268,9 @@ function macWindow(fixedApp?: string): Screen {
       console.log(`[handoff] ${h.id}: ${app} has quit since it was shown; left quit, showing the main display`);
       return null;
     }
+    const up = await alreadyUp(app, { front: frontName,
+      window: async () => { try { return JSON.parse(await hands(['window', app])) as Rect; } catch { return null; } } });
+    if (up) return up;
     try {
       // `reopen` is what a click on the Dock icon sends: an app running with every window closed (Messages,
       // which stays running after its window is closed) opens its main window, and one that already has a

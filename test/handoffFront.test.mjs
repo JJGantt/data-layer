@@ -3,7 +3,7 @@
 // be raised refuses the step, and a Chrome with no window on screen is given one.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { raiseToFront, chromeWindow } from '../dist/handoffAgent.js';
+import { raiseToFront, chromeWindow, alreadyUp, appNameIn } from '../dist/handoffAgent.js';
 
 /** A Mac whose front app is `front`; `refuse` is how many raises are ignored (an app at a password prompt). */
 function mac({ front = 100, refuse = 0, unstickWorks = true } = {}) {
@@ -60,4 +60,19 @@ test('a Chrome that shows no window even after the reopen falls back to the main
   assert.equal(w, null);
   assert.equal(reopened, 1);
   assert.equal(finds, 7);
+});
+
+test('the front app is named from what lsappinfo answers', () => {
+  assert.equal(appNameIn('"Messages" ASN:0x0-0x3b03b: (in front) \n    bundleID=[ NULL ] \n'), 'Messages');
+  assert.equal(appNameIn('"Google Chrome" ASN:0x0-0x1: '), 'Google Chrome');
+  assert.equal(appNameIn(''), null);
+});
+
+test('an app already in front with a window is not raised again; any other is', async () => {
+  const win = { x: 0, y: 0, w: 10, h: 10 };
+  const up = (front, window) => alreadyUp('Messages', { front: async () => front, window: async () => window });
+  assert.equal(await up('Messages', win), win);
+  assert.equal(await up('Messages', null), null, 'in front with every window closed: reopened');
+  assert.equal(await up('Finder', win), null, 'behind another app');
+  assert.equal(await up(null, win), null, 'the front app could not be read');
 });
