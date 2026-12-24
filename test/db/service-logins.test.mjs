@@ -105,9 +105,32 @@ describe('service logins', () => {
       /row-level security/);
   }));
 
+  // The rented Mac (00379). Frames read some of these tables by their own policies, so it is not in WRITES.
+  const LIST = "insert into frame_date_lists (mmdd, source, data, fetched_at) values ('02-30', 't', '{}', now()) " +
+    'on conflict (mmdd, source) do update set data = excluded.data';
+  test("the rented Mac writes the frame's tables, and no other login does by its policies", () => withRollback(async (c) => {
+    assert.equal((await as(c, svc('frame-mac'), LIST)).rowCount, 1);
+    for (const claims of Object.values(OUTSIDERS)) {
+      await assert.rejects(as(c, claims, LIST), /row-level security|permission denied/);
+    }
+  }));
+  test('the rented Mac beats only its own presence row', () => withRollback(async (c) => {
+    const beat = (w) => `insert into worker_presence (worker, last_seen) values ('${w}', now()) ` +
+      'on conflict (worker) do update set last_seen = excluded.last_seen';
+    assert.equal((await as(c, svc('frame-mac'), beat('frame-holiday-requests'))).rowCount, 1);
+    await assert.rejects(as(c, svc('frame-mac'), beat('fly')), /row-level security/);
+  }));
+  test('the rented Mac stores files in the frame bucket alone', () => withRollback(async (c) => {
+    const put = (b) => `insert into storage.objects (bucket_id, name) values ('${b}', 't.jpg')`;
+    await c.query("insert into storage.buckets (id, name) values ('non-local-frame', 'non-local-frame'), ('voice-clips', 'voice-clips') on conflict do nothing");
+    assert.equal((await as(c, svc('frame-mac'), put('non-local-frame'))).rowCount, 1);
+    await assert.rejects(as(c, svc('frame-mac'), put('voice-clips')), /row-level security/);
+  }));
+
   test('a service reaches none of the life data', () => withRollback(async (c) => {
     for (const t of ['list_items', 'voice_requests', 'desk_commands', 'door_commands', 'hub_sessions']) {
       await assert.rejects(as(c, svc('surf'), `select 1 from ${t}`), /permission denied/, t);
+      await assert.rejects(as(c, svc('frame-mac'), `select 1 from ${t}`), /permission denied/, t);
     }
   }));
 });

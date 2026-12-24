@@ -1140,3 +1140,4 @@ lasts an hour, so a long-running service refreshes it. To cut a service off, del
 | petlibro-mcp collector and MCP (Pi, Mac) | `feeder` | `feeder_commands` (read, claim; never insert), `feeder_feeds`, its own `device_status` row |
 | litter-robot watcher (Fly `litter-robot-watcher`) | `litter` | `litter_events`, the robot's own `device_status` row (`LR4…`) |
 | nutrition-track server (Fly `nutrition-track`) | `nutrition` | its own `gnl_*` tables |
+| non-local-frame's photo watcher and holiday picture maker on the rented Mac | `frame-mac` | the `frame_*` tables 00379 lists, its own `worker_presence` row, the `non-local-frame` bucket |
