@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { phoneAccounted, inputsLost } from '../dist/screenAgent.js';
+import { phoneAccounted, inputsLost, linkDropped } from '../dist/screenAgent.js';
 
 test('a failed share is counted only when the phone reported a freeze or leaving', () => {
   assert.equal(phoneAccounted({ why: 'no picture', frozen_ms: 13000 }), "the phone's page was frozen 13s");
   assert.equal(phoneAccounted({ why: 'closed', secs: 2, frozen_ms: null }), 'the phone left before it connected (closed)');
   assert.equal(phoneAccounted({ why: 'hidden', frozen_ms: null }), 'the phone left before it connected (hidden)');
   assert.equal(phoneAccounted({ why: 'recording', frozen_ms: null }), 'the phone left before it connected (recording)');
+  assert.equal(phoneAccounted({ why: 'disconnected', first_picture_ms: 2700 }), 'the connection dropped and the phone reconnected');
+  assert.equal(phoneAccounted({ why: 'closed', first_picture_ms: 2721, frozen_ms: null }), '');   // it did connect
   assert.equal(phoneAccounted({ why: 'no picture', frozen_ms: null }), '');
   assert.equal(phoneAccounted({ why: 'no picture' }), '');
   assert.equal(phoneAccounted({ frozen_ms: 'x' }), '');
@@ -22,4 +24,10 @@ test('input the phone sent that the Mac never received is lost; a report without
   assert.equal(inputsLost({ why: 'closed' }, 0), '');
   assert.equal(inputsLost(null, 0), '');
   assert.equal(inputsLost({ inputs_sent: 3 }, undefined), '');
+});
+
+test('only a drop the phone saw and replaced counts its lost taps instead of raising them', () => {
+  assert.equal(linkDropped({ why: 'disconnected' }), true);
+  assert.equal(linkDropped({ why: 'closed' }), false);
+  assert.equal(linkDropped(null), false);
 });

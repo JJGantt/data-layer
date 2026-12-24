@@ -42,9 +42,13 @@ const NORMAL = new Set(['bye', 'stopped', 'disconnected', 'closed']);
 export const PHONE_REPORT_WAIT_MS = 180_000;
 /** Why the phone's own report accounts for a `failed` end, or '' when it does not. */
 export function phoneAccounted(stats: unknown): string {
-  const s = (stats || {}) as { frozen_ms?: unknown; why?: unknown };
+  const s = (stats || {}) as { frozen_ms?: unknown; why?: unknown; first_picture_ms?: unknown };
   const f = Number(s.frozen_ms);
   if (Number.isFinite(f) && f > 0) return `the phone's page was frozen ${Math.round(f / 1000)}s`;
+  // It was showing and the link died (the phone changing networks): the phone saw it and opened a new share.
+  if (s.why === 'disconnected') return 'the connection dropped and the phone reconnected';
+  // One that had shown a picture did connect: its `bye` was lost with the link, which the phone did not see.
+  if (s.first_picture_ms != null) return '';
   if (s.why === 'closed' || s.why === 'hidden' || s.why === 'recording') return `the phone left before it connected (${s.why})`;
   return '';
 }
@@ -60,13 +64,18 @@ export function inputsLost(phone: unknown, macInputs: unknown): string {
   return `${sent - got} of ${sent} inputs the phone sent never reached the Mac`;
 }
 
+/** Whether the phone saw the connection drop and replaced the share itself. Taps sent in the seconds before
+ *  it could see that are lost with the connection, so they are counted rather than raised. */
+export const linkDropped = (phone: unknown): boolean => (phone as { why?: unknown } | null)?.why === 'disconnected';
+
 /** Once the phone's report has had time to come: a `failed` end it does not account for is an error, and
  *  so is input that was sent and never arrived, however the share ended. */
 async function checkEnd(id: string, end: string, failed: boolean, macInputs: unknown): Promise<void> {
   const { data, error } = await getClient().from('screen_shares').select('phone_stats').eq('id', id).maybeSingle();
   if (error) console.error(`[screen] could not read the phone's report on ${id}: ${error.message}`);
   const lost = inputsLost(data?.phone_stats, macInputs);
-  if (lost) console.error(`[screen] ${id}: ${lost}`);
+  if (lost && linkDropped(data?.phone_stats)) console.warn(`[screen] ${id}: ${lost}: the connection dropped and the phone reconnected`);
+  else if (lost) console.error(`[screen] ${id}: ${lost}`);
   if (!failed) return;
   const why = phoneAccounted(data?.phone_stats);
   if (why) console.warn(`[screen] ${id}: share ended: ${end}: ${why}`);
