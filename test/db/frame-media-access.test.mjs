@@ -44,7 +44,11 @@ describe('frame_media access', () => {
 
   test('a frame cannot write', () => withRollback(async (c) => {
     await seed(c);
-    await assert.rejects(
-      as(c, 'authenticated', frame, "update frame_media set status = 'failed'"), /permission denied/);
+    // Signed-in users hold the table grant the rented Mac's login needs (00379), so the policies refuse a frame:
+    // an update reaches no row, even one it can read, and an insert is an error.
+    assert.equal((await as(c, 'authenticated', frame, "update frame_media set status = 'failed'")).rowCount, 0);
+    await assert.rejects(as(c, 'authenticated', frame,
+      "insert into frame_media (attachment_guid, message_guid, sent_at, claimed_by) values ('x', 'm', now(), 't')"), /row-level security/);
+    await assert.rejects(as(c, 'authenticated', frame, 'delete from frame_media'), /permission denied/);
   }));
 });

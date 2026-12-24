@@ -106,7 +106,7 @@ describe('service logins', () => {
   }));
 
   // The rented Mac (00379). Frames read some of these tables by their own policies, so it is not in WRITES.
-  const LIST = "insert into frame_date_lists (mmdd, source, data, fetched_at) values ('02-30', 't', '{}', now()) " +
+  const LIST = "insert into frame_date_lists (mmdd, source, data, fetched_at) values ('02-30', 'works', '{}', now()) " +
     'on conflict (mmdd, source) do update set data = excluded.data';
   test("the rented Mac writes the frame's tables, and no other login does by its policies", () => withRollback(async (c) => {
     assert.equal((await as(c, svc('frame-mac'), LIST)).rowCount, 1);
