@@ -135,6 +135,17 @@ async function mainChromePid(): Promise<number | null> {
   return null;
 }
 
+/** The address of the page in front in his Chrome, asked of that process by pid: a script that names the app
+ *  "Google Chrome" may be answered by the other one, which has no such window. */
+export async function chromeAddress(d = {
+  pid: mainChromePid,
+  script: async (js: string) => (await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 10_000 })).stdout,
+}): Promise<string | null> {
+  const pid = await d.pid();
+  if (!pid) throw new Error('his Chrome is not running');
+  return (await d.script(`Application(${pid}).windows[0].activeTab.url()`)).trim() || null;
+}
+
 /** The pid of the app in front, as LaunchServices has it. */
 async function frontPid(): Promise<number | null> {
   // `info front` in one call answers nothing when its output is not a terminal; the app's ASN is asked first.
@@ -801,11 +812,7 @@ function lookAt(h: Ask): Look {
         const { result } = await cdp<any>('Runtime.evaluate', { returnByValue: true, expression: 'location.href' });
         return String(result?.value || '') || null;
       }
-      if (h.target === 'mac-chrome') {
-        const { stdout } = await run('/usr/bin/osascript', ['-e', 'tell application "Google Chrome" to get URL of active tab of front window'], { timeout: 10_000 });
-        return stdout.trim() || null;
-      }
-      return null;
+      return h.target === 'mac-chrome' ? chromeAddress() : null;
     },
     async shot() {
       if (h.target.startsWith('mac-')) {

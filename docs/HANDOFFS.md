@@ -206,7 +206,7 @@ The differences from `request_handoff`:
   the OUTCOME it named, not by each step he takes. `request_handoff` requires `done_when` (the end state as
   it shows on screen) and takes `done_url` (part of the address the page reaches). Each time his input on an
   open ask (tap screen or live share) goes quiet for 5 s, the agent checks that outcome itself
-  (`src/handoffOutcome.ts` `pauseVerdict`): the page address against `done_url` with no model (pi-browser
+  (`src/handoffOutcome.ts` `pauseVerdict`): the page address (his own Chrome's, read by pid: `chromeAddress`) against `done_url` with no model (pi-browser
   over CDP, mac-chrome through `osascript`), else a screenshot judged against `done_when` by `claude -p
   --model haiku` on the subscription, with no CLAUDE.md, settings or MCP servers loaded (about 5k tokens and
   3 s a verdict). Only a reached outcome sends the session its `[Handoff <id>]` message (`activityMessage`,

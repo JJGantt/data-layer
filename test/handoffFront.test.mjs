@@ -3,7 +3,7 @@
 // be raised refuses the step, and a Chrome with no window on screen is given one.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { raiseToFront, chromeWindow, alreadyUp, appNameIn } from '../dist/handoffAgent.js';
+import { raiseToFront, chromeWindow, alreadyUp, appNameIn, chromeAddress } from '../dist/handoffAgent.js';
 
 /** A Mac whose front app is `front`; `refuse` is how many raises are ignored (an app at a password prompt). */
 function mac({ front = 100, refuse = 0, unstickWorks = true } = {}) {
@@ -75,4 +75,17 @@ test('an app already in front with a window is not raised again; any other is', 
   assert.equal(await up('Messages', null), null, 'in front with every window closed: reopened');
   assert.equal(await up('Finder', win), null, 'behind another app');
   assert.equal(await up(null, win), null, 'the front app could not be read');
+});
+
+test('the page address is asked of his own Chrome by pid, never of whichever answers to its name', async () => {
+  const asked = [];
+  const script = async (js) => { asked.push(js); return 'https://www.walmart.com/cart\n'; };
+  assert.equal(await chromeAddress({ pid: async () => 22508, script }), 'https://www.walmart.com/cart');
+  assert.match(asked[0], /Application\(22508\)/);
+  assert.doesNotMatch(asked[0], /Google Chrome/);
+});
+
+test('with his Chrome not running the address is an error, and no script starts one', async () => {
+  const script = async () => assert.fail('a script ran');
+  await assert.rejects(chromeAddress({ pid: async () => null, script }), /not running/);
 });
