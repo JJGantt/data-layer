@@ -41,15 +41,20 @@ const NORMAL = new Set(['bye', 'stopped', 'disconnected', 'closed']);
  */
 export const PHONE_REPORT_WAIT_MS = 180_000;
 /** Why the phone's own report accounts for a `failed` end, or '' when it does not. */
-export function phoneAccounted(stats: unknown): string {
-  const s = (stats || {}) as { frozen_ms?: unknown; why?: unknown; first_picture_ms?: unknown };
+export function phoneAccounted(stats: unknown, macInputs?: unknown): string {
+  const s = (stats || {}) as { frozen_ms?: unknown; why?: unknown; first_picture_ms?: unknown; inputs_sent?: unknown };
   const f = Number(s.frozen_ms);
   if (Number.isFinite(f) && f > 0) return `the phone's page was frozen ${Math.round(f / 1000)}s`;
   // It was showing and the link died (the phone changing networks): the phone saw it and opened a new share.
   if (s.why === 'disconnected') return 'the connection dropped and the phone reconnected';
-  // One that had shown a picture did connect: its `bye` was lost with the link, which the phone did not see.
-  if (s.first_picture_ms != null) return '';
-  if (s.why === 'closed' || s.why === 'hidden' || s.why === 'recording') return `the phone left before it connected (${s.why})`;
+  const left = s.why === 'closed' || s.why === 'hidden' || s.why === 'recording';
+  // One that had shown a picture did connect, and its `bye` was lost. With every input it sent received,
+  // that is all that was; otherwise the link had died without the phone seeing it, which is a fault.
+  if (s.first_picture_ms != null) {
+    const all = typeof s.inputs_sent === 'number' && typeof macInputs === 'number' && s.inputs_sent <= macInputs;
+    return left && all ? `the phone left (${s.why}) and its bye was lost` : '';
+  }
+  if (left) return `the phone left before it connected (${s.why})`;
   return '';
 }
 
@@ -77,7 +82,7 @@ async function checkEnd(id: string, end: string, failed: boolean, macInputs: unk
   if (lost && linkDropped(data?.phone_stats)) console.warn(`[screen] ${id}: ${lost}: the connection dropped and the phone reconnected`);
   else if (lost) console.error(`[screen] ${id}: ${lost}`);
   if (!failed) return;
-  const why = phoneAccounted(data?.phone_stats);
+  const why = phoneAccounted(data?.phone_stats, macInputs);
   if (why) console.warn(`[screen] ${id}: share ended: ${end}: ${why}`);
   else console.error(`[screen] ${id}: share ended: ${end}`);
 }

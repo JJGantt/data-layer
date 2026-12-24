@@ -9,6 +9,11 @@ test('a failed share is counted only when the phone reported a freeze or leaving
   assert.equal(phoneAccounted({ why: 'recording', frozen_ms: null }), 'the phone left before it connected (recording)');
   assert.equal(phoneAccounted({ why: 'disconnected', first_picture_ms: 2700 }), 'the connection dropped and the phone reconnected');
   assert.equal(phoneAccounted({ why: 'closed', first_picture_ms: 2721, frozen_ms: null }), '');   // it did connect
+  const shown = { why: 'closed', first_picture_ms: 2299, frozen_ms: null, inputs_sent: 21 };
+  assert.equal(phoneAccounted(shown, 21), 'the phone left (closed) and its bye was lost');
+  assert.equal(phoneAccounted(shown, 5), '');           // the link was dead under his taps
+  assert.equal(phoneAccounted(shown, undefined), '');
+  assert.equal(phoneAccounted({ ...shown, why: 'no picture' }, 21), '');
   assert.equal(phoneAccounted({ why: 'no picture', frozen_ms: null }), '');
   assert.equal(phoneAccounted({ why: 'no picture' }), '');
   assert.equal(phoneAccounted({ frozen_ms: 'x' }), '');
