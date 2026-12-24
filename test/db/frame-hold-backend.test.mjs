@@ -142,7 +142,7 @@ describe('frame_display_hold: the end of every hold is the database', () => {
     assert.equal((await display(c)).expires_at.getTime(), kept);
   }));
 
-  test('a hold on another message, or after a swipe, gets a fresh end', () => withRollback(async (c) => {
+  test('a live hold is replaced by a new photo and never by a resume; one after a swipe gets a fresh end', () => withRollback(async (c) => {
     await clock(c);
     await photo(c, 'a', { ago: 30, box: null });
     await photo(c, 'b', { box: null });
@@ -150,7 +150,11 @@ describe('frame_display_hold: the end of every hold is the database', () => {
     await c.query('alter table frame_display disable trigger frame_display_zhold');
     await c.query(`update frame_display set expires_at = now() + interval '7 minutes'`);
     await c.query('alter table frame_display enable trigger frame_display_zhold');
+    const running = await display(c);
     await deviceWrite(c, 'b', 'resume');
+    assert.deepEqual(await display(c), running, 'a resume of another picture leaves the hold');
+    await deviceWrite(c, 'b', 'arrival');
+    assert.equal((await display(c)).guid, 'b');
     const fresh = await holdEnd(c, 600, 1800);
     assert.equal((await display(c)).expires_at.getTime(), fresh);
 
