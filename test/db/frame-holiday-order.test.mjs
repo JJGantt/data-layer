@@ -208,7 +208,7 @@ describe('frame_holiday_order', () => {
   }));
 });
 
-// frame_holiday_best (00391, docs/holidays.md § The best ones more often). The weave reads the real clock, so these
+// frame_holiday_best (00392, docs/holidays.md § The best ones more often). The weave reads the real clock, so these
 // go through the real triggers rather than an order made for a chosen moment.
 describe('frame_holiday_best', () => {
   const N = 60, BEST = ['v3', 'v11', 'v19', 'v27', 'v35', 'v43', 'v51', 'v59'];
