@@ -200,16 +200,15 @@ describe('frame_hold_until', () => {
     await ver('july2', '07-04');
     assert.equal(await until(c), await holdEnd(c, 600, 600));
 
-    // No fake date: today in New York.
+    // No fake date: today in New York, which may be one of the holidays above.
+    await c.query('delete from frame_holiday_media');
     await clock(c, { hold: 600, slot: 1800, holiday: 600 });
     const { rows } = await c.query(`select case when to_char(d, 'MM-DD') = '12-25' then 'Christmas'
                                        else to_char(d, 'MM-DD') end as name
                                      from (select (now() at time zone 'America/New_York')::date as d) x`);
-    if (rows[0].name !== '07-04') {
-      assert.equal(await until(c), await holdEnd(c, 600, 1800));
-      await ver('today', rows[0].name);
-      assert.equal(await until(c), await holdEnd(c, 600, 600));
-    }
+    assert.equal(await until(c), await holdEnd(c, 600, 1800));
+    await ver('today', rows[0].name);
+    assert.equal(await until(c), await holdEnd(c, 600, 600));
   }));
 
   test('the arrival hold may be 60 s to 24 h', () => withRollback(async (c) => {
