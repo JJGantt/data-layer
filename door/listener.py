@@ -34,6 +34,7 @@ MACHINE = os.environ.get("OPS_MACHINE") or ("mac" if os.uname().sysname == "Darw
 # battery, or this machine's Bluetooth is not working.
 SILENT_S = 300
 BEAT_S = 60
+SLEPT_S = 2   # more sleep than this between two looks is a sleep; less is clock adjustment
 
 log = logging.getLogger("door")
 STATUS = {0: "locked", 1: "unlocked", 4: "jammed", 5: "jammed"}
@@ -77,9 +78,15 @@ def report(s, raw_hex):
         return json.load(r)
 
 
-def silence(gap, scan_age, others_gap):
+def slept():
+    """Seconds this machine has spent asleep since boot. time.monotonic() stops during sleep on both systems;
+    CLOCK_BOOTTIME (Linux) and CLOCK_MONOTONIC (macOS) do not."""
+    return time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)) - time.monotonic()
+
+
+def silence(gap, scan_age, others_gap, awake):
     """What a lock unheard for `gap` s means, to a scan running `scan_age` s whose last advert from any
-    device was `others_gap` s ago: (state, restart).
+    device was `others_gap` s ago, on a machine awake without a break for `awake` s: (state, restart).
 
     state: None, the lock is heard; "deaf", nothing at all is heard, so the radio, the grant or the scan is
     broken; "away", other devices are heard and the lock is not, so it is out of range (the Mac taken out of
@@ -87,13 +94,17 @@ def silence(gap, scan_age, others_gap):
     Only a scan started since the lock was last heard is judged, once it has run BEAT_S: a CoreBluetooth scan
     can come back from a sleep or hibernation deaf, and a new one hears the lock within seconds. So a scan is
     restarted once it has itself run SILENT_S without the lock, at most every SILENT_S while that lasts.
+    Hearing nothing counts as deaf only over BEAT_S awake without a break: a sleeping Mac wakes for seconds at
+    a time and its scan hears nothing in them, and the monotonic clock joins those wakes into one silence.
     On BlueZ the scan's Pattern lets only the lock through, so the Pi, which never moves, is never "away"."""
     if gap <= SILENT_S:
         return None, False
     restart = scan_age > SILENT_S
     if scan_age > gap or scan_age < BEAT_S:
         return "unknown", restart
-    return ("away" if others_gap <= BEAT_S else "deaf"), restart
+    if others_gap <= BEAT_S:
+        return "away", restart
+    return ("deaf" if awake >= BEAT_S else "unknown"), restart
 
 
 async def listen(q, last):
@@ -115,15 +126,19 @@ async def listen(q, last):
     # fanless Pi past 80°C. The lock is the one device this needs. CoreBluetooth ignores the argument.
     async with BleakScanner(cb, bluez={"filters": {"Pattern": LOCK_MAC.upper()}}):
         log.info("listening for %s", LOCK_MAC)
-        started = time.monotonic()
+        started = awake_since = time.monotonic()
+        asleep = slept()
         while True:
             try:
                 m = await asyncio.wait_for(q.get(), timeout=BEAT_S)
             except asyncio.TimeoutError:
                 m = None
             now = time.monotonic()
+            if slept() - asleep > SLEPT_S:
+                awake_since = now
+            asleep = slept()
             gap = now - last["heard"]
-            state, restart = silence(gap, now - started, now - last["any"])
+            state, restart = silence(gap, now - started, now - last["any"], now - awake_since)
             if state == "unknown":
                 state = last["lost"]   # what the scan before this one found, until this one is judged
             elif state != last["lost"]:

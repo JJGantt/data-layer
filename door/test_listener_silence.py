@@ -1,6 +1,7 @@
 """What the listener makes of a silent lock (deaf, or out of range), when it restarts its own Bluetooth
 scan, what its beat says meanwhile, and that an advert heard by the scan is reported."""
 import asyncio
+import itertools
 import os
 import sys
 import time
@@ -18,26 +19,34 @@ ADVERT = bytes.fromhex(listener.LOCK_MAC.replace(":", "")) + bytes([7, 0x80, 0x0
 
 class Silence(unittest.TestCase):
     def test_lock_heard_recently_does_nothing(self):
-        self.assertEqual(silence(5, 10_000, 1), (None, False))
-        self.assertEqual(silence(SILENT_S, 10_000, 1), (None, False))
+        self.assertEqual(silence(5, 10_000, 1, 10_000), (None, False))
+        self.assertEqual(silence(SILENT_S, 10_000, 1, 10_000), (None, False))
 
     def test_a_scan_that_once_heard_the_lock_is_restarted_before_it_is_judged(self):
         # Started before the Mac slept, silent since it woke, whatever else it hears.
-        self.assertEqual(silence(SILENT_S + 42, 10_000, 1), ("unknown", True))
-        self.assertEqual(silence(SILENT_S + 42, 10_000, 9_000), ("unknown", True))
+        self.assertEqual(silence(SILENT_S + 42, 10_000, 1, 10_000), ("unknown", True))
+        self.assertEqual(silence(SILENT_S + 42, 10_000, 9_000, 10_000), ("unknown", True))
 
     def test_a_fresh_scan_gets_time_to_hear_the_lock(self):
-        self.assertEqual(silence(SILENT_S + 30, 30, 1), ("unknown", False))
+        self.assertEqual(silence(SILENT_S + 30, 30, 1, 10_000), ("unknown", False))
 
     def test_a_fresh_scan_that_hears_nothing_at_all_is_deaf(self):
-        self.assertEqual(silence(SILENT_S + 60, 60, SILENT_S), ("deaf", False))
+        self.assertEqual(silence(SILENT_S + 60, 60, SILENT_S, 10_000), ("deaf", False))
 
     def test_a_fresh_scan_that_hears_only_other_devices_is_away(self):
-        self.assertEqual(silence(SILENT_S + 60, 60, 1), ("away", False))
+        self.assertEqual(silence(SILENT_S + 60, 60, 1, 10_000), ("away", False))
+
+    def test_hearing_nothing_since_a_sleep_is_not_judged_until_awake_a_while(self):
+        self.assertEqual(silence(5_000, 120, 120, 0), ("unknown", False))
+        self.assertEqual(silence(5_000, 120, 120, 59), ("unknown", False))
+        self.assertEqual(silence(5_000, 120, 120, 60), ("deaf", False))
+
+    def test_others_heard_right_after_a_sleep_is_away(self):
+        self.assertEqual(silence(5_000, 120, 1, 0), ("away", False))
 
     def test_the_scan_keeps_restarting_while_the_lock_stays_silent(self):
-        self.assertEqual(silence(5_000, SILENT_S + 1, 1), ("away", True))
-        self.assertEqual(silence(5_000, SILENT_S + 1, 5_000), ("deaf", True))
+        self.assertEqual(silence(5_000, SILENT_S + 1, 1, 10_000), ("away", True))
+        self.assertEqual(silence(5_000, SILENT_S + 1, 5_000, 10_000), ("deaf", True))
 
 
 class FakeScanner:
@@ -129,6 +138,21 @@ class Listen(unittest.TestCase):
         self.assertEqual([r.levelname for r in logs.records], ["WARNING"])
         self.assertIn("only after the Bluetooth scan was restarted", logs.output[0])
         self.assertTrue(all(b is None for b in beats) and beats)
+
+    def test_a_mac_asleep_but_for_short_wakes_while_away_reports_nothing_more(self):
+        # Every look finds the machine has slept since the one before.
+        naps = itertools.count(0, 900)
+        first = scanner(OTHER)
+        with self.assertLogs("door", "WARNING") as logs:
+            with mock.patch.object(listener, "slept", lambda: next(naps)):
+                self.run_scans(first, first, scanner(), scanner())
+        self.assertEqual([r.levelname for r in logs.records], ["WARNING"])
+        self.assertIn("out of range", logs.output[0])
+
+    def test_slept_does_not_count_time_awake(self):
+        before = listener.slept()
+        time.sleep(0.05)
+        self.assertLess(abs(listener.slept() - before), 0.02)
 
     def test_going_deaf_while_away_is_an_error(self):
         with self.assertLogs("door", "WARNING") as logs:

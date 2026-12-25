@@ -884,7 +884,9 @@ that has itself run `SILENT_S` (5 min) without hearing the lock is restarted, ev
 lasts, and a restarted scan is judged after a minute (`silence()`, `door/test_listener_silence.py`):
 
 - **It hears nothing at all**: deaf. Reported once as the error `no advertisement from the front door lock
-  for Ns`, and the heartbeat stops.
+  for Ns`, and the heartbeat stops. Judged only once the machine has been awake a minute without a break
+  (`slept()`): a sleeping Mac wakes for seconds at a time and hears nothing in them, and
+  `time.monotonic()`, which stops during sleep, would add those wakes up into one long silence.
 - **It hears other devices but not the lock**: out of range, which is the Mac taken out of the house (or a
   dead lock battery). One occurrence, `front door lock out of range`, and it keeps beating with
   `info: {out_of_range: true}`. The hub offers no door command to a listener whose beat says that
