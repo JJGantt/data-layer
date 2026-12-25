@@ -36,10 +36,13 @@ class Silence(unittest.TestCase):
     def test_a_fresh_scan_that_hears_only_other_devices_is_away(self):
         self.assertEqual(silence(SILENT_S + 60, 60, 1, 10_000), ("away", False))
 
-    def test_hearing_nothing_since_a_sleep_is_not_judged_until_awake_a_while(self):
+    def test_a_scan_that_slept_and_hears_nothing_is_replaced_once_awake_a_while_not_judged(self):
         self.assertEqual(silence(5_000, 120, 120, 0), ("unknown", False))
         self.assertEqual(silence(5_000, 120, 120, 59), ("unknown", False))
-        self.assertEqual(silence(5_000, 120, 120, 60), ("deaf", False))
+        self.assertEqual(silence(5_000, 120, 120, 60), ("unknown", True))
+
+    def test_a_scan_started_since_the_wake_that_hears_nothing_is_deaf(self):
+        self.assertEqual(silence(5_000, 60, 180, 60), ("deaf", False))
 
     def test_others_heard_right_after_a_sleep_is_away(self):
         self.assertEqual(silence(5_000, 120, 1, 0), ("away", False))
@@ -148,6 +151,23 @@ class Listen(unittest.TestCase):
                 self.run_scans(first, first, scanner(), scanner())
         self.assertEqual([r.levelname for r in logs.records], ["WARNING"])
         self.assertIn("out of range", logs.output[0])
+
+    def slept_once(self):
+        # The machine sleeps once, between the first scan's start and its first look.
+        naps = itertools.chain([0], itertools.repeat(900))
+        return mock.patch.object(listener, "slept", lambda: next(naps))
+
+    def test_a_scan_left_deaf_by_a_sleep_is_replaced_and_the_new_one_finds_the_lock_out_of_range(self):
+        with self.assertLogs("door", "WARNING") as logs, self.slept_once():
+            beats = self.run_scans(scanner(), scanner(OTHER))
+        self.assertEqual([r.levelname for r in logs.records], ["WARNING"])
+        self.assertIn("out of range", logs.output[0])
+        self.assertIn({"out_of_range": True}, beats)
+
+    def test_a_scan_still_deaf_after_it_was_replaced_since_the_sleep_is_an_error(self):
+        with self.assertLogs("door", "WARNING") as logs, self.slept_once():
+            self.run_scans(scanner(), scanner())
+        self.assertEqual([r.levelname for r in logs.records], ["ERROR"])
 
     def test_slept_does_not_count_time_awake(self):
         before = listener.slept()

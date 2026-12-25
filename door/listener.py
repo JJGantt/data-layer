@@ -94,8 +94,9 @@ def silence(gap, scan_age, others_gap, awake):
     Only a scan started since the lock was last heard is judged, once it has run BEAT_S: a CoreBluetooth scan
     can come back from a sleep or hibernation deaf, and a new one hears the lock within seconds. So a scan is
     restarted once it has itself run SILENT_S without the lock, at most every SILENT_S while that lasts.
-    Hearing nothing counts as deaf only over BEAT_S awake without a break: a sleeping Mac wakes for seconds at
-    a time and its scan hears nothing in them, and the monotonic clock joins those wakes into one silence.
+    Hearing nothing counts as deaf only in a scan that has run BEAT_S with no sleep in it: a sleeping Mac wakes
+    for seconds at a time and hears nothing in them, and a scan carried through a sleep can stay deaf after it.
+    Such a scan is replaced once the machine has been awake BEAT_S, and the new one is judged.
     On BlueZ the scan's Pattern lets only the lock through, so the Pi, which never moves, is never "away"."""
     if gap <= SILENT_S:
         return None, False
@@ -104,7 +105,9 @@ def silence(gap, scan_age, others_gap, awake):
         return "unknown", restart
     if others_gap <= BEAT_S:
         return "away", restart
-    return ("deaf" if awake >= BEAT_S else "unknown"), restart
+    if awake < scan_age:
+        return "unknown", restart or awake >= BEAT_S
+    return "deaf", restart
 
 
 async def listen(q, last):
