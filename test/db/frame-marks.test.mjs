@@ -1,0 +1,71 @@
+// How long an interaction holds a picture (migrations 00381 to 00393, non-local-frame docs/software.md § What is live,
+// rules 4 and 5): a stroke, a reaction or a thread tapback holds it its own time after itself, a new photo's own hold is
+// never shortened or started over by one, and one taken back takes back the time it added.
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { withRollback } from './db.mjs';
+
+const HOUR = 3600, HALF = 1800;
+
+// A new photo whose own hour began `ago` seconds before now, still held.
+async function newPhoto(c, ago) {
+  await c.query(`update frame_clock set arrival_hold_s = 3600, draw_hold_s = 1800, react_hold_s = 1800, text_hold_s = 1800,
+                   slot_s = 1200, fake_date = null where id`);
+  await c.query(`insert into frame_media (attachment_guid, message_guid, sent_at, claimed_by, claimed_at, status, storage_path)
+                 values ('p', 'post', now() - make_interval(secs => $1), 'test', now() - make_interval(secs => $1), 'ready', 'x.jpg')`, [ago]);
+  await c.query('delete from frame_display');
+  await c.query(`insert into frame_display (id, guid, kind, slot, updated_by) values (true, 'p', 'arrival', 1, gen_random_uuid())`);
+  await c.query(`select set_config('frame.mark', '1', true)`);
+  await c.query(`update frame_display set began_at = now() - make_interval(secs => $1),
+                   expires_at = frame_slot_ceil(now() + make_interval(secs => $2))`, [ago, HOUR - ago]);
+  await c.query(`select set_config('frame.mark', '', true)`);
+}
+const end = async (c) => (await c.query('select expires_at from frame_display')).rows[0].expires_at.getTime();
+const after = async (c, secs) =>
+  (await c.query('select frame_slot_ceil(now() + make_interval(secs => $1)) as t', [secs])).rows[0].t.getTime();
+
+const MARKS = {
+  stroke: [`insert into frame_strokes (attachment_guid, author, tool, color, size, points)
+              values ('p', gen_random_uuid(), 'crayon', '#ff0000', 0.01, '[]'::jsonb)`, 'delete from frame_strokes'],
+  reaction: [`insert into frame_reactions (attachment_guid, kind, x, y, author)
+                values ('p', 'heart', 0.5, 0.5, gen_random_uuid())`, 'delete from frame_reactions'],
+  tapback: [`insert into frame_messages (guid, sent_at, kind, reaction, post_guid, claimed_by)
+               values ('t', now(), 'reaction', 'love', 'post', 'test')`, `delete from frame_messages where guid = 't'`],
+};
+
+for (const [name, [make, undo]] of Object.entries(MARKS)) {
+  describe(`a ${name} on a new photo`, () => {
+    test('early in its hour changes nothing', () => withRollback(async (c) => {
+      await newPhoto(c, 600);
+      await c.query(make);
+      assert.equal(await end(c), await after(c, HOUR - 600));
+    }));
+
+    test('late in its hour keeps it up 30 minutes after itself, and taken back gives that back', () => withRollback(async (c) => {
+      await newPhoto(c, 3000);
+      await c.query(make);
+      assert.equal(await end(c), await after(c, HALF));
+      await c.query(undo);
+      // What is left is the photo's own hour, or one slot more when that is later (frame_unmark natural_end).
+      const { rows } = await c.query('select frame_slot_ceil(now() + make_interval(secs => p.slot_s / 2.0)) as t from frame_slot_pick(now()) p');
+      assert.equal(await end(c), Math.max(await after(c, HOUR - 3000), rows[0]?.t?.getTime() ?? 0));
+    }));
+  });
+}
+
+test('a stroke or a reaction on a picture of the rotation holds it 30 minutes', () => withRollback(async (c) => {
+  for (const name of ['stroke', 'reaction']) {
+    await c.query('savepoint s');
+    await newPhoto(c, 99999);
+    await c.query(`update frame_display set kind = 'swipe'`);
+    await c.query(MARKS[name][0]);
+    const d = (await c.query('select mark from frame_display')).rows[0];
+    assert.equal(d.mark, true, name);
+    // In holiday mode it ends at midnight Eastern at the latest.
+    const { rows } = await c.query(`select ((now() at time zone 'America/New_York')::date + 1)::timestamp at time zone 'America/New_York' as t,
+                                      (select p.holiday from frame_slot_pick(now()) p) as holiday`);
+    const want = await after(c, HALF);
+    assert.equal(await end(c), rows[0].holiday ? Math.min(want, rows[0].t.getTime()) : want, name);
+    await c.query('rollback to savepoint s');
+  }
+}));
