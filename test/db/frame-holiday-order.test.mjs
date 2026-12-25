@@ -207,3 +207,73 @@ describe('frame_holiday_order', () => {
     console.log(`400 versions, ${seq.length} entries in ${ms} ms`);
   }));
 });
+
+// frame_holiday_best (00391, docs/holidays.md § The best ones more often). The weave reads the real clock, so these
+// go through the real triggers rather than an order made for a chosen moment.
+describe('frame_holiday_best', () => {
+  const N = 60, BEST = ['v3', 'v11', 'v19', 'v27', 'v35', 'v43', 'v51', 'v59'];
+  async function christmas(c) {
+    await c.query('update frame_clock set holiday_slot_s = 60 where id');
+    await photos(c, N, true);
+    await c.query(`update frame_media set sent_at = now() - make_interval(days => 400 - substr(attachment_guid, 2)::int)
+                    where attachment_guid ~ '^p[0-9]+$'`);
+    await c.query('alter table frame_holiday_media disable trigger frame_holiday_order_insert');
+    for (let i = 0; i < N; i++) await version(c, `v${i}`, `p${i}`, style(`s${i % 7}`));
+    await c.query('alter table frame_holiday_media enable trigger frame_holiday_order_insert');
+    await c.query("select frame_holiday_reorder('Test')");
+  }
+  const row = async (c) => (await c.query("select * from frame_holiday_order where holiday = 'Test'")).rows[0];
+  const name = (c, guids) => c.query('insert into frame_holiday_best (guid) select unnest($1::text[])', [guids]);
+  const slotNow = async (c) =>
+    Number((await c.query('select floor(extract(epoch from clock_timestamp()) / 60)::bigint s')).rows[0].s);
+  // The entry in slot `s` (the one on screen when it was read), then what is to come. A minute may turn mid-test, so
+  // the same slot is read before and after a change.
+  const live = async (c, s) => {
+    const o = await row(c);
+    return o.guids.slice((s ?? await slotNow(c)) - Number(o.start_slot));
+  };
+  const share = (seq) => seq.filter((g) => BEST.includes(g)).length / seq.length;
+
+  test('about every other slot is a best one, evenly shared, and the others all still play', () =>
+    withRollback(async (c) => {
+      await christmas(c);
+      const s = await slotNow(c), before = await live(c, s);
+      await name(c, BEST);
+      const seq = await live(c, s), next = seq.slice(1, 241);
+      assert.equal(seq[0], before[0], 'the picture on screen stays');
+      assert.ok(share(next) > 0.4 && share(next) < 0.65, `share ${share(next)}`);
+      const times = BEST.map((b) => next.filter((g) => g === b).length);
+      assert.ok(Math.max(...times) <= 2 * Math.min(...times), `each: ${times}`);
+      assert.equal(new Set(next).size, N, 'every version still plays');
+      for (let i = 1; i < next.length; i++) assert.notEqual(next[i], next[i - 1], `back to back at ${i}`);
+    }));
+
+  test('a new version does not undo it, and gets its own turn', () => withRollback(async (c) => {
+    await christmas(c);
+    await name(c, BEST);
+    const s = await slotNow(c), up = (await live(c, s))[0];
+    await c.query(`insert into frame_media (attachment_guid, message_guid, sent_at, claimed_by, status, storage_path)
+                   values ('p99', 'p99', now(), 'test', 'ready', 'x.jpg')`);
+    await version(c, 'v99', 'p99', style('s2'));
+    const seq = await live(c, s), next = seq.slice(1, 141);
+    assert.equal(seq[0], up);
+    assert.ok(next.includes('v99'));
+    assert.ok(share(next) > 0.4 && share(next) < 0.65, `share ${share(next)}`);
+  }));
+
+  test('one no longer ready stops playing, and with none named the order is the ordinary one', () =>
+    withRollback(async (c) => {
+      await christmas(c);
+      await name(c, BEST);
+      await c.query("update frame_holiday_media set status = 'removed' where guid = 'v3'");
+      assert.ok(!(await live(c)).slice(1).includes('v3'));
+      await c.query('delete from frame_holiday_best');
+      const o = await row(c), from = o.round_starts[1] - 1;
+      assert.equal(new Set(o.guids.slice(from, from + N - 1)).size, N - 1, 'once each a round again');
+    }));
+
+  test('no signed-in user reads the list', () => withRollback(async (c) => {
+    await c.query('set local role authenticated');
+    await assert.rejects(c.query('select * from frame_holiday_best'), /permission denied/);
+  }));
+});
