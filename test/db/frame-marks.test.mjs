@@ -1,6 +1,6 @@
-// How long an interaction holds a picture (migrations 00381 to 00393, non-local-frame docs/software.md § What is live,
-// rules 4 and 5): a stroke, a reaction or a thread tapback holds it its own time after itself, a new photo's own hold is
-// never shortened or started over by one, and one taken back takes back the time it added.
+// How long an interaction holds a picture (migrations 00381 to 00394, non-local-frame docs/software.md § What is live,
+// rules 4 and 5): a stroke, a reaction or a thread tapback holds a new photo an hour after itself and a picture of the
+// rotation 30 minutes, a new photo's own hold is never shortened or started over by one, and one taken back takes back the time it added.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { withRollback } from './db.mjs';
@@ -9,7 +9,7 @@ const HOUR = 3600, HALF = 1800;
 
 // A new photo whose own hour began `ago` seconds before now, still held.
 async function newPhoto(c, ago) {
-  await c.query(`update frame_clock set arrival_hold_s = 3600, draw_hold_s = 1800, react_hold_s = 1800, text_hold_s = 1800,
+  await c.query(`update frame_clock set arrival_hold_s = 3600, draw_hold_s = 1800, react_hold_s = 1800, text_hold_s = 1800, live_mark_hold_s = 3600,
                    slot_s = 1200, fake_date = null where id`);
   await c.query(`insert into frame_media (attachment_guid, message_guid, sent_at, claimed_by, claimed_at, status, storage_path)
                  values ('p', 'post', now() - make_interval(secs => $1), 'test', now() - make_interval(secs => $1), 'ready', 'x.jpg')`, [ago]);
@@ -35,16 +35,16 @@ const MARKS = {
 
 for (const [name, [make, undo]] of Object.entries(MARKS)) {
   describe(`a ${name} on a new photo`, () => {
-    test('early in its hour changes nothing', () => withRollback(async (c) => {
-      await newPhoto(c, 600);
+    test('never shortens a longer hold', () => withRollback(async (c) => {
+      await newPhoto(c, -600);
       await c.query(make);
-      assert.equal(await end(c), await after(c, HOUR - 600));
+      assert.equal(await end(c), await after(c, HOUR + 600));
     }));
 
-    test('late in its hour keeps it up 30 minutes after itself, and taken back gives that back', () => withRollback(async (c) => {
+    test('keeps it up an hour after itself, and taken back gives that back', () => withRollback(async (c) => {
       await newPhoto(c, 3000);
       await c.query(make);
-      assert.equal(await end(c), await after(c, HALF));
+      assert.equal(await end(c), await after(c, HOUR));
       await c.query(undo);
       // What is left is the photo's own hour, or one slot more when that is later (frame_unmark natural_end).
       const { rows } = await c.query('select frame_slot_ceil(now() + make_interval(secs => p.slot_s / 2.0)) as t from frame_slot_pick(now()) p');
@@ -68,4 +68,10 @@ test('a stroke or a reaction on a picture of the rotation holds it 30 minutes', 
     assert.equal(await end(c), rows[0].holiday ? Math.min(want, rows[0].t.getTime()) : want, name);
     await c.query('rollback to savepoint s');
   }
+}));
+
+test('a text on a new photo keeps it up 30 minutes after itself', () => withRollback(async (c) => {
+  await newPhoto(c, 3000);
+  await c.query(`insert into frame_messages (guid, sent_at, kind, text, claimed_by) values ('x', now(), 'text', 'hi', 'test')`);
+  assert.equal(await end(c), await after(c, HALF));
 }));
