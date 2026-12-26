@@ -6,3 +6,27 @@
   `python3 roomba/fetch-cloud.py 10.0.0.15` there), let `pull-repos` rebuild data-layer (it needs
   `npm install` for the new `mqtt` dependency), restart data-http, and check `roomba status` answers
   with no fallback error. Then delete this item.
+
+- **`frame_shown_versions` runs close to its 8 s limit.** The function (00349, 00379) takes 6.1 s over 30 days of
+  `frame_shown_log` (33,657 rows), and the `authenticated` role's `statement_timeout` is 8 s: past it PostgREST answers
+  500 and the holiday worker's day plan skips its later dates until the next tick. It joins every log row to
+  `frame_holiday_media` and reads the large `casting` JSON once per log row. Grouping the log first takes 0.18 s and
+  returned the same 892 rows (compared with `except` both ways). It waits for Jared's go-ahead (incident #2644).
+  The migration, signature and grants unchanged:
+
+  ```sql
+  create or replace function public.frame_shown_versions(since timestamptz)
+  returns table (guid text, holiday text, idea text, occasion text, first_at timestamptz)
+  language sql stable security definer set search_path = public as $$
+    select m.guid::text, m.holiday, m.casting ->> 'idea', m.casting ->> 'occasion', s.first_at
+      from (select l.guid, min(l.at) as first_at
+              from public.frame_shown_log l
+             where l.at >= since
+               and l.device <> 'emulator' and l.device not like 'phone-%' and l.device not like 'app:%'
+             group by l.guid) s
+      join public.frame_holiday_media m on m.guid::text = s.guid
+     where coalesce(auth.jwt() ->> 'role', '') <> 'authenticated' or public.is_service('frame-mac')
+  $$;
+  ```
+
+  Then delete this item.
