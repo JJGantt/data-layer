@@ -19,6 +19,7 @@ import * as sessionTabs from './sessionTabs.js';
 import * as shopping from './shopping.js';
 import * as pantry from './pantry.js';
 import * as surf from './surf.js';
+import * as texts from './texts.js';
 import * as location from './location.js';
 import * as itemLocations from './itemLocations.js';
 import * as bedroomTv from './bedroomTv.js';
@@ -124,6 +125,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       from: { type: 'string', description: "Start of a range, local wall clock 'YYYY-MM-DDTHH:MM'. Give with `to`." },
       to: { type: 'string', description: "End of a range, local wall clock 'YYYY-MM-DDTHH:MM'." },
     } } },
+    { name: 'texts', description: "His TEXTS without the MacBook, which holds his Messages but is often asleep or offline: the iMessages the always-on rented Mac has received since 2026-12-26, and sending an iMessage from there. The `messages` tools (his full history, SMS, group sends, files) are the first choice when they answer; use this when they are missing or fail, or for a quick look at what came in. It has no SMS and nothing older, so say 'nothing kept here', never that no text came. Ops: `recent` (the latest conversations, each with its last message and its `thread`), `thread` (one conversation's messages, by `thread` exactly as `recent` printed it), `search` (messages containing `query`), `send` (`text` as an iMessage to `to`, a phone number or email, one person only; only when he asked for it to be sent, and with his wording). `send` answers once Messages has recorded it, or says it did not go: never call it again after 'may or may not have gone'.", inputSchema: { type: 'object', properties: { op: { type: 'string', enum: [...texts.OPS] }, thread: { type: 'string', description: 'thread: the conversation, exactly as recent printed it.' }, query: { type: 'string', description: 'search: text the message contains.' }, to: { type: 'string', description: "send: the person's phone number or email, never a name." }, text: { type: 'string', description: 'send: the message.' }, limit: { type: 'number', description: 'How many, default 30, at most 200.' } }, required: ['op'] } },
     { name: 'get_surf', description: "The surf forecast at Jared's break (Mayport Poles) from Surfline — rating, wave size, wind and swell at three-hour steps, when the forecast was captured, and the water temperature. Use this for surf there rather than web search: Surfline blocks bots, so the web does not have it.", inputSchema: { type: 'object' as const, properties: { days: { type: 'number', description: 'How many days ahead, 1-10. Omit for 2.' } } } },
     { name: 'set_height', description: 'Set or update height in inches.', inputSchema: { type: 'object' as const, properties: { height_in: { type: 'number', description: 'Height in inches (e.g. 72 for 6\'0").' } }, required: ['height_in'] } },
     { name: 'log_weight', description: 'Log a body weight entry. Appends to the weight log. ONLY call this with a weight the user EXPLICITLY stated as a number in their message. NEVER infer, estimate, guess, or fabricate a bodyweight, and NEVER back-fill multiple days from one request. If no explicit number was given — e.g. "log my weight" with no value, or a workout command like "add 10 rows body weight" (that is a SET of the Rows exercise, not a weigh-in) — do NOT call this tool; ask the user for the number instead.', inputSchema: { type: 'object' as const, properties: { weight_lbs: { type: 'number', description: 'Body weight in pounds — must be a value the user explicitly spoke.' }, date: { type: 'string', description: 'Date in YYYY-MM-DD format. Defaults to today.' } }, required: ['weight_lbs'] } },
@@ -276,6 +278,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (name === 'remove_item_location') {
       const gone = await itemLocations.remove(String(a.item ?? ''));
       return text(gone ? `Removed **${gone.item}** (was: ${gone.location}).` : `No saved item named "${a.item}". Saved: ${(await itemLocations.all()).map(r => r.item).join(', ') || 'none'}.`);
+    }
+    if (name === 'texts') {
+      const op = String(a.op || '') as texts.Op;
+      if (!texts.OPS.includes(op)) return text(`Unknown op ${op}.`);
+      return text(await texts.run(op, a as Record<string, any>));
     }
     if (name === 'get_surf') return text(await surf.surfReport(Number(a.days) || 2));
     if (name === 'get_health_data') return text(await appleHealth.getHealthData(a as any));

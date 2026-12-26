@@ -1,4 +1,4 @@
-// The rented Mac's session login (migration 00402). Its hosting company has admin on it, so these are written as
+// The rented Mac's session login (migration 00403). Its hosting company has admin on it, so these are written as
 // attacks: what the login may do, and everything beyond that being refused by the database itself.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
