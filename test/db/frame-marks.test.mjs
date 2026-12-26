@@ -75,3 +75,85 @@ test('a text on a new photo keeps it up 30 minutes after itself', () => withRoll
   await c.query(`insert into frame_messages (guid, sent_at, kind, text, claimed_by) values ('x', now(), 'text', 'hi', 'test')`);
   assert.equal(await end(c), await after(c, HALF));
 }));
+
+// Anyone's interaction with a new photo keeps it as sent to the end of its hold (00398).
+const display = async (c) => (await c.query(`select version, as_sent, pinned_until = expires_at as whole from frame_display`)).rows[0];
+const styled = (c) => c.query(`insert into frame_holiday_media (guid, source_guid, holiday, style, storage_path, portrait_path, status)
+  values ('pv', 'p', (select case when to_char(frame_day(now()), 'MM-DD') = '12-25' then 'Christmas' else to_char(frame_day(now()), 'MM-DD') end),
+          'realistic', 'v.jpg', 'vp.jpg', 'ready')`);
+// The hold, and the picture marked with it, made to end `secs` from now.
+async function runTo(c, secs) {
+  await c.query(`select set_config('frame.mark', '1', true)`);
+  await c.query(`update frame_display set expires_at = now() + make_interval(secs => $1),
+                   pinned_until = case when version is null then null else now() + make_interval(secs => $1) end`, [secs]);
+  await c.query(`select set_config('frame.mark', '', true)`);
+}
+const TEXT = `insert into frame_messages (guid, sent_at, kind, text, claimed_by) values ('x', now(), 'text', 'hi', 'test')`;
+
+describe('a new photo interacted with stays as sent', () => {
+  for (const name of ['stroke', 'reaction'])
+    test(`a ${name} holds the picture marked to the hold's end`, () => withRollback(async (c) => {
+      await newPhoto(c, -600);
+      await c.query(MARKS[name][0]);
+      assert.deepEqual(await display(c), { version: 'p', as_sent: false, whole: true });
+    }));
+
+  for (const [name, make] of [['tapback', MARKS.tapback[0]], ['text', TEXT]]) {
+    test(`a ${name} in the thread keeps it, even when the hold is already longer`, () => withRollback(async (c) => {
+      await newPhoto(c, 60);
+      await runTo(c, 2 * HOUR);
+      await c.query(make);
+      const d = await display(c);
+      assert.equal(d.as_sent, true);
+      assert.equal(d.version, null);
+      // The version coming in, and a device landing on the photo, leave it as sent.
+      await styled(c);
+      await c.query(`update frame_display set guid = 'p', kind = 'resume'`);
+      assert.equal((await display(c)).as_sent, true);
+    }));
+
+    test(`a ${name} after the version is up leaves the version up`, () => withRollback(async (c) => {
+      await newPhoto(c, 3000);
+      await styled(c);
+      await c.query(make);
+      assert.equal((await display(c)).as_sent, false);
+    }));
+
+    test(`a ${name} after a mark keeps the picture marked to the new end`, () => withRollback(async (c) => {
+      await newPhoto(c, 60);
+      await c.query(MARKS.stroke[0]);
+      await runTo(c, 300);
+      const was = await end(c);
+      await c.query(make);
+      const d = await display(c);
+      assert.ok(await end(c) > was, 'the hold ran on');
+      assert.deepEqual([d.version, d.whole], ['p', true]);
+    }));
+  }
+
+  test('taken back, nothing keeps it any more', () => withRollback(async (c) => {
+    await newPhoto(c, 60);
+    await c.query(MARKS.tapback[0]);
+    assert.equal((await display(c)).as_sent, true);
+    await c.query(MARKS.tapback[1]);
+    assert.equal((await display(c)).as_sent, false);
+  }));
+
+  test('one of two marks taken back, the other still keeps it', () => withRollback(async (c) => {
+    await newPhoto(c, 60);
+    await c.query(MARKS.stroke[0]);
+    await c.query(MARKS.reaction[0]);
+    await c.query(MARKS.stroke[1]);
+    assert.deepEqual(await display(c), { version: 'p', as_sent: false, whole: true });
+  }));
+
+  test('the next new photo starts afresh', () => withRollback(async (c) => {
+    await newPhoto(c, 60);
+    await c.query(MARKS.tapback[0]);
+    assert.equal((await display(c)).as_sent, true);
+    await c.query(`insert into frame_media (attachment_guid, message_guid, sent_at, claimed_by, claimed_at, status, storage_path)
+                   values ('q', 'post2', now(), 'test', now(), 'ready', 'q.jpg')`);
+    await c.query(`update frame_display set guid = 'q', kind = 'arrival'`);
+    assert.equal((await display(c)).as_sent, false);
+  }));
+});
