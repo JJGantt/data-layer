@@ -1146,3 +1146,4 @@ lasts an hour, so a long-running service refreshes it. To cut a service off, del
 | litter-robot watcher (Fly `litter-robot-watcher`) | `litter` | `litter_events`, the robot's own `device_status` row (`LR4…`) |
 | nutrition-track server (Fly `nutrition-track`) | `nutrition` | its own `gnl_*` tables |
 | non-local-frame's photo watcher and holiday picture maker on the rented Mac | `frame-mac` | the `frame_*` tables 00379 lists, its own `worker_presence` row, the `non-local-frame` bucket |
+| the session host on the rented Mac (voice-pipeline `rented-desk/`) | `rented-desk` | no table at all but `rented_desk_bell`: the `rented_desk_*` functions of 00402, which take and answer commands addressed to that machine and publish its own sessions, and adding (not reading) files in the `rented-desk` bucket. `app_settings.rented_desk` (`off`, `test`, `on`) is its switch, and a trigger on `desk_commands` refuses anything it may not be sent |
