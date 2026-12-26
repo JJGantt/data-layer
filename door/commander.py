@@ -15,7 +15,9 @@ door/fetch-lock-key.py. Without it this does nothing and says so once.
 
 Realtime can go deaf while looking connected, so a slow backstop (BACKSTOP_S) checks the outcome: every
 row inserted since its last pass that is older than GRACE_S and that realtime never delivered here is
-reported, whoever ended up claiming it. A row younger than GRACE_S is not judged, because realtime's
+reported, whoever ended up claiming it: as an error when the socket looked connected, and as an occurrence
+(WARNING) when it was known to be down, since a machine that was asleep or offline cannot be sent anything
+and another path carries the command. A row younger than GRACE_S is not judged, because realtime's
 normal delay can put the backstop's read ahead of the frame. Rows from before this process first heard
 realtime are not judged either: a machine that was off, or offline at boot, was never sent them. Unclaimed rows of the last RECENT_S
 seconds are also acted on, since the hub only waits briefly (CLAIM_MS) before the cloud.
@@ -72,6 +74,8 @@ class Commander:
         self.delivered = {}       # row id -> time.time() realtime delivered it
         self.reported = set()     # row ids already reported as missed
         self.refused = set()      # row ids already reported as not signed by the hub
+        self.heard_at = None      # when realtime last sent anything
+        self.down = []            # (from, to) of the times the socket was down, judged by the backstop
         self.checked_to = None    # rows inserted before this have been judged; None until realtime is first joined
 
     def load_key(self):
@@ -148,6 +152,9 @@ class Commander:
         row missed while the socket was down is still reported."""
         if self.checked_to is None:
             self.checked_to = time.time()
+        elif self.heard_at is not None:
+            self.down.append((self.heard_at, time.time()))
+        self.heard_at = time.time()
 
     async def backstop(self, session):
         url, h = _rest()
@@ -162,10 +169,14 @@ class Commander:
             at = datetime.fromisoformat(row["at"]).timestamp()
             if self.checked_to - 1 <= at <= judged_to and row["id"] not in self.delivered and row["id"] not in self.reported:
                 self.reported.add(row["id"])
-                log.error("backstop found door command %s that realtime never delivered", row["id"])
+                if any(a <= at <= b for a, b in self.down):
+                    log.warning("door command %s came while realtime was down", row["id"])
+                else:
+                    log.error("backstop found door command %s that realtime never delivered", row["id"])
             if not row.get("claimed_by") and now - at < RECENT_S:
                 await self.handle(session, row)
         self.checked_to = judged_to
+        self.down = [(a, b) for a, b in self.down if b >= judged_to - 1]
         for i in [i for i, t in self.delivered.items() if t < now - 3600]:
             del self.delivered[i]
         self.reported = {i for i in self.reported if i in {r["id"] for r in rows}}
@@ -218,6 +229,7 @@ class Commander:
                                 raise ConnectionError("realtime socket ERROR")
                             if msg.type != aiohttp.WSMsgType.TEXT:
                                 continue
+                            self.heard_at = time.time()
                             d = json.loads(msg.data)
                             if d.get("event") == "postgres_changes":
                                 rec = ((d.get("payload") or {}).get("data") or {}).get("record")

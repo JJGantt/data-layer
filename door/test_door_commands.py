@@ -157,15 +157,16 @@ class Backstop(unittest.TestCase):
             self.back(self.row(66, self.NOW + 20))
         self.assertEqual(len(logs.records), 1)
 
-    def test_a_row_missed_while_the_socket_was_down_is_reported_after_the_rejoin(self):
+    def test_a_row_from_while_the_socket_was_down_is_an_occurrence_and_one_after_the_rejoin_an_error(self):
         self.c.joined()
         self.now += 60
         self.back()
         self.now += 300
         self.c.joined()
         self.now += 60
-        with self.assertLogs("door.cmd", "ERROR"):
-            self.back(self.row(67, self.NOW + 200))
+        with self.assertLogs("door.cmd", "WARNING") as logs:
+            self.back(self.row(67, self.NOW + 200), self.row(70, self.NOW + 380))
+        self.assertEqual([(r.levelname, r.args[0]) for r in logs.records], [("WARNING", 67), ("ERROR", 70)])
 
     def test_a_delivered_row_is_not_reported(self):
         self.c.joined()
