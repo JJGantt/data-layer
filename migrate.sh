@@ -6,5 +6,6 @@
 # nothing this needs. Both the Mac and the Pi have the CLI authenticated and the project linked.
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
-echo y | supabase db push
-supabase migration list
+# --linked is explicit because newer CLIs push to a local database by default.
+echo y | supabase db push --linked
+supabase migration list --linked
