@@ -127,6 +127,36 @@ describe('service logins', () => {
     await assert.rejects(as(c, svc('frame-mac'), put('voice-clips')), /row-level security/);
   }));
 
+  // The rented Mac's texts (00402): it hands texts over and sends what is queued, and learns nothing else.
+  const TEXT = "insert into texts (guid, thread, is_from_me, sent_at, stored_by) values ('g', '+15550001', false, now(), 'm') on conflict (guid) do nothing";
+  const SEND = "insert into text_sends (to_handle, body) values ('+15550001', 'hi')";
+  test('the texts login adds a text, again without failing, and cannot read or change one', () => withRollback(async (c) => {
+    assert.equal((await as(c, svc('texts-mac'), TEXT)).rowCount, 1);
+    await c.query(TEXT);
+    assert.equal((await as(c, svc('texts-mac'), TEXT)).rowCount, 0);
+    for (const sql of ['select body from texts', "update texts set body = 'x'", 'delete from texts']) {
+      await assert.rejects(as(c, svc('texts-mac'), sql), /permission denied/, sql);
+    }
+  }));
+  test('the texts login claims and finishes a send, and cannot add, redirect or reword one', () => withRollback(async (c) => {
+    await c.query(SEND);
+    const claim = "update text_sends set claimed_by = 'mac-rented', status = 'sending' where claimed_by is null returning id";
+    assert.equal((await as(c, svc('texts-mac'), claim)).rowCount, 1);
+    for (const sql of [SEND, "update text_sends set to_handle = '+1999'", "update text_sends set body = 'x'", 'delete from text_sends']) {
+      await assert.rejects(as(c, svc('texts-mac'), sql), /permission denied/, sql);
+    }
+  }));
+  test('no other login reaches the texts or the sends', () => withRollback(async (c) => {
+    await c.query(TEXT); await c.query(SEND);
+    for (const claims of [...Object.values(OUTSIDERS), svc('frame-mac')]) {
+      await assert.rejects(as(c, claims, TEXT.replace("'g'", "'h'")), /row-level security|permission denied/);
+      await assert.rejects(as(c, claims, 'select body from texts'), /permission denied/);
+      assert.equal((await as(c, claims, 'select guid from texts')).rowCount, 0);
+      assert.equal((await as(c, claims, 'select 1 from text_sends')).rowCount, 0);
+      assert.equal((await as(c, claims, "update text_sends set status = 'sent'")).rowCount, 0);
+    }
+  }));
+
   test('a service reaches none of the life data', () => withRollback(async (c) => {
     for (const t of ['list_items', 'voice_requests', 'desk_commands', 'door_commands', 'hub_sessions']) {
       await assert.rejects(as(c, svc('surf'), `select 1 from ${t}`), /permission denied/, t);

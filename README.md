@@ -95,6 +95,7 @@ both call, which is why the MCP and the API can never disagree about what a writ
 | `homeRequests.ts` | reads only a machine at home can answer (table `home_requests`): any machine asks, the Pi answers, the Mac if the Pi does not |
 | `tvHome.ts` | the bedroom TV's home-network end (the Pi, the Mac as fallback): power over Wake-on-LAN and adb, remote keys over adb, and a wake before `open` / `launch` / `input` |
 | `realtime.ts` | `onInserts`, the reconnecting INSERT subscription the home jobs run on, with the fallback's deferred claim |
+| `texts.ts` | his texts without the MacBook (`texts`, tables `texts` and `text_sends`). § Texts through Supabase |
 | `helpers.ts` | ids, validation, and the clock — read it before using `now()` |
 | `client.ts` | the Supabase client and where its key comes from |
 
@@ -654,6 +655,22 @@ answers carry coordinates only and `[places]` logs an error.
 Lookups are cached by position (4 decimal places, about 11 m) in `place_names` for every machine. A cached
 miss is permanent, so after changing how `lookUp` works, delete the table's rows to re-ask Apple.
 
+## Texts through Supabase
+
+The `texts` tool reads and sends his iMessages while the MacBook is asleep or away. The rented Mac, always on and
+signed in to his Messages, runs messages-mcp's `texts.py` (its README § Texts through Supabase), which copies every
+message it receives into `texts` and sends what is added to `text_sends` (migration 00402). On that Mac the messages
+themselves are deleted once stored, so `texts` is where they are read.
+
+- **What is there**: the iMessages that Mac received, from 2026-12-26 on, his own sent ones included. No SMS (the
+  iPhone relays those to the MacBook only), nothing older, and an attachment's type and name but not the file. So a
+  text that is not there may still have come: the `messages` MCP on the MacBook has the full history.
+- **A send** is one row, heard over realtime, claimed in one write and sent once. `send` waits for the row's end. One
+  nobody claimed in 60 s is withdrawn, and the rented Mac does not send a row older than two minutes, so a text never
+  goes out after the caller was told it did not. `unconfirmed` means it may have gone.
+- **Only one address per send**, never a group: chatdb refuses some conversations for good, and only the Mac's own
+  history can say which group is which.
+
 ## YouTube
 
 `youtube` reaches his account two ways. The Data API (`youtubeApi.ts`) answers `subscriptions`, `liked`,
@@ -1146,3 +1163,4 @@ lasts an hour, so a long-running service refreshes it. To cut a service off, del
 | litter-robot watcher (Fly `litter-robot-watcher`) | `litter` | `litter_events`, the robot's own `device_status` row (`LR4…`) |
 | nutrition-track server (Fly `nutrition-track`) | `nutrition` | its own `gnl_*` tables |
 | non-local-frame's photo watcher and holiday picture maker on the rented Mac | `frame-mac` | the `frame_*` tables 00379 lists, its own `worker_presence` row, the `non-local-frame` bucket |
+| messages-mcp's `texts.py` on the rented Mac | `texts-mac` | adds rows to `texts` and reads back only their guids; reads `text_sends` and writes how each ended, and can neither queue a text nor change its words or its recipient (00402) |
