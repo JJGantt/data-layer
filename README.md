@@ -492,6 +492,11 @@ moment keeps it, and the tool says it is running but unconfirmed. A `handed to t
 <id>` verdict is followed to that command. Only when Fly fails too is the work dead-lettered, with a
 `console.error`.
 
+**The rented Mac** (`machine: 'rented'`, voice-pipeline `rented-desk/`) is outside that order: a session goes there only
+when it is named, for non-local-frame, while `app_settings.rented_desk` is `on` (`rentedRefuses`, `rentedVerdict`); anything
+else goes on to the Pi with the reason. Its sessions do not move to or from it, and `read_session` marks every line of their
+replies, since that Mac's hosting company could have written them. The database refuses the same things (migration 00403).
+
 A session whose machine is not answering moves rather than waits: `follow_up`, `resume_session` and
 `transfer_session` resume its mirrored conversation elsewhere (`resumeMirrored`), which first claims the
 source row as `transferred` — the same atomic write the responder's evacuate makes, so only one mover
