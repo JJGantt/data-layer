@@ -696,9 +696,7 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
       if (uerr || lerr) console.error(`[handoff] could not end unanswered drive ${data.id}: ${(uerr || lerr)!.message}`);
       throw e;
     }
-    // A refusal (inUseRefusal) is the guard working, not a fault: the session is told, nothing is reported.
-    if (r.status === 'failed' && String(r.error || '').startsWith('not opened:')) throw new ValidationError(String(r.error));
-    if (r.status === 'failed') throw new Error(`the screen could not be opened: ${r.error}`);
+    if (r.status === 'failed') throw openFailure(String(r.error || ''));
     return shot(data.id);
   }
   if (!a.id) throw new ValidationError('`id` is required: the handoff id that open returned');
@@ -757,4 +755,12 @@ export function screenLocked(ioregRoot: string): boolean {
  *  and it is counted as an occurrence so a run of them still shows. */
 export function failureIsError(why: string): boolean {
   return !why.includes(MAC_LOCKED);
+}
+
+/** What `open` throws for a drive the agent failed. A refusal (inUseRefusal) is the guard working and a locked Mac is
+ *  not a fault: both are a ValidationError, which the server counts as an occurrence. Anything else is an error. */
+export function openFailure(why: string): Error {
+  if (why.startsWith('not opened:')) return new ValidationError(why);
+  const said = `the screen could not be opened: ${why}`;
+  return failureIsError(why) ? new Error(said) : new ValidationError(said);
 }

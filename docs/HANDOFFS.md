@@ -238,6 +238,8 @@ The differences from `request_handoff`:
   his screen is being driven, not to be locked out of it; the banner and push say so either way. The
   window-moving AppleScript guard (claude-config `mac/bin/screen-guard`) works the same way: a command
   starting with `JARED_ASKED=1` runs at once and pushes him a notice.
+- **A locked Mac refuses a drive** with `the Mac is locked: …` (`MAC_LOCKED`): only unlocking it at the Mac helps. The
+  session is told and it is counted as an occurrence, not raised as an error (`openFailure`).
 - A step on a screen that changed since the last screenshot is dropped and answered with the new
   screen, exactly as for his taps; the caller looks and retries.
 - **Everything a mouse and keyboard do:** `tap` (with `modifiers` held), `double_tap`, `right_tap`,
