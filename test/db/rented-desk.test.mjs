@@ -143,8 +143,11 @@ describe('what its login can do', () => {
     assert.equal((await row(c, 'desk_sessions', rowId(id))).status, 'evicted');
     assert.deepEqual((await as(c, HOST, 'select session, resident from rented_desk_sessions()')).rows, [{ session: id, resident: false }]);
 
+    await as(c, HOST, "select rented_desk_beat(1, 12, '2027-01-20T08:00:00.500Z')");
+    const info = async () => (await c.query("select info from worker_presence where worker = 'rented-desk'")).rows[0].info;
+    assert.deepEqual(await info(), { host: 'mac-rented', sessions: 1, mem_pct: 12, codex: false, login_expires_at: '2027-01-20T08:00:00.500Z' });
     await as(c, HOST, 'select rented_desk_beat(1, 12)');
-    assert.equal((await c.query("select info ->> 'sessions' n from worker_presence where worker = 'rented-desk'")).rows[0].n, '1');
+    assert.equal((await info()).login_expires_at, null);   // no login there
   }));
   test('add a bundle to its own bucket', () => withRollback(async (c) => {
     await as(c, HOST, "insert into storage.objects (bucket_id, name) values ('rented-desk', 's/abc.bundle')");
