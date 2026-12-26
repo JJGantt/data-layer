@@ -467,7 +467,9 @@ work never does, since sessions are started for every small reason.
 conversation and a guess at "the focused one" puts words in the wrong session.
 
 A `follow_up` whose words mostly repeat a prompt that conversation was sent in the last 30 minutes, by any
-route (`repeatShare` ≥ 0.5: the share of the shorter text's three-word runs found in the other), is
+route (`repeatShare` ≥ 0.5: the share of the shorter text's three-word runs found in the other, compared
+without the orchestrator's `Context from the orchestrator:` paragraph, whose wording two different
+commands share), is
 still sent, logged as the error `[desk] follow_up for <s-id> repeats words it was sent at HH:MM`, and
 answered with that time so the orchestrator tells him. The usual cause is one speech arriving twice: a
 stray Mac recording hears words he also said into the phone. Only the MCP tool checks; handoff notices

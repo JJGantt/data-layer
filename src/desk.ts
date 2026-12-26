@@ -1,5 +1,5 @@
 import { getClient } from './client.js';
-import { uuid, repeatShare, toEastern, currentVoiceRequest, ValidationError } from './helpers.js';
+import { uuid, repeatShare, withoutContextNote, toEastern, currentVoiceRequest, ValidationError } from './helpers.js';
 import { signedRow } from './desksign.js';
 import { callerPid, callerSessionId } from './caller.js';
 
@@ -615,7 +615,7 @@ async function earlierCopy(row: DeskSession, prompt: string): Promise<string | n
     if (error) throw new Error(error.message);
     for (const c of data || []) {
       const was = String(c.payload?.prompt || '');
-      const share = repeatShare(was, prompt);
+      const share = repeatShare(withoutContextNote(was), withoutContextNote(prompt));
       if (share < REPEAT_SHARE) continue;
       const at = toEastern(new Date(c.created)).slice(11, 16);
       console.error(`[desk] follow_up for ${sessionHandle(row)} repeats words it was sent at ${at} `

@@ -141,6 +141,16 @@ export function fmtWeight(w: number): string {
 }
 
 /**
+ * A follow-up without the note the orchestrator adds to it, the paragraph the voice worker's prompt has it
+ * head 'Context from the orchestrator:'. Two different commands minutes apart carry nearly the same note
+ * ("he said this by voice at …"), so comparing the notes finds a repeat where his words share nothing.
+ * Only that paragraph goes: anything else in the message still counts as his.
+ */
+export function withoutContextNote(prompt: string): string {
+  return prompt.split(/\n\s*\n/).filter((p) => !/^\s*context from the orchestrator:/i.test(p)).join('\n\n');
+}
+
+/**
  * How much of `earlier` reappears in `later`: the share of the shorter text's three-word runs that the
  * other one also contains, 0 to 1. Two transcripts of the same speech score well above half even when
  * Whisper punctuated and split them differently; unrelated messages share almost no runs. Texts under

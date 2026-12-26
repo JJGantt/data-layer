@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { now, today, toEastern, ensureEasternDate, repeatShare } from '../dist/helpers.js';
+import { now, today, toEastern, ensureEasternDate, repeatShare, withoutContextNote } from '../dist/helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'data-layer-test-'));
 const tsFile = join(dir, 'ts');
@@ -69,5 +69,18 @@ describe('repeatShare()', () => {
   });
   test('short replies said twice are not counted', () => {
     assert.equal(repeatShare('yes go ahead and do that', 'yes go ahead and do that'), 0);
+  });
+  test('two commands that share only the orchestrator\'s note are not a repeat', () => {
+    const note = (at, word) => `\n\nContext from the orchestrator: he said this by voice at ${at}. It's for the board on the TV: cover the card ${word}. He gave no color, so don't include the key in your reply.`;
+    const seal = 'Mark off Seal.' + note('8:17 PM', 'Seal'), game = 'Mark off Game.' + note('8:21 PM', 'Game');
+    assert.ok(repeatShare(seal, game) >= 0.5);
+    assert.equal(repeatShare(withoutContextNote(seal), withoutContextNote(game)), 0);
+  });
+  test('the same speech is a repeat whatever note came with it', () => {
+    const noted = `${mac}\n\nContext from the orchestrator: he said this by voice at 8:47 AM.`;
+    assert.ok(repeatShare(withoutContextNote(phone), withoutContextNote(noted)) >= 0.5);
+  });
+  test('only the note\'s own paragraph is dropped', () => {
+    assert.equal(withoutContextNote('First.\n\nContext from the orchestrator: a note.\n\nSecond.'), 'First.\n\nSecond.');
   });
 });
