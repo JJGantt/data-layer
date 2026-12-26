@@ -97,10 +97,19 @@ describe('frame_slot_pick', () => {
     assert.equal(p.guid, libraryPick(['a', 'b', 'c', 'd'], Number(p.slot)));
   }));
 
+  test('the photo day turns at 4 AM Eastern, across both changes of clocks', () => withRollback(async (c) => {
+    for (const [at, day] of [['2026-12-26 03:59:59', '2026-12-25'], ['2026-12-26 04:00', '2026-12-26'],
+                             ['2027-03-14 03:30', '2027-03-13'], ['2027-03-14 04:00', '2027-03-14'],
+                             ['2026-11-01 03:59', '2026-10-31'], ['2026-11-01 04:00', '2026-11-01']]) {
+      const { rows } = await c.query(`select frame_day($1::timestamp at time zone 'America/New_York')::text d`, [at]);
+      assert.equal(rows[0].d, day, at);
+    }
+  }));
+
   test('a date with versions plays its play order in holiday slots, a photo sent today under its own guid', () =>
     withRollback(async (c) => {
       await clock(c, { fake: null });
-      const { rows: [{ d }] } = await c.query(`select to_char((now() at time zone 'America/New_York')::date, 'MM-DD') d`);
+      const { rows: [{ d }] } = await c.query(`select to_char(public.frame_day(now()), 'MM-DD') d`);
       const name = d === '12-25' ? 'Christmas' : d;
       await photo(c, 'today', 60);
       await photo(c, 'old1');

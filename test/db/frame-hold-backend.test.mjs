@@ -205,7 +205,7 @@ describe('frame_hold_until', () => {
     await clock(c, { hold: 600, slot: 1800, holiday: 600 });
     const { rows } = await c.query(`select case when to_char(d, 'MM-DD') = '12-25' then 'Christmas'
                                        else to_char(d, 'MM-DD') end as name
-                                     from (select (now() at time zone 'America/New_York')::date as d) x`);
+                                     from (select public.frame_day(now()) as d) x`);
     assert.equal(await until(c), await holdEnd(c, 600, 1800));
     await ver('today', rows[0].name);
     assert.equal(await until(c), await holdEnd(c, 600, 600));

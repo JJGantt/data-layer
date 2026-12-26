@@ -61,8 +61,8 @@ test('a stroke or a reaction on a picture of the rotation holds it 30 minutes', 
     await c.query(MARKS[name][0]);
     const d = (await c.query('select mark from frame_display')).rows[0];
     assert.equal(d.mark, true, name);
-    // In holiday mode it ends at midnight Eastern at the latest.
-    const { rows } = await c.query(`select ((now() at time zone 'America/New_York')::date + 1)::timestamp at time zone 'America/New_York' as t,
+    // In holiday mode it ends as the photo day turns, 4 AM Eastern, at the latest.
+    const { rows } = await c.query(`select ((public.frame_day(now()) + 1)::timestamp + interval '4 hours') at time zone 'America/New_York' as t,
                                       (select p.holiday from frame_slot_pick(now()) p) as holiday`);
     const want = await after(c, HALF);
     assert.equal(await end(c), rows[0].holiday ? Math.min(want, rows[0].t.getTime()) : want, name);
