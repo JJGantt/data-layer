@@ -157,3 +157,83 @@ describe('a new photo interacted with stays as sent', () => {
     assert.equal((await display(c)).as_sent, false);
   }));
 });
+
+describe('a tapback in the thread on a photo no longer on screen', () => {
+  const TAP = (guid, photo, ago = 0) => `insert into frame_messages (guid, sent_at, kind, reaction, post_guid, attachment_guid, claimed_by)
+    values ('${guid}', now() - interval '${ago} seconds', 'reaction', 'loved', 'post', ${photo ? `'${photo}'` : 'null'}, 'test')`;
+  // 'p' and 'p2', one message, both off the screen: the rotation is on another photo.
+  async function offScreen(c) {
+    await newPhoto(c, 99999);
+    await c.query(`insert into frame_media (attachment_guid, message_guid, message_part, sent_at, claimed_by, claimed_at, status, storage_path) values
+      ('p2', 'post', 1, now() - interval '99999 seconds', 'test', now() - interval '99999 seconds', 'ready', 'y.jpg'),
+      ('other', 'post2', 0, now() - interval '200000 seconds', 'test', now() - interval '200000 seconds', 'ready', 'z.jpg')`);
+    await c.query(`update frame_media set message_part = 0 where attachment_guid = 'p'`);
+    await c.query(`update frame_display set kind = 'slot', guid = 'other', expires_at = null`);
+  }
+  const row = async (c) => (await c.query('select guid, kind, version, mark, expires_at > now() as live from frame_display')).rows[0];
+  const until = async (c, secs) => {       // in holiday mode a mark ends as the photo day turns at the latest
+    const { rows } = await c.query(`select ((frame_day(now()) + 1)::timestamp + interval '4 hours') at time zone 'America/New_York' as t,
+                                      (select p.holiday from frame_slot_pick(now()) p) as holiday`);
+    const want = await after(c, secs);
+    return rows[0].holiday ? Math.min(want, rows[0].t.getTime()) : want;
+  };
+
+  test('brings back the photo tapped, as sent, for 30 minutes', () => withRollback(async (c) => {
+    await offScreen(c);
+    await c.query(TAP('t', 'p2'));
+    const d = await row(c);
+    assert.deepEqual([d.kind, d.version, d.mark, d.live], ['resume', 'p2', true, true]);
+    assert.equal(await end(c), await until(c, HALF));
+  }));
+
+  test('one naming no photo brings back the first of its message', () => withRollback(async (c) => {
+    await offScreen(c);
+    await c.query(TAP('t', null));
+    assert.equal((await row(c)).version, 'p');
+  }));
+
+  test('a text, a tapback read late and one on a photo taken off bring nothing back', () => withRollback(async (c) => {
+    await offScreen(c);
+    await c.query(TEXT);
+    await c.query(TAP('late', 'p', HALF + 60));
+    await c.query(`update frame_media set status = 'removed' where attachment_guid = 'p'`);
+    await c.query(TAP('gone', 'p'));
+    assert.equal((await row(c)).kind, 'slot');
+  }));
+
+  test('never takes the screen from a new photo or from a picture marked first', () => withRollback(async (c) => {
+    await offScreen(c);
+    await c.query(TAP('t', 'p'));
+    await c.query(`insert into frame_messages (guid, sent_at, kind, reaction, post_guid, attachment_guid, claimed_by)
+                   values ('t2', now(), 'reaction', 'loved', 'post2', 'other', 'test')`);
+    assert.equal((await row(c)).version, 'p');
+    await c.query('delete from frame_display');
+    await c.query(`insert into frame_display (id, guid, kind, slot, updated_by) values (true, 'other', 'arrival', 1, gen_random_uuid())`);
+    await c.query(TAP('t3', 'p'));
+    const d = await row(c);
+    assert.deepEqual([d.guid, d.mark], ['other', false]);
+  }));
+
+  test('on the version a mark holds, it runs the hold on and leaves that version up', () => withRollback(async (c) => {
+    await offScreen(c);
+    await styled(c);
+    await c.query(`select frame_mark((select guid from frame_holiday_media where source_guid = 'p' limit 1), 60)`);
+    const held = (await row(c)).version;
+    assert.notEqual(held, 'p');
+    await c.query(TAP('t', 'p'));
+    assert.equal((await row(c)).version, held);
+    assert.equal(await end(c), await until(c, HALF));
+  }));
+
+  test('taken back, it gives its time back; one of two leaves the other', () => withRollback(async (c) => {
+    await offScreen(c);
+    await c.query(TAP('t', 'p'));
+    await c.query(TAP('t2', 'p'));
+    const full = await end(c);
+    await c.query(`delete from frame_messages where guid = 't2'`);
+    assert.equal(await end(c), full);
+    await c.query(`delete from frame_messages where guid = 't'`);
+    const { rows } = await c.query('select frame_slot_ceil(now() + make_interval(secs => p.slot_s / 2.0)) as t from frame_slot_pick(now()) p');
+    assert.equal(await end(c), Math.min(full, rows[0].t.getTime()));
+  }));
+});
