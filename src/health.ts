@@ -70,7 +70,7 @@ export async function updateWeight(id: number, patch: { weight_lbs?: number; dat
 }
 
 // Every reading, newest first, each marked with whether the weight trend counts it (view weight_trend,
-// migration 00251: the first of the day, and a scale reading only before 2pm).
+// migration 00414: the first of the day, and a scale reading only from 4am to 2pm).
 export async function recentWeights(limit = 5): Promise<WeightEntry[]> {
   const sb = getClient();
   const { data } = await sb.from('weight_log')
