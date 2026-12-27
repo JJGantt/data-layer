@@ -1091,10 +1091,12 @@ ones that were).
 
 Supabase is the only copy of every life table, so `./backup.sh` writes a second one to the Mac:
 
-    ./backup.sh                 # -> ~/supabase-backups/supabase-YYYY-MM-DD.tar.gz  (~2.6MB)
+    ./backup.sh                 # -> ~/supabase-backups/supabase-YYYY-MM-DD.tar.gz  (~150MB)
 
 One `.jsonl` per table plus a `_manifest.txt` row count, driven off the PostgREST OpenAPI root so a
-new table is picked up without touching this script. A daily launchd agent
+new table is picked up without touching this script (the two views it lists are dumped too), and
+`_auth_users.jsonl`, the login accounts without their passwords. A table is read until an empty page,
+so a server row cap under the page size cannot cut it short. The file is named for the local day. A daily launchd agent
 (`com.jaredgantt.supabase-backup`, 04:15) runs it on the Mac, which then rsyncs the whole directory
 to `pi:~/supabase-backups`. Three copies: Supabase, Mac, Pi.
 
@@ -1105,18 +1107,23 @@ the run fails. When the Mac sleeps through 04:15, launchd runs it at the next wa
 `backup.sh` reads only the `SUPABASE_*` lines of `.env`, literally. Sourcing the whole file as shell
 breaks on `MAPS_PRIVATE_KEY`, which is an unquoted PEM with spaces in it.
 
-The mirror is best-effort and says so in the log — the Mac cannot always reach the Pi, and a backup
-that succeeded locally must not report failure because the mirror did not run. Mirroring the
-directory rather than the day's file means the Pi inherits the same retention automatically.
+The mirror does not fail the job: the Mac cannot always reach the Pi, and a backup that succeeded
+locally is a backup. A night it does not run is reported to the ops responder as an occurrence, and
+from the third night in a row as an error (the count is `~/supabase-backups/.mirror-failures`).
+Mirroring the directory rather than the day's file means the Pi inherits the same retention
+automatically; it also means the Pi's copy is a mirror, not a second history.
 
 **Data only — no schema.** That is not an omission: the schema is `supabase/migrations/`, which is
 in git and better protected than a tarball. A restore is `./migrate.sh` to rebuild the schema, then
-load the rows. The gap to know about is anything created in the Supabase dashboard and never written
-as a migration — that exists in no backup at all, which is why `bin/test-db` fails on a migration
-that depends on one.
+load the rows. A plain insert of the rows does not work: triggers reject `list_items`, `sets` and
+`desk_commands`, and the rows the migrations seed collide with the backup's. The load has to empty each
+table, run with `session_replication_role = replica`, write ids with `overriding system value`, leave
+generated columns out, skip the two views, and move every sequence past the highest id loaded. Storage
+files, login passwords and anything created in the dashboard and never written as a migration are in
+no backup at all, which is why `bin/test-db` fails on a migration that depends on one.
 
-Retention keeps every 1st-of-month dump forever plus the last 14 of anything else, so the archive
-grows about 50MB a year rather than 1GB. The tarball is listed with `tar tzf` before it replaces
+Retention keeps every 1st-of-month dump forever plus the last 14 of anything else: about 2 GB on
+each machine at the present 150 MB a dump. The tarball is listed with `tar tzf` before it replaces
 anything, because a truncated backup nobody opens until they need it is worse than none.
 
 `pg_dump` is not on either machine and `supabase db dump` hangs against the pooler here, which is why

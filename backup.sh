@@ -22,13 +22,23 @@ node backup.mjs "$DEST" || exit $?
 # Second copy on the Pi. Mirroring the directory rather than sending one file means the Pi inherits
 # the same retention for free, so the two never drift apart.
 #
-# Best-effort on purpose: the Mac cannot always reach the Pi (mDNS is unreliable here), and a
-# backup that already succeeded locally must not be reported as failed because the mirror did not
-# run. It says which happened either way — silence would be indistinguishable from success.
+# The Mac cannot always reach the Pi, and a backup that succeeded locally is not a failed backup, so the
+# exit stays 0. A mirror that did not run is still reported to the ops responder: an occurrence for one
+# night, an error from the third night in a row, when the Pi's copy is stale enough to matter.
+OPS="$HOME/repos/health/responder/bin/ops"
+MISSES="$DEST/.mirror-failures"
 if rsync -az --delete --exclude 'backup.log' --exclude '.*' \
       -e 'ssh -o ConnectTimeout=10 -o BatchMode=yes' \
       "$DEST/" pi:supabase-backups/ 2>/dev/null; then
   echo "mirrored to pi:~/supabase-backups"
+  rm -f "$MISSES"
 else
-  echo "pi mirror FAILED (local copy is fine; Pi copy is now stale)" >&2
+  n=$(( $(cat "$MISSES" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" > "$MISSES"
+  echo "pi mirror FAILED, $n night(s) running (local copy is fine; Pi copy is now stale)" >&2
+  if [ "$n" -ge 3 ]; then
+    "$OPS" error supabase-backup "the backup mirror to the Pi has failed $n nights running; the Pi's copy is stale"
+  else
+    "$OPS" occurrence supabase-backup "the backup mirror to the Pi failed; the Pi's copy is stale"
+  fi || echo "and reporting that to the ops responder failed" >&2
 fi
