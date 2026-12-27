@@ -116,6 +116,7 @@ const server = http.createServer(async (req, res) => {
     }
     const listItemsMatch = path.match(/^\/data\/lists\/([^/]+)\/items$/);
     if (listItemsMatch && method === 'GET') {
+      if (!(await lists.allLists()).some((l) => l.id === listItemsMatch[1])) return json(res, { error: 'not found' }, 404);
       const items = await lists.listItems(listItemsMatch[1]);
       return json(res, { items });
     }
@@ -126,7 +127,7 @@ const server = http.createServer(async (req, res) => {
     }
     const completeMatch = path.match(/^\/data\/lists\/([^/]+)\/items\/([^/]+)\/complete$/);
     if (completeMatch && method === 'POST') {
-      const body = await parseBody(req).catch(() => ({} as any));
+      const body = await parseBody(req);
       const item = await lists.completeItem(completeMatch[1] || null, completeMatch[2], { undo: !!body.undo, at: body.at });
       if (!item) return json(res, { error: 'not found' }, 404);
       return json(res, { item });
@@ -216,6 +217,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (path === '/data/sets' && method === 'POST') {
       const body = await parseBody(req);
+      if (!Array.isArray(body.sets) || !body.sets.length) return json(res, { error: 'sets required' }, 400);
       return json(res, { sets: await workouts.logSets(body.sets) });
     }
     const setMatch = path.match(/^\/data\/sets\/(\d+)$/);
@@ -268,7 +270,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (path === '/data/nutrition' && method === 'POST') {
       const body = await parseBody(req);
-      const items = (body.items || []).map((item: any) => ({
+      if (!Array.isArray(body.items) || !body.items.length) return json(res, { error: 'items required' }, 400);
+      const items = body.items.map((item: any) => ({
         ...item,
         occurred_at: item.occurred_at || body.date || undefined,
       }));

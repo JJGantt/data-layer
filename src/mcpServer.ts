@@ -897,6 +897,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
     if (name === 'set_wall') {
       const raw = String(a.mode || '').toLowerCase();
+      if (raw && !['standard', 'home', 'health', 'sessions', 'calendar'].includes(raw)) {
+        throw new ValidationError(`There is no '${a.mode}' wall: pass home, health, sessions or calendar.`);
+      }
       const mode = (['sessions', 'calendar', 'health'].includes(raw) ? raw : 'standard') as desk.WallMode;
       const months = Number(a.months);
       const r = await desk.setWall(mode, Number.isInteger(months) && months >= 1 && months <= 12 ? months : undefined);

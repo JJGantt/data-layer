@@ -89,6 +89,13 @@ describe('every request', () => {
     assert.equal((await get('/no/such/route', `Bearer ${TOKEN}`)).status, 404);
   });
 
+  test('sets and meals with nothing in them are the caller\'s mistake', async () => {
+    for (const [path, body] of [['/data/sets', '{}'], ['/data/sets', '{"sets":[]}'], ['/data/nutrition', '{}'], ['/data/nutrition', '{"items":"egg"}']]) {
+      const r = await fetch(base + path, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body });
+      assert.equal(r.status, 400, `${path} ${body}`);
+    }
+  });
+
   test('a write must declare a JSON body', async () => {
     const post = (headers, body) => fetch(base + '/data/walmart/order', {
       method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, ...headers }, body,
@@ -99,6 +106,10 @@ describe('every request', () => {
     assert.equal(text.status, 400);
     const broken = await post({ 'content-type': 'application/json' }, '{"order_number":');
     assert.equal(broken.status, 400);
+    // Completing an item reads its body for when it was done: one it cannot read is refused, not taken as now.
+    const done = await fetch(base + '/data/lists/l_todo/items/x/complete', {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: '{"at":' });
+    assert.equal(done.status, 400);
     // Unauthenticated, the body is never read.
     const anon = await fetch(base + '/data/walmart/order', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
     assert.equal(anon.status, 401);

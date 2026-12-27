@@ -728,6 +728,7 @@ export async function resolveListItemId(
   if (list) likeQ = likeQ.eq('list_id', list);
   const { data: matches } = await likeQ;
   if (matches?.length === 1) return matches[0].id;
+  if (matches && matches.length > 1) throw new ValidationError(`'${prefix}' is the start of ${matches.length} items' ids; pass the whole id`);
   return null;
 }
 

@@ -3,7 +3,7 @@ import { getClient } from './client.js';
 
 // One answerer per row, however many machines subscribe: the first to set claimed_by acts, and the rest
 // see the row already taken. The table needs a nullable `claimed_by` column (00155).
-async function claim(table: string, row: any): Promise<boolean> {
+export async function claim(table: string, row: any): Promise<boolean> {
   const { data, error } = await getClient().from(table).update({ claimed_by: hostname() })
     .eq('id', row.id).is('claimed_by', null).select('id');
   if (error) throw new Error(`claim failed: ${error.message}`);
@@ -52,7 +52,9 @@ export function onInserts(table: string, handle: (row: any) => Promise<void>, de
     const { data, error } = await getClient().from(table).select('*').is('claimed_by', null)
       .gte('created_at', new Date(from).toISOString());
     if (error) throw new Error(error.message);
-    for (const row of data || []) if (!heard.has(row.id)) await take(row);
+    for (const row of data || []) {
+      if (!heard.has(row.id)) await take(row).catch((e) => console.error(`[${table}] handler failed`, e.message));
+    }
   };
   let backoff = 1000;
   const connect = () => {

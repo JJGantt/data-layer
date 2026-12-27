@@ -29,6 +29,13 @@ export function formatItems(items: ShoppingItem[]): string {
     items.map(i => `  ${i.retailer.padEnd(8)} ${i.item_id.padEnd(w)}  ${i.name}${i.category ? `  [${i.category}]` : ''}`).join('\n');
 }
 
+/** A quantity as a whole number above 0. Zero or a word is refused, never turned into some other number. */
+export function wholeQty(v: unknown, name: string): number {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1) throw new ValidationError(`qty for ${name} must be a whole number of 1 or more, not ${JSON.stringify(v)}`);
+  return n;
+}
+
 // Quantities ADD to whatever is already in the cart, so callers pass the DELTA, not the target.
 // An id not in the catalogue is an error rather than a skipped entry: a bad id fails silently
 // inside the URL, and a cart that is quietly short by one item is worse than a refusal.
@@ -43,7 +50,7 @@ export async function walmartCartUrl(items: { item_id: string; qty?: number }[])
   }
   const parts = items.map(i => {
     const s = saved.get(String(i.item_id))!;
-    return { name: s.name, qty: Number(i.qty ?? s.default_qty) || 1, item_id: String(i.item_id) };
+    return { name: s.name, qty: wholeQty(i.qty ?? s.default_qty ?? 1, s.name), item_id: String(i.item_id) };
   });
   return parts.map(p => `# ${p.qty} x ${p.name}`).join('\n') +
     '\n\nNavigate to this URL in the signed-in browser, then confirm against /cart:\n' +
@@ -106,19 +113,18 @@ export async function setCart(
   const rows = (lines || []).map(l => ({
     item_id: String(l.item_id),
     name: l.name,
-    qty: Number(l.qty) || 0,
+    qty: wholeQty(l.qty, l.name),
     line_total: l.line_total ?? null,
     observed_at: now(),
   }));
   const dupes = rows.map(r => r.item_id).filter((id, i, a) => a.indexOf(id) !== i);
   if (dupes.length) throw new ValidationError(`same item_id twice: ${[...new Set(dupes)].join(', ')}`);
 
-  const del = await c.from('walmart_cart').delete().neq('item_id', '');
-  if (del.error) throw new Error(del.error.message);
-  if (rows.length) {
-    const ins = await c.from('walmart_cart').insert(rows);
-    if (ins.error) throw new Error(ins.error.message);
-  }
+  // The lines are written before the ones no longer in the cart go, so a refused write loses nothing.
+  if (rows.length) await c.from('walmart_cart').upsert(rows, { onConflict: 'item_id' });
+  const { data: had } = await c.from('walmart_cart').select('item_id');
+  const gone = (had || []).map((r) => r.item_id).filter((id) => !rows.some((r) => r.item_id === id));
+  if (gone.length) await c.from('walmart_cart').delete().in('item_id', gone);
   const upd = await c.from('walmart_cart_state').update({
     observed_at: now(),
     unit_count: meta.unit_count ?? rows.reduce((n, r) => n + r.qty, 0),

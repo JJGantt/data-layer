@@ -306,16 +306,32 @@ export async function getDaySets(date?: string): Promise<{ date: string; sets: S
 }
 
 /**
+ * Sets newest first, read page by page until they hold `days` whole days or run out. The server returns at
+ * most 1000 rows whatever a query asks for, so one large `limit` drops the older days without a word.
+ */
+export async function setsForDays<T extends { occurred_at: any }>(days: number,
+  page: (from: number, to: number) => PromiseLike<{ data: T[] | null }>, size = 1000): Promise<T[]> {
+  const rows: T[] = [], seen = new Set<string>();
+  while (seen.size <= days) {
+    const data = (await page(rows.length, rows.length + size - 1)).data ?? [];
+    if (!data.length) break;
+    for (const r of data) { rows.push(r); seen.add(String(r.occurred_at).slice(0, 10)); }
+  }
+  return rows;
+}
+
+/**
  * Recent workout days (grouped from sets), newest day first — but WITHIN a day everything runs in
  * the order it was done. The query is newest-first to find the recent days, and reading its rows
  * straight into a list hands a model the day backwards: it then reports the day opening with the
  * exercise it finished on. `start`/`end` are local wall-clock HH:MM, so the order is stated, not implied.
  */
 export async function listWorkoutDays(limit = 10): Promise<{ date: string; start: string; end: string; setCount: number; categories: string[]; exercises: string[] }[]> {
-  const { data } = await getClient().from('sets').select('occurred_at, exercise').order('occurred_at', { ascending: false }).limit(2000);
+  const data = await setsForDays(limit, (from, to) => getClient().from('sets').select('occurred_at, exercise')
+    .order('occurred_at', { ascending: false }).order('id', { ascending: false }).range(from, to));
   const { cats } = await catalogMaps();
   const byDay = new Map<string, { at: string; exercise: string }[]>();
-  for (const s of (data ?? [])) {
+  for (const s of data) {
     const d = String(s.occurred_at).slice(0, 10);
     if (!byDay.has(d)) byDay.set(d, []);
     byDay.get(d)!.push({ at: String(s.occurred_at), exercise: s.exercise });
@@ -340,11 +356,10 @@ export async function listWorkoutDays(limit = 10): Promise<{ date: string; start
 
 /** One exercise across days, newest DAY first; each day's sets in the order done, with their times. */
 export async function getExerciseHistory(name: string, limit = 60): Promise<{ date: string; sets: { time: string; weight_lbs: number; reps: number; note: string | null }[] }[]> {
-  // `limit` counts days, so fetch sets generously and cut by day.
-  const { data } = await getClient().from('sets').select('occurred_at, weight_lbs, reps, note')
-    .ilike('exercise', name.trim()).order('occurred_at', { ascending: false }).limit(Math.min(limit * 20, 5000));
+  const data = await setsForDays(limit, (from, to) => getClient().from('sets').select('occurred_at, weight_lbs, reps, note')
+    .ilike('exercise', name.trim()).order('occurred_at', { ascending: false }).order('id', { ascending: false }).range(from, to));
   const byDay = new Map<string, { at: string; weight_lbs: number; reps: number; note: string | null }[]>();
-  for (const s of (data ?? [])) {
+  for (const s of data) {
     const d = String(s.occurred_at).slice(0, 10);
     if (!byDay.has(d)) byDay.set(d, []);
     byDay.get(d)!.push({ at: String(s.occurred_at), weight_lbs: s.weight_lbs, reps: s.reps, note: s.note ?? null });

@@ -64,3 +64,33 @@ test('get_workout refuses a date it cannot read instead of answering with today'
   await assert.rejects(() => getDaySets('yesterday'), invalid);
   await assert.rejects(() => getDaySets('2026-12-26T00:00:00'), invalid);
 });
+
+// ── Reads past the server's 1000-row cap, cart quantities ──
+
+const { setsForDays } = await import('../dist/workouts.js');
+const { wholeQty } = await import('../dist/shopping.js');
+
+const capped = (all, cap) => { const f = async (from, to) => { f.calls++; return { data: all.slice(from, Math.min(to + 1, from + cap)) }; }; f.calls = 0; return f; };
+const threeADay = (days) => Array.from({ length: days * 3 }, (_, i) => ({
+  occurred_at: `${new Date(Date.UTC(2026, 11, 27) - Math.floor(i / 3) * 86400_000).toISOString().slice(0, 10)}T10:0${i % 3}:00` }));
+
+test('workout days are read past the server row cap', async () => {
+  const rows = await setsForDays(100, capped(threeADay(150), 40), 1000);
+  const days = new Map();
+  for (const r of rows) days.set(r.occurred_at.slice(0, 10), (days.get(r.occurred_at.slice(0, 10)) || 0) + 1);
+  assert.ok(days.size >= 100);
+  assert.ok([...days.values()].slice(0, 100).every((n) => n === 3), 'each of the days asked for is whole');
+});
+
+test('it stops at the end of the sets, and reads no further than the days asked for', async () => {
+  assert.equal((await setsForDays(500, capped(threeADay(10), 1000))).length, 30);
+  const page = capped(threeADay(1000), 1000);
+  await setsForDays(10, page);
+  assert.equal(page.calls, 1);
+});
+
+test('a cart quantity is a whole number of 1 or more, never guessed', () => {
+  assert.equal(wholeQty(2, 'milk'), 2);
+  assert.equal(wholeQty('3', 'milk'), 3);
+  for (const bad of [0, -1, 1.5, 'two', undefined, null]) assert.throws(() => wholeQty(bad, 'milk'), { name: 'ValidationError' }, String(bad));
+});

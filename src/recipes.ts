@@ -114,7 +114,7 @@ export async function saveRecipe(args: {
   const { ingredients, warnings } = normalizeIngredients(Array.isArray(args.ingredients) ? await applyPantry(args.ingredients) : args.ingredients, `Recipe '${recipeName}'`, true);
   const totals = rollup(ingredients);
 
-  const { data: existing } = await sb.from('recipes').select('id, created').ilike('name', literal(recipeName)).maybeSingle();
+  const { data: existing } = await sb.from('recipes').select('*').ilike('name', literal(recipeName)).maybeSingle();
   const n = now();
   const id = existing?.id || uuid();
   const parent = { name: recipeName, notes: args.notes || '', ...totals, updated: n };
@@ -134,15 +134,18 @@ export async function saveRecipe(args: {
   try {
     await writeChildren();
   } catch (e) {
+    await wipe();
     if (existing) {
-      await wipe();
+      await sb.from('recipes').update(existing).eq('id', id);
       await Promise.all(CHILDREN.map((t, i) => (old[i].length ? sb.from(t).insert(old[i]) : null)));
-    }
+    } else await sb.from('recipes').delete().eq('id', id);
     throw e;
   }
   return { recipe: (await getRecipe(recipeName, true))!, action: existing ? 'Updated' : 'Saved', warnings };
 
-  function writeChildren() { return Promise.all([
+  // Every write settles before a failure is acted on, or one still in flight would land after the undo.
+  async function writeChildren() {
+    const failed = (await Promise.allSettled([
     tags.length ? sb.from('recipe_tags').insert(tags.map(tag => ({ recipe_id: id, tag }))) : null,
     sb.from('recipe_ingredients').insert(ingredients.map((g, i) => ({
       recipe_id: id, food: g.food, amount: g.amount, unit: g.unit || null, notes: rawNotes[i],
@@ -152,7 +155,9 @@ export async function saveRecipe(args: {
     (args.steps || []).length
       ? sb.from('recipe_steps').insert((args.steps || []).map((instruction, i) => ({ recipe_id: id, step_num: i + 1, instruction })))
       : null,
-  ]); }
+    ])).find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
+    if (failed) throw failed.reason;
+  }
 }
 
 /** By its exact name, in any case: a partial name reads a recipe but never deletes one. */

@@ -263,7 +263,10 @@ function macWindow(fixedApp?: string): Screen {
     // taps on whatever the handoff named, and raising that app beneath it moves the keyboard focus to the
     // app: his tap on the dialog's field would land, and his typing then go into the window behind it.
     // So nothing is raised while one is up, and the screen it is on is the one shown.
-    const dialog = (await hands(['dialog']).catch(() => '')).trim();
+    const dialog = (await hands(['dialog']).catch((e) => {
+      console.warn(`[handoff] ${h.id}: could not look for a system dialog, so the app is shown: ${e.message}`);
+      return '';
+    })).trim();
     if (dialog) return { ...JSON.parse(dialog), dialog: true } as Rect & { dialog?: boolean };
     if (!app) throw new Error('mac-screen needs the app whose window to show (no system dialog is on screen)');
     if (h.target === 'mac-chrome') {

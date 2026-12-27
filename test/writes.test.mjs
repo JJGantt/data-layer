@@ -1,0 +1,148 @@
+// The multi-step writes behind the tools, run whole against an in-memory REST server: what is stored, and
+// that a write refused part way leaves what was there before.
+import { test, describe, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { fakeRest } from './fakeRest.mjs';
+
+const db = await fakeRest({ walmart_cart: 'item_id', walmart_orders: 'order_number' });
+const { getClient } = await import('../dist/client.js');
+assert.match(getClient().supabaseUrl, /^http:\/\/127\.0\.0\.1/, 'never the live project');
+const { logSets, listWorkoutDays } = await import('../dist/workouts.js');
+const { saveRecipe } = await import('../dist/recipes.js');
+const { setCart, recordOrder } = await import('../dist/shopping.js');
+const { resolveListItemId } = await import('../dist/lists.js');
+const { retryDeadLetter } = await import('../dist/desk.js');
+const { claim, sweepMissed } = await import('../dist/realtime.js');
+after(() => db.close());
+beforeEach(() => { db.tables = {}; db.log = []; db.refuse = null; });
+const invalid = { name: 'ValidationError' };
+const said = async (f) => { const { error, log } = console, out = []; console.error = (...a) => out.push(a.join(' ')); console.log = () => {};
+  try { return [await f(), out]; } finally { console.error = error; console.log = log; } };
+
+describe('log_set', () => {
+  beforeEach(() => {
+    db.tables.exercises_catalog = db.tables.exercise_catalog = [{ id: 7, name: 'Shrug' }, { id: 8, name: 'Row' }];
+    db.tables.sets = [{ id: 'old', exercise_id: 7, weight_lbs: 90, reps: 10, occurred_at: '2026-12-01T10:00:00' }];
+  });
+  test('with no weight, takes the last weight he used for it', async () => {
+    const rows = await logSets([{ exercise_id: 7, reps: 15 }]);
+    assert.equal(rows[0].weight_lbs, 90);
+  });
+  test('a weight given earlier in the same call is the last weight', async () => {
+    const rows = await logSets([{ exercise_id: 7, reps: 5, weight_lbs: 100 }, { exercise_id: 7, reps: 5 }]);
+    assert.deepEqual(rows.map((r) => r.weight_lbs), [100, 100]);
+  });
+  test('one bad set stores none of them', async () => {
+    for (const bad of [{ exercise_id: 99, reps: 5, weight_lbs: 1 }, { exercise_id: 7, reps: 0, weight_lbs: 1 }, { exercise_id: 7, reps: 5, weight_lbs: -1 }, { exercise_id: 8, reps: 5 }]) {
+      await assert.rejects(logSets([{ exercise_id: 7, reps: 5, weight_lbs: 100 }, bad]), invalid, JSON.stringify(bad));
+    }
+    assert.equal(db.tables.sets.length, 1);
+  });
+  test('a refused insert is an error, never "logged"', async () => {
+    db.refuse = (m, t) => (m === 'POST' && t === 'sets' ? 'down' : null);
+    await assert.rejects(logSets([{ exercise_id: 7, reps: 5 }]), /down/);
+  });
+});
+
+test('list_workouts reaches days past the first 1000 sets', async () => {
+  db.tables.sets = Array.from({ length: 1500 }, (_, i) => ({ id: i, exercise: 'Row',
+    occurred_at: `${new Date(Date.UTC(2026, 11, 27) - Math.floor(i / 10) * 86400_000).toISOString().slice(0, 10)}T10:00:00` }));
+  const days = await listWorkoutDays(140);
+  assert.equal(days.length, 140);
+  assert.ok(days.every((d) => d.setCount === 10));
+});
+
+describe('save_recipe', () => {
+  const ing = (food) => ({ food, amount: 1, unit: 'cup', protein_g: 1, carbs_g: 2, fat_g: 3 });
+  test('saving again replaces the ingredients', async () => {
+    await saveRecipe({ name: 'Oats', ingredients: [ing('oats'), ing('milk')], tags: ['breakfast'] });
+    const r = await saveRecipe({ name: 'oats', ingredients: [ing('oats')] });
+    assert.equal(r.action, 'Updated');
+    assert.deepEqual(db.tables.recipe_ingredients.map((g) => g.food), ['oats']);
+    assert.equal(db.tables.recipe_tags.length, 0);
+    assert.equal(db.tables.recipes.length, 1);
+  });
+  test('when the new ingredients are refused, the old recipe is back whole, totals included', async () => {
+    await saveRecipe({ name: 'Oats', ingredients: [ing('oats'), ing('milk')], tags: ['breakfast'], steps: ['stir'] });
+    const before = structuredClone(db.tables);
+    let refused = 0;
+    db.refuse = (m, t) => (m === 'POST' && t === 'recipe_ingredients' && !refused++ ? 'down' : null);
+    await assert.rejects(saveRecipe({ name: 'Oats', ingredients: [ing('rye')], tags: ['new'] }), /down/);
+    assert.deepEqual(db.tables, before);
+  });
+  test('a new recipe whose ingredients are refused leaves nothing behind', async () => {
+    db.refuse = (m, t) => (m === 'POST' && t === 'recipe_ingredients' ? 'down' : null);
+    await assert.rejects(saveRecipe({ name: 'Oats', ingredients: [ing('oats')], tags: ['breakfast'] }), /down/);
+    assert.equal(db.tables.recipes.length, 0);
+    assert.equal(db.tables.recipe_tags.length, 0);
+  });
+});
+
+describe('the Walmart cart', () => {
+  beforeEach(() => { db.tables.walmart_cart_state = [{ id: true }]; db.tables.walmart_cart = [{ item_id: '1', name: 'milk', qty: 1 }, { item_id: '2', name: 'eggs', qty: 1 }]; });
+  test('a recorded cart replaces the old one', async () => {
+    await setCart([{ item_id: '2', name: 'eggs', qty: 3 }, { item_id: '3', name: 'tofu', qty: 1 }]);
+    assert.deepEqual(db.tables.walmart_cart.map((r) => [r.item_id, r.qty]), [['2', 3], ['3', 1]]);
+    assert.equal(db.tables.walmart_cart_state[0].unit_count, 4);
+  });
+  test('refused lines leave the old cart in place', async () => {
+    db.refuse = (m, t) => (m === 'POST' && t === 'walmart_cart' ? 'down' : null);
+    await assert.rejects(setCart([{ item_id: '3', name: 'tofu', qty: 1 }]), /down/);
+    assert.deepEqual(db.tables.walmart_cart.map((r) => r.item_id), ['1', '2']);
+    await assert.rejects(setCart([{ item_id: '3', name: 'tofu', qty: 0 }]), invalid);
+  });
+  test('an order empties the cart once; the same mail again changes nothing', async () => {
+    assert.deepEqual(await recordOrder({ order_number: '#100' }), { recorded: true, cleared: true });
+    assert.equal(db.tables.walmart_cart.length, 0);
+    db.tables.walmart_cart = [{ item_id: '9', name: 'next shop', qty: 1 }];
+    assert.deepEqual(await recordOrder({ order_number: '100' }), { recorded: false, cleared: false });
+    assert.equal(db.tables.walmart_cart.length, 1);
+  });
+  test('an order whose cart could not be emptied is finished by the next delivery of the mail', async () => {
+    db.refuse = (m, t) => (m === 'DELETE' && t === 'walmart_cart' ? 'down' : null);
+    await assert.rejects(recordOrder({ order_number: '100' }), /down/);
+    db.refuse = null;
+    assert.deepEqual(await recordOrder({ order_number: '100' }), { recorded: false, cleared: true });
+    assert.equal(db.tables.walmart_cart.length, 0);
+    assert.equal(db.tables.walmart_orders[0].cart_cleared, true);
+  });
+});
+
+test('a list item id prefix names one item or is refused, and never picks between two', async () => {
+  db.tables.list_items = ['abc1', 'abc2', 'xyz'].map((id) => ({ id, list_id: 'l_todo', deleted: false, completed_at: null }));
+  assert.equal(await resolveListItemId(null, 'xy'), 'xyz');
+  assert.equal(await resolveListItemId(null, 'abc1'), 'abc1');
+  assert.equal(await resolveListItemId(null, 'nope'), null);
+  await assert.rejects(resolveListItemId(null, 'abc'), invalid);
+});
+
+describe('saved commands (dead letters)', () => {
+  const letter = (more = {}) => ({ id: 'd1', kind: 'end_session', machine: 'mac', payload: { session: 's-gone' }, retried: null, ...more });
+  test('one already retried is not sent again', async () => {
+    db.tables.desk_dead_letters = [letter({ retried: '2026-12-27T00:00:00Z' })];
+    assert.deepEqual(await retryDeadLetter('d1'), { ok: false, error: 'already retried' });
+    assert.ok(!db.log.includes('POST desk_commands'));
+  });
+  test('one nothing took is left saved, to be retried again', async () => {
+    db.tables.desk_dead_letters = [letter()];
+    const [r] = await said(() => retryDeadLetter('d1'));
+    assert.equal(r.ok, false);
+    assert.equal(db.tables.desk_dead_letters[0].retried, null);
+  });
+});
+
+describe('claiming a row', () => {
+  test('two machines claiming one row: exactly one wins', async () => {
+    db.tables.tv_commands = [{ id: 'r', claimed_by: null }];
+    const [won] = await said(() => Promise.all([claim('tv_commands', { id: 'r' }), claim('tv_commands', { id: 'r' })]));
+    assert.equal(won.filter(Boolean).length, 1);
+  });
+  test('a row nobody claimed is reported once, and a claimed or fresh one is not', async () => {
+    const now = Date.now(), at = (s) => new Date(now - s * 1000).toISOString();
+    db.tables.tv_commands = [{ id: 'lost', claimed_by: null, created_at: at(120) }, { id: 'taken', claimed_by: 'pi', created_at: at(120) }, { id: 'fresh', claimed_by: null, created_at: at(5) }];
+    const [n, out] = await said(() => sweepMissed('tv_commands', now));
+    assert.equal(n, 1);
+    assert.match(out.join('\n'), /lost .*never claimed/);
+    assert.equal((await said(() => sweepMissed('tv_commands', now)))[0], 0);
+  });
+});

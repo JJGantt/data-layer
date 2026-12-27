@@ -83,6 +83,11 @@ client is still used (`desk.ts`, the handoff and home agents), check `error` at 
 that routing decides on use `desk.mustRead`. A write that replaces rows (a recipe's ingredients, an
 exercise's muscle map) reads the old rows first and puts them back when the new ones do not go in.
 
+## A query returns at most 1000 rows
+
+Supabase's cap applies whatever `.limit()` says, and nothing marks the answer as cut. A read that can grow
+past it pages with `.range()` until an empty page (`workouts.setsForDays`).
+
 ## Upserts null what they omit
 
 `Prefer: resolution=merge-duplicates` overwrites every column in the payload — and a column left out
@@ -185,6 +190,12 @@ from the last two hours; a capture never overwrites.
   it). To add or rotate one, put the new token there and set the secret to the list of digests that
   should still work: `supabase secrets set --env-file <file holding WORKSET_DEVICE_SHA256=…>`. Never
   put a token or its digest on the command line or in git.
+
+## Testing a write that takes several steps
+
+`test/fakeRest.mjs` is an in-memory REST server the real modules run against: seed `db.tables`, refuse a
+chosen request with `db.refuse`, and check what is left (`test/writes.test.mjs`). Call it before importing
+anything from `dist`, or the client is built for the live project.
 
 ## Conventions
 
