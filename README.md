@@ -131,6 +131,16 @@ home, subscribed to inserts, does the work and fills in the answer. Realtime bot
 the row taken and does nothing; a row it does win means the Pi is down, and it reports that as an
 error. The Mac answers only while it is awake.
 
+**Image edits are the Mac's alone** (`home_requests` kind `image_edit`, `src/imageEdit.ts`; the page is status-hub
+`docs/IMAGE-EDIT.md`). The image model is Codex's image tool on the ChatGPT plan the Mac's Codex is signed in to. The
+Pi's Codex is signed in to a different ChatGPT account on the free plan, and there the tool does not exist (tried
+2026-12-27: "the image generation tool isn't available in this session"). With the Mac asleep an edit does not run, and
+the hub withdraws it. To give it a second machine, sign Codex in to the Plus account on the Pi in the edit's own home
+(`~/.local/share/image-edit/codex-home`), leaving `~/.codex` as it is, and take `image_edit` out of `MAC_ONLY`. Codex
+runs in that home on the Mac too, with the login linked from `~/.codex`, and the home is emptied after every run. The
+edits draw on the same daily image allowance as non-local-frame's pictures and share nothing else with it: that repo's
+count of images made on this Mac does not see them.
+
 **The thermostat has a third answerer: the caller, through the meross cloud.** When a `thermostat` row
 is still unclaimed 8 s after it was written (past the Mac's 4 s), `ask` claims it itself as
 `<host>:cloud` and answers it through meross's broker (§ The thermostat), which works from any machine,

@@ -1,5 +1,6 @@
 // Requests only a machine at home can answer (migration 00138): the owner's YouTube account, a
-// video's transcript when YouTube's bot check refuses the asking machine (Fly), the Roomba, the thermostat, the HomePods and edits to their queue (musicQueueEdit.ts). `ask` is the caller's side, from any
+// video's transcript when YouTube's bot check refuses the asking machine (Fly), the Roomba, the thermostat, the HomePods and edits to their queue (musicQueueEdit.ts), and
+// the image model behind the hub's /image-edit page (imageEdit.ts). `ask` is the caller's side, from any
 // machine; `start` is the answering side: data-http on the Pi (HOME_AGENT=1), and the Mac's home agent
 // (homeAgent.ts) as the fallback, which claims only what the Pi has not. Realtime both ways, like tv_commands.
 import { randomUUID } from 'crypto';
@@ -13,6 +14,7 @@ import * as homepods from './homepods.js';
 import * as musicApp from './musicApp.js';
 import * as musicQueueEdit from './musicQueueEdit.js';
 import * as thermostat from './thermostat.js';
+import * as imageEdit from './imageEdit.js';
 import { ValidationError } from './helpers.js';
 
 // A deep history or the full subscription list is several YouTube round trips from the Pi.
@@ -218,11 +220,19 @@ async function answer(row: any, mac = false): Promise<void> {
     } else if (row.kind === 'thermostat') {
       if (!thermostat.OPS.includes(op as thermostat.Op)) throw new Error(`unknown op ${op}`);
       result = { ok: true, text: await thermostat.thermostat(op as thermostat.Op, row.args || {}) };
+    } else if (row.kind === 'image_edit') {
+      result = { ok: true, text: await imageEdit.local(row.args || {}) };
     } else throw new Error(`unknown kind ${row.kind}`);
   } catch (e: any) {
     result = { ok: false, error: String(e.message || e) };
+    // The image plan's limit and the model's refusal are answers for the page to show, not this machine failing.
+    if (e instanceof imageEdit.NoEdit) {
+      result.code = e.code;
+      if (e.resetsAt) result.resets_at = new Date(e.resetsAt).toISOString();
+      console.log(`[home_requests] ${row.id} (image_edit) made no picture: ${e.message}`);
+    }
     // A bad argument goes back to the caller as one, and is reported there; it is not this machine failing.
-    if (e instanceof ValidationError) { result.invalid = true; console.log(`[home_requests] ${row.id} (${row.kind} ${row.args?.op ?? ''}) refused: ${result.error}`); }
+    else if (e instanceof ValidationError) { result.invalid = true; console.log(`[home_requests] ${row.id} (${row.kind} ${row.args?.op ?? ''}) refused: ${result.error}`); }
     else console.error(`[home_requests] ${row.id} (${row.kind} ${row.args?.op ?? ''}) failed: ${result.error}`);
   }
   if (mac) result.machine = 'mac';   // so the caller does not send a HomePods failure back to the Mac (retryOnMac)
@@ -230,9 +240,10 @@ async function answer(row: any, mac = false): Promise<void> {
   if (error) console.error('[home] answer failed', error.message);
 }
 
-/** Kinds only the Mac can answer: the Music app (musicApp.ts). The Pi leaves them unclaimed and the Mac
+/** Kinds only the Mac can answer: the Music app (musicApp.ts), and image edits, since the ChatGPT account Codex
+ *  is signed in to on the Pi is on the free plan, whose Codex has no image tool (imageEdit.ts). The Pi leaves them unclaimed and the Mac
  *  takes them at once, with no wait for a primary that will never claim them. */
-const MAC_ONLY = new Set(['music_app']);
+const MAC_ONLY = new Set(['music_app', 'image_edit']);
 /** A row only the Mac answers: a Mac-only kind, or one sent to the Mac because the Pi could not do it. */
 export const forMac = (row: any): boolean => MAC_ONLY.has(row.kind) || row.args?.on === 'mac';
 
