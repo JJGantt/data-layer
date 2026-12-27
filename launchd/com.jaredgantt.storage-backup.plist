@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jaredgantt.storage-backup</string>
+  <!-- For the rented Mac only (README § The frame pictures' backup); bin/deploy-storage-backup puts it there. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/jared/repos/health/responder/bin/ops-job</string>
+    <string>storage-backup</string>
+    <string>86400</string>
+    <string>--</string>
+    <string>/Users/jared/.local/node/bin/node</string>
+    <string>/Users/jared/.local/share/storage-backup/release/storage-backup/backup.mjs</string>
+    <string>/Users/jared/storage-backup</string>
+    <string>/Users/jared/.config/storage-backup/login.env</string>
+    <string>non-local-frame</string>
+    <string>family-frame</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>OPS_MACHINE</key><string>mac-rented</string>
+  </dict>
+  <!-- 3:30 AM on that Mac's Mountain clock, 5:30 Eastern: after the 4:15 table backup and the nightly tests. -->
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>30</integer></dict>
+  <key>StandardOutPath</key><string>/Users/jared/Library/Logs/storage-backup.log</string>
+  <key>StandardErrorPath</key><string>/Users/jared/Library/Logs/storage-backup.log</string>
+</dict>
+</plist>

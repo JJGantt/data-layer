@@ -127,6 +127,32 @@ describe('service logins', () => {
     await assert.rejects(as(c, svc('frame-mac'), put('voice-clips')), /row-level security/);
   }));
 
+  // The backup of the frames' pictures on the rented Mac (00411).
+  test('the picture backup reads the two frame buckets and nothing else, and changes nothing', () => withRollback(async (c) => {
+    const files = { 'non-local-frame': ['a.jpg', 'originals/b.jpg', 'holiday-edits/voice.m4a'], 'family-frame': ['c.jpg'],
+      'voice-clips': ['d.m4a'], transcripts: ['e.jsonl'], 'shared-images': ['f.png'] };
+    for (const [b, names] of Object.entries(files)) {
+      await c.query('insert into storage.buckets (id, name) values ($1, $1) on conflict do nothing', [b]);
+      for (const n of names) await c.query('insert into storage.objects (bucket_id, name) values ($1, $2)', [b, n]);
+    }
+    const { rows } = await as(c, svc('frame-backup'), 'select name from storage.objects order by name');
+    assert.deepEqual(rows.map((r) => r.name), ['a.jpg', 'c.jpg', 'originals/b.jpg']);
+    await assert.rejects(as(c, svc('frame-backup'), "insert into storage.objects (bucket_id, name) values ('non-local-frame', 'x.jpg')"),
+      /row-level security/);
+    for (const sql of ["update storage.objects set name = 'y.jpg'", 'delete from storage.objects']) {
+      const r = await as(c, svc('frame-backup'), sql).catch((e) => e);
+      assert.ok(r instanceof Error || r.rowCount === 0, sql);
+    }
+    for (const claims of Object.values(OUTSIDERS)) {
+      const seen = await as(c, claims, "select name from storage.objects where bucket_id = 'non-local-frame' and name like 'originals/%'");
+      assert.equal(seen.rowCount, 0);
+    }
+    for (const t of ['frame_media', 'list_items', 'texts']) {
+      const r = await as(c, svc('frame-backup'), `select 1 from ${t}`).catch((e) => e);
+      assert.ok(r instanceof Error ? /permission denied/.test(r.message) : r.rowCount === 0, t);
+    }
+  }));
+
   // The rented Mac's texts (00402): it hands texts over and sends what is queued, and learns nothing else.
   const TEXT = "insert into texts (guid, thread, is_from_me, sent_at, stored_by) values ('g', '+15550001', false, now(), 'm') on conflict (guid) do nothing";
   const SEND = "insert into text_sends (to_handle, body) values ('+15550001', 'hi')";

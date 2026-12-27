@@ -1,0 +1,213 @@
+// The Storage backup (storage-backup/) run as it really runs, against a local stand-in for Supabase Storage.
+import { test, describe, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { createHash, randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const HERE = path.resolve(import.meta.dirname, '../storage-backup');
+const md5 = (b) => createHash('md5').update(b).digest('hex');
+const sha = (b) => createHash('sha256').update(b).digest('hex');
+let store, server, base, root, dir, envFile, hits, before;
+
+const put = (name, body, extra = {}, bucket = 'pics') => {
+  const bytes = Buffer.from(body);
+  store.set(`${bucket}/${name}`, { bucket, name, bytes, version: randomUUID(), etag: `"${md5(bytes)}"`, size: bytes.length, type: 'image/jpeg', cache: 'no-cache', ...extra });
+};
+
+beforeEach(async () => {
+  store = new Map(); hits = []; before = null;
+  server = createServer(async (req, res) => {
+    const chunks = []; for await (const c of req) chunks.push(c);
+    const body = Buffer.concat(chunks), url = new URL(req.url, 'http://x');
+    hits.push(`${req.method} ${url.pathname}`);
+    const send = (code, obj) => { res.writeHead(code); res.end(Buffer.isBuffer(obj) ? obj : JSON.stringify(obj)); };
+    if (await before?.(req, res, url)) return;
+    if (url.pathname === '/auth/v1/token') {
+      return JSON.parse(body).password === 'pw' ? send(200, { access_token: 'tok' }) : send(400, { error: 'invalid login' });
+    }
+    const signed = url.pathname.match(/^\/signed\/(.+)$/);
+    if (signed) { store.set(signed[1], { body, headers: req.headers }); return send(200, {}); }
+    if (req.headers.authorization !== 'Bearer tok') return send(401, { message: 'no token' });
+    const list = url.pathname.match(/^\/storage\/v1\/object\/list-v2\/(.+)$/);
+    if (list) {
+      const all = [...store.values()].filter((o) => o.bucket === list[1]).sort((a, b) => (a.name < b.name ? -1 : 1));
+      const from = Number(JSON.parse(body).cursor || 0), page = all.slice(from, from + 2);     // two to a page
+      return send(200, { hasNext: from + 2 < all.length, nextCursor: String(from + 2), folders: [], objects: page.map((o) => ({
+        name: o.name, version: o.version, metadata: { eTag: o.etag, size: o.size, mimetype: o.type, cacheControl: o.cache } })) });
+    }
+    const one = decodeURIComponent(url.pathname).match(/^\/storage\/v1\/object\/(info\/)?authenticated\/(.+)$/);
+    const o = one && store.get(one[2]);
+    if (!o) return send(400, { statusCode: '404', error: 'not_found', message: 'Object not found' });
+    if (one[1]) return send(200, { version: o.version, size: o.size, etag: o.etag, content_type: o.type, cache_control: o.cache });
+    return send(200, o.bytes);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  base = `http://127.0.0.1:${server.address().port}`;
+  root = mkdtempSync(path.join(os.tmpdir(), 'storage-backup-')); dir = path.join(root, 'copy');
+  envFile = path.join(root, 'login.env');
+  writeFileSync(envFile, `SUPABASE_URL=${base}\nSUPABASE_PUBLISHABLE_KEY=pub\nSUPABASE_SVC_EMAIL=e\nSUPABASE_SVC_PASSWORD=pw\n`);
+});
+afterEach(() => { server.closeAllConnections(); server.close(); rmSync(root, { recursive: true, force: true }); });
+
+const node = (script, args, { input = '', env = {} } = {}) => new Promise((resolve) => {
+  const p = spawn(process.execPath, [path.join(HERE, script), ...args], { env: { ...process.env, STORAGE_BACKUP_WAITS: '5,5', STORAGE_BACKUP_SPARE: '0', ...env } });
+  let out = '', err = '';
+  p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (err += d));
+  p.stdin.end(input);
+  p.on('close', (code) => resolve({ code, out, err }));
+});
+const backup = (buckets = ['pics'], env) => node('backup.mjs', [dir, envFile, ...buckets], { env });
+const list = async (...args) => (await node('restore.mjs', ['list', dir, ...args])).out.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+const blob = (body) => path.join(dir, 'files', sha(body).slice(0, 2), sha(body));
+const downloads = () => hits.filter((h) => h.startsWith('GET /storage/v1/object/authenticated/')).length;
+const ok = (r) => assert.equal(r.code, 0, r.out + r.err);
+const three = () => { put('a/1.jpg', 'one'); put('a/2.jpg', 'two'); put('b/3 é#?.jpg', 'three'); };
+
+describe('copying', () => {
+  test('takes every page of every bucket, and gives back the same bytes', async () => {
+    three(); put('a/1.jpg', 'other bucket', {}, 'more');
+    ok(await backup(['pics', 'more']));
+    const r = await node('restore.mjs', ['extract', dir, path.join(root, 'out')]);
+    ok(r); assert.match(r.out, /4 of 4/);
+    for (const [k, o] of store) assert.deepEqual(readFileSync(path.join(root, 'out', k)), o.bytes);
+  });
+  test('downloads nothing when nothing changed', async () => {
+    three(); ok(await backup()); hits = [];
+    ok(await backup()); assert.equal(downloads(), 0);
+  });
+  test('only ever reads from Supabase', async () => {
+    three(); await backup(); store.delete('pics/a/1.jpg'); await backup();
+    for (const h of hits) assert.match(h, /^GET |^POST \/auth\/v1\/token$|^POST \/storage\/v1\/object\/list-v2\//);
+  });
+  test('a file deleted or replaced in Supabase stays, as it was before', async () => {
+    three(); ok(await backup());
+    const then = new Date().toISOString();
+    await new Promise((r) => setTimeout(r, 5));
+    store.delete('pics/a/2.jpg'); put('a/1.jpg', 'one, edited');
+    await backup();                                         // reported as many deleted (below); recorded all the same
+    ok(await backup());
+    assert.deepEqual((await list()).map((e) => e.name).sort(), ['a/1.jpg', 'b/3 é#?.jpg']);
+    ok(await node('restore.mjs', ['extract', dir, path.join(root, 'old'), '--at', then]));
+    assert.equal(readFileSync(path.join(root, 'old/pics/a/2.jpg'), 'utf8'), 'two');
+    assert.equal(readFileSync(path.join(root, 'old/pics/a/1.jpg'), 'utf8'), 'one');
+    assert.deepEqual((await list('--prefix', 'a/')).map((e) => e.sha256), [sha('one, edited')]);
+  });
+  test('a file deleted and put back is there again', async () => {
+    three(); await backup(); store.delete('pics/a/2.jpg'); await backup(); put('a/2.jpg', 'two'); ok(await backup());
+    assert.equal((await list()).length, 3);
+  });
+  test('a run killed partway keeps what it had, and half a line does not spoil the index', async () => {
+    three(); ok(await backup());
+    const index = path.join(dir, 'history.jsonl'), lines = readFileSync(index, 'utf8').split('\n').filter(Boolean);
+    writeFileSync(index, lines.slice(0, 2).join('\n') + '\n' + lines[2].slice(0, 40)); hits = [];
+    ok(await backup());
+    assert.equal(downloads(), 1); assert.equal((await list()).length, 3);
+  });
+});
+
+describe('what goes wrong is reported', () => {
+  test('a passing server error and a dropped connection are retried', async () => {
+    three(); let n = 0;
+    before = (req, res, url) => {
+      if (!url.pathname.endsWith('/a/1.jpg')) return false;
+      n++;
+      if (n === 1) { res.writeHead(503); res.end('busy'); return true; }
+      if (n === 2) { res.writeHead(200, { 'content-length': 100 }); res.write('on'); setTimeout(() => res.destroy(), 5); return true; }
+      return false;
+    };
+    ok(await backup()); assert.equal(n, 3); assert.equal((await list()).length, 3);
+  });
+  test('bytes that are not what Supabase describes are never kept, and the other files still are', async () => {
+    three(); put('a/bad.jpg', 'xxxx', { etag: `"${md5('yyyy')}"` });
+    const r = await backup();
+    assert.equal(r.code, 1); assert.match(r.err, /a\/bad\.jpg/);
+    assert.equal((await list()).length, 3); assert.ok(!existsSync(blob('xxxx')));
+    put('a/bad.jpg', 'yyyy'); ok(await backup()); assert.equal((await list()).length, 4);
+  });
+  test('a file uploaded in parts is checked by its size', async () => {
+    put('v.mov', 'video', { etag: '"0123-2"' }); ok(await backup());
+    put('w.mov', 'video', { etag: '"0123-2"', size: 9 }); assert.equal((await backup()).code, 1);
+  });
+  test('a file replaced or deleted after the listing is taken as it now is, or left out', async () => {
+    three();
+    let once = false;
+    before = (req, res, url) => {
+      if (!once && url.pathname.includes('/authenticated/')) { once = true; put('a/1.jpg', 'newer'); store.delete('pics/a/2.jpg'); }
+      return false;
+    };
+    ok(await backup());
+    const got = await list();
+    assert.equal(got.find((e) => e.name === 'a/1.jpg').version, store.get('pics/a/1.jpg').version);
+    assert.ok(existsSync(blob('newer')));
+  });
+  test('a bucket that lists as empty fails, and nothing is marked deleted', async () => {
+    three(); await backup(); store.clear();
+    const r = await backup();
+    assert.equal(r.code, 1); assert.match(r.err, /no files at all/); assert.equal((await list()).length, 3);
+  });
+  test('one bucket failing does not stop the next', async () => {
+    three(); const r = await backup(['empty', 'pics']);
+    assert.equal(r.code, 1); assert.equal((await list()).length, 3);
+  });
+  test('a refused login fails', async () => {
+    three(); writeFileSync(envFile, readFileSync(envFile, 'utf8').replace('pw', 'no'));
+    const r = await backup(); assert.equal(r.code, 1); assert.match(r.err, /invalid login/);
+  });
+  test('many files deleted at once are recorded and reported', async () => {
+    three(); await backup(); store.delete('pics/a/1.jpg');
+    const r = await backup(); assert.equal(r.code, 1); assert.match(r.err, /1 of its 3 files were deleted/);
+    ok(await backup());
+  });
+  test('files that would fill the disk are not fetched', async () => {
+    three(); put('huge.mov', 'x', { size: 1e18 });
+    const r = await backup(); assert.equal(r.code, 1); assert.match(r.err, /do not fit/); assert.equal(downloads(), 0);
+  });
+  test('a missing or damaged stored file is reported and fetched again', async () => {
+    three(); await backup(); rmSync(blob('one')); writeFileSync(blob('two'), 'tw0');
+    const r = await backup(['pics'], { STORAGE_BACKUP_REREAD_ALL: '1' });
+    assert.equal(r.code, 1); assert.match(r.err, /a\/1\.jpg was missing/); assert.match(r.err, /a\/2\.jpg was damaged/);
+    assert.equal(readFileSync(blob('one'), 'utf8'), 'one'); assert.equal(readFileSync(blob('two'), 'utf8'), 'two');
+    ok(await backup(['pics'], { STORAGE_BACKUP_REREAD_ALL: '1' }));
+  });
+  test('two runs never overlap, and a lock left by a dead one does not block', async () => {
+    three(); await backup();
+    writeFileSync(path.join(dir, 'lock'), String(process.pid)); assert.equal((await backup()).code, 75);
+    writeFileSync(path.join(dir, 'lock'), '999999'); ok(await backup());
+    assert.ok(!readdirSync(dir).includes('lock'));
+  });
+  test('an index that cannot be read stops the run', async () => {
+    three(); await backup(); appendFileSync(path.join(dir, 'history.jsonl'), 'rubbish\n');
+    assert.equal((await backup()).code, 1);
+  });
+});
+
+describe('restoring', () => {
+  test('uploads each file, with its type, to the address it was given', async () => {
+    three(); await backup();
+    const lines = (await list()).map((e) => JSON.stringify({ name: e.name, url: `${base}/signed/${e.sha256}`, sha256: e.sha256, type: e.type, cache: e.cache }));
+    const r = await node('restore.mjs', ['put', dir], { input: lines.join('\n') + '\n' });
+    ok(r); assert.match(r.out, /3 uploaded, 0 failed/);
+    const got = store.get(sha('two'));
+    assert.equal(got.body.toString(), 'two'); assert.equal(got.headers['content-type'], 'image/jpeg'); assert.equal(got.headers['cache-control'], 'no-cache');
+  });
+  test('a damaged copy is never handed out as good', async () => {
+    three(); await backup(); writeFileSync(blob('one'), '0ne');
+    const e = (await list()).find((x) => x.name === 'a/1.jpg');
+    const p = await node('restore.mjs', ['put', dir], { input: JSON.stringify({ ...e, url: `${base}/signed/x` }) + '\n' });
+    assert.equal(p.code, 1); assert.ok(!store.has('x'));
+    const x = await node('restore.mjs', ['extract', dir, path.join(root, 'out')]);
+    assert.equal(x.code, 1); assert.match(x.out, /2 of 3/);
+  });
+  test('extract writes nothing outside its folder and overwrites nothing', async () => {
+    three(); await backup();
+    appendFileSync(path.join(dir, 'history.jsonl'), JSON.stringify({ at: new Date(0).toISOString(), op: 'put', bucket: 'pics', name: '../../../escaped', version: 'v', sha256: sha('one'), size: 3 }) + '\n');
+    const out = path.join(root, 'x/out');
+    assert.equal((await node('restore.mjs', ['extract', dir, out])).code, 1);
+    assert.ok(!existsSync(path.join(root, 'escaped')));
+    assert.match((await node('restore.mjs', ['extract', dir, out])).out, /0 of 4/);
+  });
+});

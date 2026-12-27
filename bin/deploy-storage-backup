@@ -1,0 +1,20 @@
+#!/bin/bash
+# Put the storage backup of origin/main on the rented Mac and load its daily job (README § The frame pictures' backup).
+# Push first. That Mac has no git, so it is sent the files. It refuses while a run is going.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+git fetch -q origin main
+sha=$(git rev-parse --short origin/main)
+git archive origin/main storage-backup launchd/com.jaredgantt.storage-backup.plist test/storageBackup.test.mjs |
+  ssh mac-rented "set -e
+    d=\$HOME/.local/share/storage-backup; l=com.jaredgantt.storage-backup; u=gui/\$(id -u)
+    rm -rf \$d/new; mkdir -p \$d/new; tar x -C \$d/new; echo $sha > \$d/new/RELEASE
+    [ -s \$HOME/.config/storage-backup/login.env ] || { echo 'no login there: bin/make-service-user frame-backup' >&2; exit 1; }
+    (cd \$d/new && \$HOME/.local/node/bin/node --test test/storageBackup.test.mjs > \$d/test.log 2>&1) || { tail -40 \$d/test.log >&2; exit 1; }
+    [ ! -s \$HOME/storage-backup/lock ] || ! kill -0 \$(cat \$HOME/storage-backup/lock) 2>/dev/null || { echo 'a backup is running there; try again when it is done' >&2; exit 1; }
+    rm -rf \$d/release; mv \$d/new \$d/release
+    p=\$HOME/Library/LaunchAgents/\$l.plist
+    launchctl bootout \$u/\$l 2>/dev/null || true
+    for i in \$(seq 20); do launchctl print \$u/\$l >/dev/null 2>&1 || break; sleep 1; done
+    cp \$d/release/launchd/\$l.plist \$p; launchctl bootstrap \$u \$p
+    launchctl print \$u/\$l >/dev/null && echo 'storage-backup $sha is loaded there'"

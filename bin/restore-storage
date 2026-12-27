@@ -1,0 +1,70 @@
+#!/usr/bin/env node
+// Put files back into Supabase Storage from the copy on the rented Mac (README § The frame pictures' backup).
+//
+//   bin/restore-storage [--at <time>] [--bucket <b>] [--prefix <p>] [--replace] [--into <bucket>] [--go]
+//
+// Without --go it only says what it would do. It uploads the files the bucket no longer has; --replace also puts back
+// the older version of one that has changed since. --into sends them to another bucket.
+// The rented Mac never sees the Supabase key: this machine makes one signed upload address per file (good for two
+// hours, for that path alone) and the rented Mac uploads straight to them.
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+
+const { values: opt } = parseArgs({ options: { at: { type: 'string' }, bucket: { type: 'string' }, prefix: { type: 'string' },
+  into: { type: 'string' }, replace: { type: 'boolean' }, go: { type: 'boolean' } } });
+const [HOST, REMOTE] = [process.env.STORAGE_BACKUP_HOST || 'mac-rented', '.local/share/storage-backup/release/storage-backup/restore.mjs'];
+const env = Object.fromEntries(readFileSync(process.env.DATA_LAYER_ENV || new URL('../.env', import.meta.url), 'utf8').split('\n')
+  .filter((l) => /^SUPABASE_\w+=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1).replace(/^["']|["']$/g, '')]));
+const H = { apikey: env.SUPABASE_KEY, Authorization: `Bearer ${env.SUPABASE_KEY}`, 'Content-Type': 'application/json' };
+const api = async (path, body, headers = {}) => {
+  const res = await fetch(`${env.SUPABASE_URL}/storage/v1${path}`, { method: 'POST', headers: { ...H, ...headers }, body: JSON.stringify(body) });
+  if (!res.ok) throw new Error(`${path}: HTTP ${res.status} ${await res.text()}`);
+  return res.json();
+};
+const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+const remote = (args, input) => {
+  const r = spawnSync('ssh', ['-o', 'BatchMode=yes', HOST, `.local/node/bin/node ${REMOTE} ${args.map(quote).join(' ')}`],
+    { input, encoding: 'utf8', maxBuffer: 1e9, stdio: ['pipe', 'pipe', 'inherit'] });
+  if (r.status !== 0) throw new Error(`${args[0]} on ${HOST} exited ${r.status}\n${r.stdout.slice(-2000)}`);
+  return r.stdout;
+};
+async function live(bucket) {
+  const files = new Map();
+  for (let cursor; ;) {
+    const page = await api(`/object/list-v2/${bucket}`, { prefix: '', limit: 1000, with_delimiter: false, ...(cursor && { cursor }) });
+    for (const o of page.objects) files.set(o.name, o);
+    if (!page.hasNext) return files;
+    cursor = page.nextCursor;
+  }
+}
+
+const filters = ['at', 'bucket', 'prefix'].flatMap((k) => (opt[k] ? [`--${k}`, opt[k]] : []));
+const kept = remote(['list', 'storage-backup', ...filters]).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+const target = (f) => opt.into || f.bucket;
+const now = new Map();
+for (const b of new Set(kept.map(target))) now.set(b, await live(b));
+const todo = kept.filter((f) => {
+  const there = now.get(target(f)).get(f.name);
+  return !there || (opt.replace && there.version !== f.version);
+});
+console.log(`${kept.length} files in the copy match; ${todo.length} to upload (${(todo.reduce((n, f) => n + f.size, 0) / 1e6).toFixed(1)} MB)`);
+for (const f of todo.slice(0, 10)) console.log(`  ${target(f)}/${f.name}`);
+if (todo.length > 10) console.log(`  … and ${todo.length - 10} more`);
+if (!opt.go) { if (todo.length) console.log('nothing uploaded; add --go to do it'); process.exit(0); }
+
+for (let i = 0; i < todo.length; i += 500) {     // in batches, so no address outlives its two hours
+  const batch = todo.slice(i, i + 500), lines = [];
+  for (let j = 0; j < batch.length; j += 10) {
+    lines.push(...await Promise.all(batch.slice(j, j + 10).map(async (f) => {
+      const { url } = await api(`/object/upload/sign/${target(f)}/${f.name.split('/').map(encodeURIComponent).join('/')}`, {}, { 'x-upsert': 'true' });
+      return JSON.stringify({ name: f.name, url: `${env.SUPABASE_URL}/storage/v1${url}`, sha256: f.sha256, type: f.type, cache: f.cache });
+    })));
+  }
+  process.stdout.write(remote(['put', 'storage-backup'], lines.join('\n') + '\n'));
+}
+const after = new Map();
+for (const b of new Set(todo.map(target))) after.set(b, await live(b));
+const missing = todo.filter((f) => Number(after.get(target(f)).get(f.name)?.metadata?.size) !== f.size);
+if (missing.length) { console.error(`${missing.length} are still not there: ${missing.slice(0, 10).map((f) => f.name).join(', ')}`); process.exit(1); }
+console.log(`${todo.length} files are back in Supabase`);
