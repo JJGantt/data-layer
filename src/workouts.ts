@@ -498,26 +498,29 @@ export async function setWatcher(exercise_id: number, weight_lbs: number): Promi
     throw new ValidationError('weight_lbs must be >= 0 (bodyweight = 0)');
   }
   // Named by id exactly as log_set is, so a watch-logged set is indistinguishable from a hand-logged
-  // one and inherits the same muscle map. The catalog NAME is stored alongside because 00046's
-  // trigger reads it when it turns a watch report into a set.
+  // one and inherits the same muscle map. The catalog NAME is stored alongside for the readers that show
+  // the watcher (the hub, workset_watcher()).
   const entry = await requireExercise(exercise_id);
-  const { data } = await sb.from('set_watcher')
+  const { data, error } = await sb.from('set_watcher')
     .update({ exercise: entry.name, exercise_id: entry.id, weight_lbs, armed_at: new Date().toISOString(), last_set_at: null })
-    .eq('id', 1).select().maybeSingle();
+    .eq('id', 1).select().single();
+  if (error) throw new Error(`the rep watcher was not set: ${error.message}`);
   return data as SetWatcher;
 }
 
 /** Stop logging watch-counted sets. */
 export async function clearWatcher(): Promise<void> {
   const sb = getClient();
-  await sb.from('set_watcher')
-    .update({ exercise: null, weight_lbs: null, armed_at: null, last_set_at: null })
+  const { error } = await sb.from('set_watcher')
+    .update({ exercise: null, exercise_id: null, weight_lbs: null, armed_at: null, last_set_at: null })
     .eq('id', 1);
+  if (error) throw new Error(`the rep watcher was not cleared: ${error.message}`);
 }
 
 export async function getWatcher(): Promise<SetWatcher> {
   const sb = getClient();
-  const { data } = await sb.from('set_watcher').select('*').eq('id', 1).maybeSingle();
+  const { data, error } = await sb.from('set_watcher').select('*').eq('id', 1).maybeSingle();
+  if (error) throw new Error(`the rep watcher could not be read: ${error.message}`);
   return (data || { exercise: null, weight_lbs: null, armed_at: null, last_set_at: null }) as SetWatcher;
 }
 

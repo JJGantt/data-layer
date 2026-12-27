@@ -1,0 +1,99 @@
+// Which exercise a watch set is logged as (migration 00408): the one armed when the set happened,
+// however long its report took to arrive.
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { withRollback } from './db.mjs';
+
+const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+
+// Two exercises of the test's own, and a watcher that is off.
+const world = (fn) => withRollback(async (c) => {
+  const ids = {};
+  for (const name of ['Late Press', 'Late Row']) {
+    ids[name] = (await c.query('insert into exercise_catalog (name, categories) values ($1, $2) returning id', [name, ['push']])).rows[0].id;
+  }
+  const arm = (name, weight, min) => c.query(
+    'update set_watcher set exercise = $1, exercise_id = $2, weight_lbs = $3, armed_at = $4, last_set_at = null where id = 1',
+    [name, ids[name], weight, ago(min)]);
+  const clear = () => c.query(
+    'update set_watcher set exercise = null, weight_lbs = null, armed_at = null, last_set_at = null where id = 1');
+  const report = async (reps, min, extra = {}) => (await c.query(
+    'insert into workset_reports (reps, occurred_at, corrected_reps, deleted) values ($1, $2, $3, $4) returning id',
+    [reps, ago(min), extra.corrected ?? null, extra.deleted ?? false])).rows[0].id;
+  const logged = async (id) => (await c.query(
+    'select s.exercise, s.weight_lbs, s.reps from workset_reports r join sets s on s.id = r.set_id where r.id = $1', [id])).rows[0] ?? null;
+  const watcher = async () => (await c.query('select * from set_watcher where id = 1')).rows[0];
+  await clear();
+  return fn({ c, arm, clear, report, logged, watcher });
+});
+
+describe('a watch set is logged as what was armed when it happened', () => {
+  test('a set reported at once, and one with nothing armed', () => world(async (w) => {
+    assert.equal(await w.logged(await w.report(8, 0)), null);
+    await w.arm('Late Press', 80, 1);
+    assert.deepEqual(await w.logged(await w.report(9, 0)), { exercise: 'Late Press', weight_lbs: 80, reps: 9 });
+    assert.ok((await w.watcher()).last_set_at, 'the set keeps the watcher armed');
+  }));
+
+  test('sets that arrive long after the arming lapsed, each keeping it alive for the next', () => world(async (w) => {
+    await w.arm('Late Press', 80, 60);
+    for (const min of [55, 47, 39]) assert.ok(await w.logged(await w.report(10, min)), `the set ${min} minutes ago`);
+    // Twenty minutes after the last one: the arming had lapsed by then.
+    assert.equal(await w.logged(await w.report(10, 19)), null);
+  }));
+
+  test('a set from before another exercise was armed is logged as its own', () => world(async (w) => {
+    await w.arm('Late Press', 80, 30);
+    await w.arm('Late Row', 100, 5);
+    const row = await w.report(12, 3);
+    const press = await w.report(8, 25);
+    assert.equal((await w.logged(press)).exercise, 'Late Press');
+    assert.equal((await w.logged(row)).exercise, 'Late Row');
+    // The older set moved nothing on the exercise armed now.
+    assert.ok(Date.now() - new Date((await w.watcher()).last_set_at) < 4 * 60_000);
+  }));
+
+  test('a set from before the watcher was cleared is logged; one after is not', () => world(async (w) => {
+    await w.arm('Late Press', 80, 5);
+    await w.clear();
+    assert.ok(await w.logged(await w.report(8, 4)));
+    await w.c.query("update set_watcher_armings set ended_at = now() - interval '2 minutes' where exercise = 'Late Press'");
+    assert.equal(await w.logged(await w.report(9, 1)), null);
+  }));
+
+  test('a set done before anything was armed is never logged', () => world(async (w) => {
+    await w.arm('Late Press', 80, 5);
+    assert.equal(await w.logged(await w.report(8, 6)), null);
+  }));
+
+  test('sets arriving out of order never move the watcher back', () => world(async (w) => {
+    await w.arm('Late Press', 80, 9);
+    await w.report(8, 1);
+    const at = (await w.watcher()).last_set_at;
+    await w.report(8, 7);
+    assert.deepEqual((await w.watcher()).last_set_at, at);
+  }));
+
+  test('a report edited before it was sent is logged as edited, and a removed one not at all', () => world(async (w) => {
+    await w.arm('Late Press', 80, 5);
+    assert.equal((await w.logged(await w.report(8, 2, { corrected: 11 }))).reps, 11);
+    const gone = await w.report(9, 1, { deleted: true });
+    assert.equal(await w.logged(gone), null);
+    assert.ok(gone, 'the report itself is kept');
+  }));
+
+  test('the same report twice is one row', () => world(async (w) => {
+    const at = ago(3);
+    await w.c.query('insert into workset_reports (reps, occurred_at) values (8, $1)', [at]);
+    await assert.rejects(w.c.query('insert into workset_reports (reps, occurred_at) values (8, $1)', [at]), { code: '23505' });
+  }));
+
+  test('signed-in and anonymous clients cannot read the armings', () => world(async (w) => {
+    for (const role of ['anon', 'authenticated']) {
+      await w.c.query('savepoint s');
+      await w.c.query(`set local role ${role}`);
+      await assert.rejects(w.c.query('select * from set_watcher_armings'), /permission denied/);
+      await w.c.query('rollback to savepoint s');
+    }
+  }));
+});

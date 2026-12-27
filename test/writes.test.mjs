@@ -7,7 +7,7 @@ import { fakeRest } from './fakeRest.mjs';
 const db = await fakeRest({ walmart_cart: 'item_id', walmart_orders: 'order_number', surf_alarms: 'day' });
 const { getClient } = await import('../dist/client.js');
 assert.match(getClient().supabaseUrl, /^http:\/\/127\.0\.0\.1/, 'never the live project');
-const { logSets, listWorkoutDays } = await import('../dist/workouts.js');
+const { logSets, listWorkoutDays, setWatcher, clearWatcher, getWatcher } = await import('../dist/workouts.js');
 const { saveRecipe } = await import('../dist/recipes.js');
 const { setCart, recordOrder } = await import('../dist/shopping.js');
 const { resolveListItemId } = await import('../dist/lists.js');
@@ -51,6 +51,26 @@ test('list_workouts reaches days past the first 1000 sets', async () => {
   const days = await listWorkoutDays(140);
   assert.equal(days.length, 140);
   assert.ok(days.every((d) => d.setCount === 10));
+});
+
+describe('the rep watcher', () => {
+  beforeEach(() => {
+    db.tables.exercise_catalog = [{ id: 7, name: 'Shrug' }];
+    db.tables.set_watcher = [{ id: 1, exercise: 'Row', exercise_id: 8, weight_lbs: 50, armed_at: '2026-12-01T10:00:00Z', last_set_at: '2026-12-01T10:05:00Z' }];
+  });
+  test('is armed afresh, and cleared whole', async () => {
+    const w = await setWatcher(7, 90);
+    assert.deepEqual([w.exercise, w.exercise_id, w.weight_lbs, w.last_set_at], ['Shrug', 7, 90, null]);
+    await clearWatcher();
+    const { id, ...rest } = db.tables.set_watcher[0];
+    assert.ok(Object.values(rest).every((v) => v === null), JSON.stringify(rest));
+  });
+  test('a refused read or write is an error, never a watcher that looks set', async () => {
+    db.refuse = (m, t) => (t === 'set_watcher' ? 'down' : null);
+    await assert.rejects(setWatcher(7, 90), /down/);
+    await assert.rejects(clearWatcher(), /down/);
+    await assert.rejects(getWatcher(), /down/);
+  });
 });
 
 describe('save_recipe', () => {

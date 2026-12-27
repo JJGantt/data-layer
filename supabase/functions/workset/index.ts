@@ -3,7 +3,8 @@
 // checked against the SHA-256 digests in this function's WORKSET_DEVICE_SHA256 secret (auth.mjs), and
 // the work is done with the service role.
 //
-//   POST  /functions/v1/workset/report          {reps, occurred_at, session, algorithm}
+//   POST  /functions/v1/workset/report          {reps, occurred_at, session, algorithm}, with corrected_reps
+//                                               and/or deleted when the wrist edited it before it was sent
 //         -> 201 [row], the inserted report (what PostgREST's return=representation gives), or 200 [row]
 //            when a report with the same occurred_at and reps is already stored (a resend)
 //   PATCH /functions/v1/workset/report?id=<id>  {corrected_reps} and/or {deleted}
@@ -15,8 +16,9 @@
 //         -> 204 when every failure among them reached the ops responder, 502 when not (the app keeps
 //            them and sends them again), 400 for a body that is not a batch (ops.mjs)
 //
-// A report becomes a logged set by the workset_report_to_set() trigger and an amendment edits that set
-// by workset_report_amend() (00045/00046), so the function writes only the report columns. Only
+// A report becomes a logged set by the workset_report_to_set() trigger, as the exercise armed when the set
+// happened (00408), and an amendment edits that set
+// by workset_report_amend() (00045), so the function writes only the report columns. Only
 // corrected_reps and deleted are amendable, and only on a report from the last two hours. set_id is
 // never client-writable: workset_report_amend() acts on whatever set it names.
 //
@@ -53,18 +55,28 @@ const optText = (v: unknown) => v === undefined || v === null || typeof v === "s
 async function fileReport(req: Request): Promise<Response> {
   const b = await req.json().catch(() => null);
   if (!b || !isInt(b.reps) || b.reps <= 0 || typeof b.occurred_at !== "string"
-      || !Number.isFinite(Date.parse(b.occurred_at)) || !optText(b.session) || !optText(b.algorithm)) {
+      || !Number.isFinite(Date.parse(b.occurred_at)) || !optText(b.session) || !optText(b.algorithm)
+      || !(b.corrected_reps == null || (isInt(b.corrected_reps) && b.corrected_reps > 0))
+      || !(b.deleted == null || typeof b.deleted === "boolean")) {
     return json({ error: "bad report" }, 400);
   }
   // The app resends a report whose answer it never got (its queue), so one already stored for the same
   // moment and count is answered with that row rather than stored twice.
-  const prior = await db.from("workset_reports").select()
+  const stored = () => db.from("workset_reports").select()
     .eq("occurred_at", b.occurred_at).eq("reps", b.reps).limit(1);
+  const prior = await stored();
   if (prior.error) throw new Error(`lookup: ${prior.error.message}`);
   if (prior.data.length) return json(prior.data, 200);
   const { data, error } = await db.from("workset_reports")
-    .insert({ reps: b.reps, occurred_at: b.occurred_at, session: b.session ?? null, algorithm: b.algorithm ?? null })
+    .insert({ reps: b.reps, occurred_at: b.occurred_at, session: b.session ?? null, algorithm: b.algorithm ?? null,
+              corrected_reps: b.corrected_reps ?? null, deleted: b.deleted ?? false })
     .select();
+  // The other copy of a resend was stored between the lookup and the insert (workset_reports_once, 00408).
+  if (error?.code === "23505") {
+    const twin = await stored();
+    if (twin.error) throw new Error(`lookup: ${twin.error.message}`);
+    if (twin.data.length) return json(twin.data, 200);
+  }
   if (error) throw new Error(`insert: ${error.message}`);
   return json(data, 201);
 }
