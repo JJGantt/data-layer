@@ -6,6 +6,7 @@ import { ValidationError } from './helpers.js';
 import { BUCKET } from './images.js';
 import { callerSessionId } from './caller.js';
 import { machinesReady } from './desk.js';
+import { describeShowing, type Showing } from './handoffFront.js';
 
 // HANDOFFS — a session stuck on something only Jared can do hands him the screen it is stuck on.
 //
@@ -236,6 +237,8 @@ export interface Framing {
   region?: { x: number; y: number; w: number; h: number };
   /** pi-browser: the element to show (plus a margin), followed as the page changes. */
   selector?: string;
+  /** mac-chrome: the tab to put in front, by its Claude in Chrome tab id. */
+  tab?: string;
   /** The outcome that ends his step, in plain words ('the Walmart account page shows "Hi, Jared"'). The
    *  agent checks it each time his input pauses and wakes the session only once it shows (handoffOutcome.ts). */
   done_when?: string;
@@ -268,12 +271,13 @@ export function framingError(target: string, f: Framing): string | null {
     + 'so the screen already shows his step.';
 }
 
-export async function requestHandoff(target: string, note: string, f: Framing = {}): Promise<string> {
+export async function requestHandoff(target: string, note: string, f: Framing = {}): Promise<{ text: string; png?: Buffer | null }> {
   if (!(TARGETS as readonly string[]).includes(target)) {
     throw new ValidationError(`target must be one of ${TARGETS.join(', ')}`);
   }
   const bad = framingError(target, f) || outcomeError(f);
   if (bad) throw new ValidationError(bad);
+  if (f.tab && target !== 'mac-chrome') throw new ValidationError('`tab` is for mac-chrome: a Claude in Chrome tab id');
   const outcome = { done_when: (f.done_when || '').trim().slice(0, 500) || null, done_url: (f.done_url || '').trim().slice(0, 300) || null };
   const reg = f.region;
   await refuseIfGone(target);
@@ -286,17 +290,17 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
   if (drivenId) {
     const busy = await screenBusy(target);
     const { data: h, error } = await getClient().from('handoffs')
-      .update({ driver: null, ...(busy ? { status: 'queued' } : {}), note: note.slice(0, 300), region: reg || null, selector: f.selector || null, ...outcome,
+      .update({ driver: null, ...(busy ? { status: 'queued' } : {}), note: note.slice(0, 300), region: reg || null, selector: f.selector || null, tab: f.tab || null, ...outcome,
         updated_at: new Date().toISOString() })
       .eq('id', drivenId).eq('driver', 'session').in('status', ['new', 'open']).select('id,target,seq').maybeSingle();
     if (error) console.error(`[handoff] could not hand over driven screen ${drivenId}: ${error.message}`);
-    if (h && busy) return QUEUED(h.id);
+    if (h && busy) return { text: QUEUED(h.id) };
     if (h) {
       const { error: ins } = await getClient().from('handoff_actions')
         .insert({ handoff: h.id, target: h.target, seq: h.seq, full: true, source: 'session', kind: 'refresh' });
-      if (ins) console.error(`[handoff] ${h.id} handed over, but its refresh failed: ${ins.message}`);
-      return `Handed to Jared (handoff ${h.id}, the screen you were driving). ${linkLine(h.id)} End your turn now and do not wait for it: `
-        + `once the outcome you named shows, and when it ends, a message starting "[Handoff ${h.id}]" arrives and starts your next turn.`;
+      if (ins) throw new Error(`the screen you were driving was made his, but its refresh failed: ${ins.message}`);
+      const r = await within((sig) => until(h.id, (x) => (x.seq || 0) > h.seq || ended(x), DRIVE_BACKSTOP_MS, sig), 'putting it up', target);
+      return ended(r) ? { text: endedMessage(r) } : up(h.id, target);
     }
     // It ended between the read and the update: a new handoff follows.
   }
@@ -305,7 +309,7 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
       app: f.app || null, region: reg || null, selector: f.selector || null, ...outcome })
     .select('id').single();
   if (error) throw new Error(`could not open the handoff: ${error.message}`);
-  if (!sid) return endedMessage(await until(data.id, ended));
+  if (!sid) return { text: endedMessage(await until(data.id, ended)) };
   // Up on his phone (or failed before it got there): that is all the session waits for.
   let r: Row;
   try {
@@ -314,10 +318,26 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
     await endUnanswered(data.id, (e as Error).message);
     throw e;
   }
-  if (ended(r)) return endedMessage(r);
-  if (r.status === 'queued') return QUEUED(data.id);
-  return `Handed to Jared (handoff ${data.id}). ${linkLine(data.id)} End your turn now and do not wait for it: once the outcome you named shows, `
-    + `and when it ends, a message starting "[Handoff ${data.id}]" arrives and starts your next turn.`;
+  if (ended(r)) return { text: endedMessage(r) };
+  if (r.status === 'queued') return { text: QUEUED(data.id) };
+  return up(data.id, target);
+}
+
+/** What the session is told once its ask is up: what is really in front, with the picture of it, so a session
+ *  whose page is behind another tab sees that now rather than Jared finding it later. */
+async function up(id: string, target: string): Promise<{ text: string; png: Buffer | null }> {
+  const s = await shot(id);
+  const { data, error } = await getClient().from('handoffs').select('showing').eq('id', id).single();
+  if (error) console.error(`[handoff] could not read what ${id} is showing: ${error.message}`);
+  return { text: upMessage(id, target, data?.showing), png: s.png };
+}
+
+export function upMessage(id: string, target: string, showing?: Showing | null): string {
+  const mac = target.startsWith('mac-');
+  return (mac ? `In front on the Mac's screen now (handoff ${id}): ${describeShowing(showing)}. ` : `Open to Jared on the Pi's browser (handoff ${id}). `)
+    + 'The screenshot is what he will see: if it is not his step, put that right and ask again before you reply. '
+    + `${linkLine(id, mac)} End your turn now and do not wait for it: once the outcome you named shows, `
+    + `and when it ends, a message starting "[Handoff ${id}]" arrives and starts your next turn.`;
 }
 
 /**
@@ -352,12 +372,14 @@ async function screenBusy(target: string): Promise<boolean> {
   return !!data?.length;
 }
 
-/** The step's own address: in the hub app a tap on it goes to that screen, so Jared never looks for the notification. */
-export const linkLine = (id: string): string => `ALWAYS put this link in your reply, as the way to it, never "on your phone" `
-  + `or "the notification": [Go to the screen](${hubUrl()}/handoff/${id}).`;
+/** The step's own address, and how to speak of it. On the Mac, opening it is what brings the thing to the front again
+ *  (handoffAgent.ts `showAsk`), so what a session says is true whenever he gets to it. */
+export const linkLine = (id: string, mac = true): string => `ALWAYS put this link in your reply: [Go to the screen](${hubUrl()}/handoff/${id}). `
+  + (mac ? 'It opens the live view of the Mac and puts this back in front if anything else has come up since. Say what is on the Mac\'s screen and what he does there. ' : '')
+  + 'Never say you handed him a screen, or that something is "on your phone" or in "the notification": nothing was sent there but a link.';
 
-const QUEUED = (id: string) => `Queued (handoff ${id}): another session's handoff is open on that screen, and this one goes to Jared `
-  + `when that one ends. End your turn now and do not wait for it: a message starting "[Handoff ${id}]" arrives when he finishes.`;
+const QUEUED = (id: string) => `Not in front yet (handoff ${id}): he is working on another session's step on that screen. It comes to the front when `
+  + `that one ends, or as soon as he opens its link. ${linkLine(id)} End your turn now and do not wait for it: a message starting "[Handoff ${id}]" arrives when he finishes.`;
 
 /** The newest screen this session is driving on that target (and app), still open, or null. */
 async function drivenScreen(session: string, target: string, app: string | null): Promise<string | null> {
@@ -830,10 +852,12 @@ export function screenLocked(ioregRoot: string): boolean {
   return /"CGSSessionScreenIsLocked"\s*=\s*Yes/.test(ioregRoot);
 }
 
-/** Whether a handoff failure is reported as an error. A locked Mac is not a fault: the asking session is told why,
- *  and it is counted as an occurrence so a run of them still shows. */
+/** An ask naming a Chrome tab that is not there. */
+export const NO_SUCH_TAB = 'his Chrome has no tab';
+/** Whether a handoff failure is reported as an error. A locked Mac is not a fault, nor is a tab id the session got wrong:
+ *  the asking session is told why, and it is counted as an occurrence so a run of them still shows. */
 export function failureIsError(why: string): boolean {
-  return !why.includes(MAC_LOCKED);
+  return !why.includes(MAC_LOCKED) && !why.includes(NO_SUCH_TAB);
 }
 
 /** What `open` throws for a drive the agent failed. A refusal (inUseRefusal) is the guard working and a locked Mac is

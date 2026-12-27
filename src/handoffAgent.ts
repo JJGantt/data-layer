@@ -24,9 +24,10 @@ import { onInserts } from './realtime.js';
 import { uuid } from './helpers.js';
 import { BUCKET } from './images.js';
 import { cropPng, diffFraction } from './pngDiff.js';
-import { activityMessage, agentWorker, failureIsError, MAC_LOCKED, screenLocked, AGENT_BEAT_MS, ASK_EXPIRE_MS, ASK_EXPIRED_ERROR, askExpired, bannerText, beatFailureLevel, endedMessage, HisInput, inUseRefusal, updateLive } from './handoff.js';
+import { activityMessage, agentWorker, failureIsError, MAC_LOCKED, screenLocked, AGENT_BEAT_MS, ASK_EXPIRE_MS, ASK_EXPIRED_ERROR, askExpired, bannerText, beatFailureLevel, endedMessage, HisInput, inUseRefusal, NO_SUCH_TAB, updateLive } from './handoff.js';
 import { followUp } from './desk.js';
 import { judgeShot, pauseVerdict, type Look } from './handoffOutcome.js';
+import { CHROME_SCRIPT, chromeShowing, onShow, tabToShow, type ChromeWin, type Showing } from './handoffFront.js';
 import { signedRow } from './desksign.js';
 import { appEnv } from './appEnv.js';
 
@@ -51,7 +52,7 @@ type Rect = { x: number; y: number; w: number; h: number };
 /** What a handoff asked to be shown: `app` (mac-screen), `region` (fractions of the screen or page),
  *  `selector` (pi-browser), and Jared's `whole` toggle. */
 type Ask = { id: string; target: string; app: string | null; region: Rect | null; selector: string | null; whole: boolean;
-  session?: string | null };
+  session?: string | null; driver?: string | null; tab?: string | null; showing?: Showing | null; taps?: number; typed?: number };
 interface Screen {
   shot(h: Ask): Promise<Frame>;
   /** A click at a fraction of `rect`: `button` left or right, `clicks` 1 or 2, `modifiers` held. */
@@ -115,11 +116,11 @@ async function captureRect(rect: Rect): Promise<Buffer> {
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
-// A mac-chrome handoff is his Chrome brought to the front AS IT STANDS, never a tab chosen for it. A page
+// EACH SCREENSHOT AND TAP takes his Chrome AS IT STANDS, never a tab chosen for it. A page
 // he works through opens windows of its own (a card form, a 3-D Secure check) in front of the one he was
 // on; selecting a tab before each screenshot or tap would put the old window back over the new one, so he
-// would see the unchanged page and each tap would open another copy behind it. Putting the session's page
-// in front before asking is the session's job, done once, before the handoff.
+// would see the unchanged page and each tap would open another copy behind it. A tab is selected at two
+// moments only: when the ask goes up (the `tab` it named) and when he opens it (`showAsk`).
 
 // TWO CHROMES CAN BE RUNNING: his own, which the Claude extension drives, and an on-demand one started with
 // its own --user-data-dir (the YouTube sign-in browser, data-layer youtubeAccount.ts). AppleScript's
@@ -135,15 +136,32 @@ async function mainChromePid(): Promise<number | null> {
   return null;
 }
 
-/** The address of the page in front in his Chrome, asked of that process by pid: a script that names the app
- *  "Google Chrome" may be answered by the other one, which has no such window. */
-export async function chromeAddress(d = {
+const askChrome = {
   pid: mainChromePid,
-  script: async (js: string) => (await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 10_000 })).stdout,
-}): Promise<string | null> {
+  script: async (args: string[]) => (await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', CHROME_SCRIPT, ...args], { timeout: 15_000, maxBuffer: 8 << 20 })).stdout,
+};
+
+/** His own Chrome's windows, front first, asked of that process by pid. Given a window and tab, that tab is put in
+ *  front of them first, and it is an error when it did not come. */
+export async function chromeWins(show: [win: string, tab: string] | [] = [], d = askChrome): Promise<ChromeWin[]> {
   const pid = await d.pid();
   if (!pid) throw new Error('his Chrome is not running');
-  return (await d.script(`Application(${pid}).windows[0].activeTab.url()`)).trim() || null;
+  const wins = JSON.parse(await d.script([String(pid), ...show])) as ChromeWin[];
+  if (show.length && wins[0]?.active !== show[1]) throw new Error('Chrome did not bring the tab forward');
+  return wins;
+}
+
+/** The address of the page in front in his Chrome. */
+export async function chromeAddress(d = askChrome): Promise<string | null> {
+  const front = (await chromeWins([], d))[0];
+  if (!front) throw new Error('his Chrome has no window');
+  return front.tabs.find((t) => t.id === front.active)?.url || null;
+}
+
+/** What is in front on the Mac now, for an ask to record. */
+async function showingNow(target: string): Promise<Showing> {
+  const app = await frontName();
+  return target === 'mac-chrome' ? chromeShowing(app, await chromeWins()) : { app };
 }
 
 /** The pid of the app in front, as LaunchServices has it. */
@@ -558,7 +576,7 @@ const askTimers = new Map<string, NodeJS.Timeout>();
 function watchAsk(handoff: string, last = Date.now()): void {
   clearTimeout(askTimers.get(handoff));
   askTimers.set(handoff, setTimeout(() => expireAsk(handoff).catch((e: any) =>
-    console.error(`[handoff] ${handoff}: expiring the ask failed: ${e.message}`)), Math.max(0, last + ASK_EXPIRE_MS - Date.now())));
+    console.error(`[handoff] ${handoff}: expiring the ask failed: ${e.message}`)), Math.max(0, last + ASK_EXPIRE_MS - Date.now())).unref());
 }
 async function expireAsk(handoff: string): Promise<void> {
   askTimers.delete(handoff);
@@ -587,7 +605,7 @@ const sameRect = (a: Rect, b: Rect) => ['x', 'y', 'w', 'h'].every((k) => Math.ab
 
 // ---- the work ---------------------------------------------------------------------------------------
 
-const ASK = 'id,target,app,region,selector,whole,session,driver,requested';
+const ASK = 'id,target,app,region,selector,whole,session,driver,requested,tab,showing';
 
 // ONE AT A TIME ON ONE SCREEN. The Mac's display has one keyboard focus, so two sessions' asks open on it
 // at once take each other's typing (one session's keychain dialog held the focus while another's sign-in
@@ -630,14 +648,14 @@ async function retireOlder(session: string, keep: string, targets = answering,
  * opens, because an ask nobody is touching held the screen and his newest one never reached him.
  */
 const ACTIVE_MS = Number(process.env.HANDOFF_ACTIVE_MS || 2 * 60_000);
-async function takeFront(target: string, id: string): Promise<boolean> {
+async function takeFront(target: string, id: string, always = false): Promise<boolean> {
   const cur = await frontAsk(target, id);
   if (!cur) return true;
   const { data: r } = await getClient().from('handoffs').select('created_at,active_at').eq('id', cur).single();
-  if (r && Date.now() - await lastActivity(cur, r.created_at, r.active_at) < ACTIVE_MS) return false;
+  if (!always && r && Date.now() - await lastActivity(cur, r.created_at, r.active_at) < ACTIVE_MS) return false;
   await getClient().from('handoffs').update({ status: 'queued', updated_at: new Date().toISOString() }).eq('id', cur).eq('status', 'open');
   clearTimeout(expiries.get(cur)); expiries.delete(cur);
-  console.log(`[handoff] ${cur} idle: back in the queue so ${id} can open (its session is not woken)`);
+  console.log(`[handoff] ${cur} ${always ? 'left for another he opened' : 'idle'}: back in the queue so ${id} can open (its session is not woken)`);
   return true;
 }
 
@@ -658,7 +676,19 @@ async function promote(target: string): Promise<void> {
 
 async function publish(h: Ask, extra: Record<string, unknown> = {}): Promise<void> {
   const handoff = h.id;
+  // The first screenshot of a Mac ask: the tab it named goes in front, and what is then in front is recorded.
+  const first = h.target.startsWith('mac-') && !h.driver && !h.showing;
+  if (first && h.target === 'mac-chrome' && h.tab) {
+    const to = tabToShow({ app: null, tab: h.tab }, await chromeWins(), false);
+    if (to === 'gone') throw new Error(`${NO_SUCH_TAB} ${h.tab}`);
+    if (typeof to === 'object') await chromeWins([to.win, to.tab]);
+  }
   const f = await screenFor(h.target).shot(h);
+  let showing: Showing | null = null;
+  if (first) {
+    try { showing = await showingNow(h.target); }
+    catch (e: any) { console.error(`[handoff] ${handoff}: could not read what is in front, so opening it later cannot restore its tab: ${e.message}`); }
+  }
   // The phone gets the whole screen and frames the focus itself, so he can pinch out to the rest. The
   // watch has no room for that: `image` is the focus alone (or everything, after his Full toggle).
   const crop = f.focus && !h.whole ? cropPng(f.png, f.focus) : null;
@@ -695,7 +725,7 @@ async function publish(h: Ask, extra: Record<string, unknown> = {}): Promise<voi
   const size = crop ? pngSize(crop) : { width: f.width, height: f.height };
   const { data: cur, error: seqErr } = await getClient().from('handoffs').select('seq').eq('id', handoff).single();
   if (seqErr) throw new Error(`could not read the handoff: ${seqErr.message}`);
-  const live = await updateLive(handoff, { image, ...size, full_image: full, focus: f.focus, typing_into, seq: (cur?.seq || 0) + 1, ...extra })
+  const live = await updateLive(handoff, { image, ...size, full_image: full, focus: f.focus, typing_into, ...(showing ? { showing } : {}), seq: (cur?.seq || 0) + 1, ...extra })
     .catch((e) => { throw new Error(`could not record the screenshot: ${e.message}`); });
   if (!live) {
     console.log(`[handoff] ${handoff} ended while its screenshot was being taken; left ended`);
@@ -921,14 +951,60 @@ async function opened(row: any): Promise<void> {
   } catch (e: any) { await fail(row.id, `could not screenshot ${row.target}: ${e.message}`); }
 }
 
+type ShowDeps = { front(): Promise<string | null>; wins(): Promise<ChromeWin[]>; select(win: string, tab: string): Promise<void>;
+  publish(h: Ask, extra: Record<string, unknown>): Promise<void> };
+const macShow: ShowDeps = { front: frontName, wins: () => chromeWins(), publish: (h, extra) => publish(h, extra),
+  select: async (win, tab) => { await chromeWins([win, tab]); } };
+
+/**
+ * HE OPENED IT: the Mac's live view, from this ask's link or push, or from its session. What the ask put up goes back
+ * in front, whatever has come up on the Mac since. Which one he opens decides which ask is in front, so a queued
+ * one takes the screen from the one there.
+ */
+export async function showAsk(h: any, soft: boolean, d: ShowDeps = macShow): Promise<string | null> {
+  const sb = getClient();
+  const what = onShow(h, soft);
+  if (what === 'leave') return soft ? null : `handoff is ${h.status}`;
+  if (what === 'revive') {
+    const { data: newer, error: e } = await sb.from('handoffs').select('id').eq('session', h.session).is('driver', null).in('status', ['new', 'queued', 'open']).limit(1);
+    if (e) throw new Error(`could not read the session's other asks: ${e.message}`);
+    if (newer?.length) return `expired, and its session has asked again since (${newer[0].id})`;
+    const { error } = await sb.from('handoffs').update({ status: 'queued', error: null, updated_at: new Date().toISOString() }).eq('id', h.id).eq('status', 'cancelled');
+    if (error) throw new Error(`could not reopen the expired ask: ${error.message}`);
+  }
+  if (what !== 'show') await takeFront(h.target, h.id, true);
+  const was = await d.front();
+  let tab = '';
+  if (h.target === 'mac-chrome' && h.showing?.tab) {
+    const to = tabToShow(h.showing, await d.wins(), (h.taps || 0) + (h.typed || 0) > 0);
+    if (typeof to === 'object') await d.select(to.win, to.tab);
+    if (to === 'gone') console.warn(`[handoff] ${h.id}: the tab it was showing has been closed; showing Chrome as it stands`);
+    tab = `, tab ${typeof to === 'object' ? 'put back' : to}`;
+  }
+  await d.publish(h, { status: 'open', active_at: new Date().toISOString() });
+  watchAsk(h.id);
+  console.log(`[handoff] ${h.id} opened by him (${what}): ${was || '?'} was in front, now ${await d.front() || '?'}${tab}`);
+  return null;
+}
+
 async function act(a: any): Promise<void> {
   const sb = getClient();
-  const { data: h, error: herr } = await sb.from('handoffs').select(`${ASK},status,taps,typed`).eq('id', a.handoff).single();
+  const { data: h, error: herr } = await sb.from('handoffs').select(`${ASK},status,taps,typed,error`).eq('id', a.handoff).single();
   if (herr) console.error(`[handoff] action ${a.id}: could not read handoff ${a.handoff}: ${herr.message}`);
   const finish = async (fields: Record<string, unknown>) => {
     const { error } = await sb.from('handoff_actions').update({ done_at: new Date().toISOString(), text: null, ...fields }).eq('id', a.id);
     if (error) console.error(`[handoff] action ${a.id} not marked done: ${error.message}`);
   };
+  if (h && a.kind === 'show') {
+    try { await finish({ error: await showAsk(h, !!a.params?.soft) }); }
+    catch (e: any) {
+      // The ask stays as it is: he is looking at the live screen either way.
+      const why = `could not be put back in front: ${e.message}`;
+      (failureIsError(why) ? console.error : console.warn)(`[handoff] ${h.id} ${why}`);
+      await finish({ error: why.slice(0, 300) });
+    }
+    return;
+  }
   const ending = a.kind === 'done' || a.kind === 'cancel';
   if (!h || !(h.status === 'open' || (ending && h.status === 'queued'))) { await finish({ error: `handoff is ${h ? h.status : 'missing'}` }); return; }
   if (h.status === 'open') arm(h.id);   // something was done on it: the expiry counts from now

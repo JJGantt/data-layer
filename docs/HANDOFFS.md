@@ -24,6 +24,8 @@ waits until no screen share is live).
 | A session has one ask open; a new one ends the old | agent `retireOlder` on every ask that arrives |
 | One row per screen per session: driving a screen ends its asks on that target, asking for a screen ends its drives there | agent `opened` (`retireOlder`, `endDrives`) |
 | One ask on a screen at a time; one he is not touching makes way | agent `takeFront` / `promote` (`queued`) |
+| Opening the Mac's live view from an ask puts that ask's app and tab back in front | agent `showAsk` |
+| A session is told what is really in front, with the screenshot | `request_handoff`'s answer (`upMessage`) |
 | An ask names the outcome that ends his step (`done_when`, optionally `done_url`) | `outcomeError`, refused at the call |
 | The session is woken when that outcome shows, not at every pause, and closes the ask itself; he is never asked to press Done | agent `nudge` → `pauseVerdict` → `activityMessage` |
 | An ask untouched for 3 h expires, open or queued, without waking its session | agent `expireAsk` (`askExpired`, `HANDOFF_ASK_EXPIRE_MS`) |
@@ -36,9 +38,33 @@ waits until no screen share is live).
 
 Whenever a session needs Jared to do something on a screen that it cannot do itself, it calls
 `request_handoff(target, note)`. It is the only way a session asks him to act on a screen, never a
-sentence in a reply. He gets the screenshot on his phone and watch (status-hub
-`docs/HANDOFFS.md`); where he taps is clicked on the real screen, what he types is typed there, and a new
-screenshot follows each action until he presses Done or Cancel.
+sentence in a reply.
+
+**On the Mac, an ask is something put in front on the Mac's screen, and a link.** No screen is sent to him: the
+link (and the push) opens the live view of the Mac, the same one the session bar's button opens, and he works
+there. Sessions speak of it that way ("PayPal's sign-in is up on the Mac", with the link), never as a screen handed
+to him or something on his phone (`linkLine`). Two things keep that true:
+
+- **When it goes up, the session is told what is really in front.** `request_handoff` answers with the app, the
+  Chrome tab's title and address, and the screenshot. Claude in Chrome can work a tab that is not the one showing,
+  so a session names its page with `tab` (its Claude in Chrome tab id, which is also AppleScript's) and the agent
+  selects it; an id Chrome does not have fails the ask.
+  Chrome is read and moved through ScriptingBridge (`CHROME_SCRIPT`), which reaches the process named. With two Chromes
+  running, a script's `Application(<pid>)` can be answered by the other one: do not go back to it.
+- **When he opens it, it is put in front again** (`showAsk`, `src/handoffFront.ts`). He often comes minutes or hours
+  later, and other sessions, his own use of the Mac and dialogs all move what is in front in between. The ask records
+  what it was showing (`handoffs.showing`), and the hub sends a `show` action when he taps the link, the push, or the
+  session's Mac button. A queued ask he opens takes the screen, and the one there goes back in the queue. An ask that
+  expired comes back to life, since its session was never told and its link is still in the reply, unless that session
+  has asked again since. One that ended any other way moves nothing.
+
+The recorded tab is not put over a page that opened after the ask once he has started on the step: that is a card form
+or bank check his step opened. Coming back to a Mac view he already had open is a `soft` show, which moves nothing once
+he has started; a view reconnecting by itself sends none. Each show logs what it found in front
+(`opened by him (show): Notes was in front, now Google Chrome, tab put back`), which is the measure of how often it matters.
+
+**On the Pi's browser, and on the watch,** he gets a screenshot: where he taps is clicked on the real screen, what he
+types is typed there, and a new screenshot follows each action until he presses Done or Cancel.
 
 **Nothing waits for him.** The tool call returns once the screenshot is up and the session ends its
 turn. When the handoff ends (Done, Cancel, or a failure), the agent sends the session a follow-up
@@ -50,12 +76,12 @@ caller with no `HUB_SESSION_ID` (no session to wake) still waits for the end.
 | target | the screen | answered by |
 |---|---|---|
 | `mac-screen` | the screen, cropped to the session's `region`, with `app` (its owner name as `hands windows` lists it) brought to the front first, unless it is already there with a window on screen (`alreadyUp`: an app with a menu or popover open answers no Apple Events until it closes, so raising it again would stall the step 10 s); the display captured is the one that app is on. A handoff is a view of the screen, not of a window: no window is chosen or raised. A system dialog on screen (SecurityAgent's "wants to make changes", the Touch ID sheet, UserNotificationCenter's privacy prompts such as "node wants access to control Music"; `hands dialog`) overrides this on both Mac targets, and makes `app` optional (`hands windows` lists only layer-0 windows, so these never appear there): nothing is brought forward while one is up, because that moves the keyboard focus out of the dialog and his typing lands in the window behind it, and the picture is framed on the dialog. An app with no window at all (Keychain Access between its prompts) shows the main display. An app that is not running is started by the first step of a handoff only: one that quits later (a tap on Installer's Close) is left quit and the main display is shown (`appRaiser`), because `activate` would start a stray copy. Whatever the agent starts gets a bare environment, never the agent's keys (`appEnv.ts`): Installer writes every variable it is given to `/var/log/install.log`, readable by every account. While the Mac is locked nothing of his session can be captured (a region capture fails with `could not create image from rect`, a whole-screen one is black), so a Mac handoff or drive then fails with `the Mac is locked: …` (`handoff.ts` `MAC_LOCKED`), reported as an occurrence rather than an error; waking the display does not help. `handoffs.window_id` (00216) is inert: nothing writes or reads it | `handoffMain.js` on the Mac (launchd `com.jaredgantt.handoff-agent`) |
-| `mac-chrome` | his Chrome, found by pid (the main `Google Chrome` process with no `--user-data-dir`, since an on-demand second Chrome can be running and AppleScript's "Google Chrome" may mean either) and raised with `hands activate`, checked in front (an app at a password prompt, such as Terminal at `sudo`, makes macOS ignore the raise: Finder is opened through LaunchServices in between and the raise retried, and a Chrome still not in front fails the action rather than let his keys go to that prompt; a Chrome with no window on screen is sent `reopen`), as it stands: whatever window Chrome has in front. No tab is selected, ever: a page he works through opens windows of its own (a card form, a bank's check) in front of the one he was on, and selecting a tab before each screenshot or tap puts the old window back over the new one, so he sees the unchanged page and each tap opens another copy behind it. The session puts its page in Chrome's front window before asking | the same |
+| `mac-chrome` | his Chrome, found by pid (the main `Google Chrome` process with no `--user-data-dir`, since an on-demand second Chrome can be running and AppleScript's "Google Chrome" may mean either) and raised with `hands activate`, checked in front (an app at a password prompt, such as Terminal at `sudo`, makes macOS ignore the raise: Finder is opened through LaunchServices in between and the raise retried, and a Chrome still not in front fails the action rather than let his keys go to that prompt; a Chrome with no window on screen is sent `reopen`), as it stands for every screenshot and tap: whatever window Chrome has in front. A tab is selected only when the ask goes up and when he opens it (above), never per step: a page he works through opens windows of its own (a card form, a bank's check) in front of the one he was on, and selecting a tab before each screenshot or tap puts the old window back over the new one, so he sees the unchanged page and each tap opens another copy behind it | the same |
 | `pi-browser` | the Pi's automation browser, over CDP on :9223 | data-http on the Pi (`HOME_AGENT=1` turns it on; `HANDOFF_TARGETS` overrides) |
 
 **Jared gets a link, every time.** The tool's answer carries `/handoff/<id>` on the hub, and the session puts it in its
-reply; he should never have to look for the notification. In the hub app a tap on it goes to the same screen the
-notification does (status-hub `public/handofflink.js`); in a browser it is the tap page.
+reply; he should never have to look for the notification. In the hub app a tap on it does what the notification
+does (status-hub `public/handofflink.js`); in a browser it is the tap page.
 
 **A Mac handoff is the whole screen, unframed.** His phone opens its plain live view of the Mac (status-hub
 `docs/SCREEN.md`), where he can tap and type anywhere; nothing about the handoff scopes or frames it. A
@@ -210,7 +236,7 @@ The differences from `request_handoff`:
   the OUTCOME it named, not by each step he takes. `request_handoff` requires `done_when` (the end state as
   it shows on screen) and takes `done_url` (part of the address the page reaches). Each time his input on an
   open ask (tap screen or live share) goes quiet for 5 s, the agent checks that outcome itself
-  (`src/handoffOutcome.ts` `pauseVerdict`): the page address (his own Chrome's, read by pid: `chromeAddress`) against `done_url` with no model (pi-browser
+  (`src/handoffOutcome.ts` `pauseVerdict`): the page address (his own Chrome's, read by pid through ScriptingBridge: `chromeAddress`) against `done_url` with no model (pi-browser
   over CDP, mac-chrome through `osascript`), else a screenshot judged against `done_when` by `claude -p
   --model haiku` on the subscription, with no CLAUDE.md, settings or MCP servers loaded (about 5k tokens and
   3 s a verdict). Only a reached outcome sends the session its `[Handoff <id>]` message (`activityMessage`,

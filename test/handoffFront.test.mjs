@@ -3,7 +3,7 @@
 // be raised refuses the step, and a Chrome with no window on screen is given one.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { raiseToFront, chromeWindow, alreadyUp, appNameIn, chromeAddress } from '../dist/handoffAgent.js';
+import { raiseToFront, chromeWindow, alreadyUp, appNameIn, chromeAddress, chromeWins } from '../dist/handoffAgent.js';
 
 /** A Mac whose front app is `front`; `refuse` is how many raises are ignored (an app at a password prompt). */
 function mac({ front = 100, refuse = 0, unstickWorks = true } = {}) {
@@ -77,12 +77,21 @@ test('an app already in front with a window is not raised again; any other is', 
   assert.equal(await up(null, win), null, 'the front app could not be read');
 });
 
-test('the page address is asked of his own Chrome by pid, never of whichever answers to its name', async () => {
+const windows = (active) => [{ id: 'a', active, tabs: [{ id: '1', title: 'Cart', url: 'https://www.walmart.com/cart' }, { id: '2', title: 'x', url: 'https://x.example/' }] }];
+test('the page address is asked of his own Chrome by pid, and is the front window\'s active tab', async () => {
   const asked = [];
-  const script = async (js) => { asked.push(js); return 'https://www.walmart.com/cart\n'; };
+  const script = async (args) => { asked.push(args); return JSON.stringify(windows('1')); };
   assert.equal(await chromeAddress({ pid: async () => 22508, script }), 'https://www.walmart.com/cart');
-  assert.match(asked[0], /Application\(22508\)/);
-  assert.doesNotMatch(asked[0], /Google Chrome/);
+  assert.deepEqual(asked, [['22508']]);
+  await assert.rejects(chromeAddress({ pid: async () => 22508, script: async () => '[]' }), /no window/);
+});
+
+test('a tab put in front that did not come is an error', async () => {
+  const asked = [];
+  const d = (active) => ({ pid: async () => 22508, script: async (args) => { asked.push(args); return JSON.stringify(windows(active)); } });
+  await chromeWins(['a', '2'], d('2'));
+  assert.deepEqual(asked, [['22508', 'a', '2']]);
+  await assert.rejects(chromeWins(['a', '2'], d('1')), /did not bring the tab forward/);
 });
 
 test('with his Chrome not running the address is an error, and no script starts one', async () => {
