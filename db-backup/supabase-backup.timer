@@ -1,0 +1,10 @@
+# 5 AM, once the MacBook's 4:15 run has had time to finish. Missed while the Pi was off, it runs at boot.
+[Unit]
+Description=Supabase backup fallback, daily
+
+[Timer]
+OnCalendar=*-*-* 05:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

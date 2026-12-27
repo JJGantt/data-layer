@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jaredgantt.supabase-backup</string>
+  <!-- The daily database backup (README § Backups): today's dump if none is made, then the same dumps here and on the Pi. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/jaredgantt/repos/health/responder/bin/ops-job</string>
+    <string>supabase-backup</string>
+    <string>86400</string>
+    <string>--</string>
+    <string>/bin/bash</string>
+    <string>/Users/jaredgantt/repos/data-layer/backup.sh</string>
+  </array>
+  <!-- 4:15 makes it. The later ones find it made and only fetch a dump the Pi had to make while this Mac was offline
+       (asleep, a missed run happens at the wake). -->
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Hour</key><integer>4</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Hour</key><integer>14</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Hour</key><integer>20</integer><key>Minute</key><integer>15</integer></dict>
+  </array>
+  <key>RunAtLoad</key><false/>
+  <key>StandardOutPath</key><string>/Users/jaredgantt/supabase-backups/backup.log</string>
+  <key>StandardErrorPath</key><string>/Users/jaredgantt/supabase-backups/backup.log</string>
+</dict>
+</plist>

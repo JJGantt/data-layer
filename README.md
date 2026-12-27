@@ -1099,32 +1099,52 @@ ones that were).
 
 ## Backups
 
-Supabase is the only copy of every life table, so `./backup.sh` writes a second one to the Mac:
+Supabase is the only copy of every life table, so each day one machine dumps all of it to a file, and the MacBook and the
+Pi both keep the files: `~/supabase-backups/supabase-YYYY-MM-DD.tar.gz` (about 150 MB), named for the local day. Three
+copies: Supabase, Mac, Pi. `backup.sh` is the job on both; the code is `db-backup/`.
 
-    ./backup.sh                 # -> ~/supabase-backups/supabase-YYYY-MM-DD.tar.gz  (~150MB)
+    ./backup.sh                     # on the MacBook: today's dump if there is none yet, then even out the copies
+    bin/install-db-backup           # install or update this machine's schedule (MacBook: launchd; Pi: systemd)
 
-One `.jsonl` per table plus a `_manifest.txt` row count, driven off the PostgREST OpenAPI root so a
-new table is picked up without touching this script (the two views it lists are dumped too), and
-`_auth_users.jsonl`, the login accounts without their passwords. A table is read until an empty page,
-so a server row cap under the page size cannot cut it short. The file is named for the local day. A daily launchd agent
-(`com.jaredgantt.supabase-backup`, 04:15) runs it on the Mac, which then rsyncs the whole directory
-to `pi:~/supabase-backups`. Three copies: Supabase, Mac, Pi.
+- **The MacBook makes it**, at 4:15 (`com.jaredgantt.supabase-backup`, `launchd/`), or at its next wake.
+- **The Pi takes over**: `supabase-backup.timer` there, at 5:00 (`db-backup/`), makes it if the MacBook has not, and reports
+  that as an error, since the MacBook missed it. A try that fails is made again every hour.
+- **One dump a day** (`db-backup/claim.mjs`): the day is claimed in one `app_settings` row, `supabase_backup`, by a write that
+  names the value it replaces, so only one machine wins. The holder renews it every few minutes; one that is quiet for 15 minutes has died
+  or gone to sleep, and the other machine takes the day. The first one, waking, sees that and gives up its own.
+  A claim whose dump failed is free at once.
+- **The copies** (`db-backup/copies.mjs`): after its dump, and again at 9:15, 14:15 and 20:15, the MacBook copies what
+  either machine lacks to the other, so it gets the ones the Pi made while it was away, and checks that both list the same files.
+  The Pi out of reach is an occurrence, and from the third day in a row an error (the days are in `.mirror-failures`).
+- **Retention** (`db-backup/keep.mjs`): every 1st of the month for good, plus the latest 14 of the rest: about 2 GB on each
+  machine. Only files named like a dump are ever deleted.
+- **Fly has no part in it.** Jared approved the Pi as the second machine (2026-12-27). A day is missed only when the
+  MacBook and the Pi are both down or both fail.
 
-It usually runs in a dark wake while the network is still coming up, so every fetch retries a dropped
-connection or a 5xx with backoff (2s, 5s, 15s, 30s, then 60s three times; about four minutes) before
-the run fails. When the Mac sleeps through 04:15, launchd runs it at the next wake, before DNS is up.
+**What makes a dump count** (`db-backup/archive.mjs`): before it gets its name, the file is read back to the end, every row
+must be valid JSON, and every table the database listed must be there with the number of rows that were read. Its counts are then compared with the dump
+before it. A table of 100 rows or more that is now empty or gone, or a tenth of all rows gone, is an error, and
+nothing is pruned on either machine while that dump is the latest. (Tables here are pruned to a third of their size on ordinary days, so a smaller table alone is not.)
 
-`backup.sh` reads only the `SUPABASE_*` lines of `.env`, literally. Sourcing the whole file as shell
-breaks on `MAPS_PRIVATE_KEY`, which is an unquoted PEM with spaces in it.
+**What is reported** (`mac/supabase-backup` and `pi/supabase-backup`, through `ops-job`): a failed run, the Pi making the day's
+dump, a machine that died holding the claim, a damaged file, copies that differ, and, by the next dump made, every day no machine made one.
+To have a dump made again, delete the day's file from the machine that made it, and from the other, then run `backup.sh` on the first.
 
-The mirror does not fail the job: the Mac cannot always reach the Pi, and a backup that succeeded
-locally is a backup. A night it does not run is reported to the ops responder as an occurrence, and
-from the third night in a row as an error (the count is `~/supabase-backups/.mirror-failures`).
-Mirroring the directory rather than the day's file means the Pi inherits the same retention
-automatically; it also means the Pi's copy is a mirror, not a second history.
+**It goes easy on the database**, which is short of memory: one request at a time, pages of about 1 MB (at most 1,000 rows,
+so a table of large rows is read a few at a time), and a pause after each page as long as the page took. It streams: one page in
+memory and one table on disk at a time. A dropped connection, a 5xx or a 429 is tried again for about four minutes (a run at a wake
+starts before DNS is up), and a page the database could not finish is asked for at half the size.
 
-**Data only — no schema.** That is not an omission: the schema is `supabase/migrations/`, which is
-in git and better protected than a tarball. A restore is `./migrate.sh` to rebuild the schema, then
+Measured on the Pi, 2026-12-27, with 174 tables and 1,336,388 rows (767 MB of rows, a 142 MB file): 20 minutes, 254 MB of memory at the
+peak (its unit is stopped at 600 MB), 1 min 39 s of processor time, and about 270 MB of disk while it ran. A small read of the database, timed
+64 times meanwhile, took 0.27 s on average and 0.57 s at worst. It refuses to start with less than 1 GB plus three dumps' worth of disk free (about
+1.4 GB). The Pi had 4 GB free, and its 14 dumps grow by a few MB a day.
+
+A dump is one `.jsonl` per table, `_auth_users.jsonl` (the login accounts without their passwords) and `_manifest.txt` with the
+row counts. The tables come from the PostgREST OpenAPI root, so a new one needs no change here (the two views it lists are dumped too). A table is
+read until an empty page, so a server row cap under the page size cannot cut it short.
+
+**Data only, no schema**: the schema is `supabase/migrations/`, in git. A restore is `./migrate.sh` to rebuild it, then
 `node restore.mjs <tarball> <database url>`, which empties every table in the backup and loads it. A plain
 insert of the rows does not work: triggers reject `list_items`, `sets` and `desk_commands`, and the rows
 the migrations seed collide with the backup's; `restore.mjs`'s header lists what it does about each. It
@@ -1133,18 +1153,13 @@ the host is named again with `--into`. `test/db/restore.test.mjs` proves the rou
 in Storage are not in it: they have copies of their own (§ The uploaded files' backups). Login passwords and anything created in the dashboard and never written as a migration are in
 no backup at all either, which is why `bin/test-db` fails on a migration that depends on one.
 
-Retention keeps every 1st-of-month dump forever plus the last 14 of anything else: about 2 GB on
-each machine at the present 150 MB a dump. The tarball is listed with `tar tzf` before it replaces
-anything, because a truncated backup nobody opens until they need it is worse than none.
+`pg_dump` is not on either machine and `supabase db dump` hangs against the pooler here, which is why this goes through
+PostgREST with the service key that is already on disk. `backup.sh` reads only the `SUPABASE_*` lines of `.env`, literally: sourcing the whole
+file as shell breaks on `MAPS_PRIVATE_KEY`, an unquoted PEM with spaces in it. It also widens `PATH`, since launchd starts jobs without
+`/usr/local/bin`, where node is.
 
-`pg_dump` is not on either machine and `supabase db dump` hangs against the pooler here, which is why
-this goes through PostgREST with the service key that is already on disk.
-
-`backup.sh` widens `PATH` before calling node. launchd starts jobs with only
-`/usr/bin:/bin:/usr/sbin:/sbin`, and node lives in `/usr/local/bin`; without the widening the agent
-fails with `exec: node: not found` while the script works by hand. Check `~/supabase-backups/backup.log`
-rather than assuming the agent is fine; a failed run leaves yesterday's tarball sitting there looking
-current.
+Logs: `~/supabase-backups/backup.log` on the MacBook, `journalctl -u supabase-backup` on the Pi. Tests: `test/dbBackup.test.mjs`, with
+two folders for the machines and fake data.
 
 ### The uploaded files' backups
 
