@@ -135,8 +135,9 @@ async function handle(row: any): Promise<void> {
       const { stdout } = await run(TV, ['power', 'on'], { timeout: 30_000 });
       now = stdout.trim().split('\n').pop();
     } catch (e: any) {
-      // adb unreachable says nothing about the screen: the packets may still have woken it.
-      console.log('[tv] wake check failed', String(e.stderr || e.message).trim());
+      // adb unreachable says nothing about the screen: the packets may still have woken it, so the row is not
+      // answered as failed. The follow-up that never ran is reported.
+      console.error(`[tv] ${row.op}: could not check the TV woke`, String(e.stderr || e.message).trim());
       return;
     }
     console.log(`[tv] ${row.op}: TV ${now}`);

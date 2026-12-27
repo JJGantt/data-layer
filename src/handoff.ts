@@ -276,6 +276,7 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
   if (bad) throw new ValidationError(bad);
   const outcome = { done_when: (f.done_when || '').trim().slice(0, 500) || null, done_url: (f.done_url || '').trim().slice(0, 300) || null };
   const reg = f.region;
+  await refuseIfGone(target);
   const sid = callerSessionId();
   // A screen this session is already driving (drive_screen) is handed over in place: the same row becomes
   // his, with this note and framing, so his phone shows one handoff for one screen rather than a second
@@ -306,7 +307,13 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
   if (error) throw new Error(`could not open the handoff: ${error.message}`);
   if (!sid) return endedMessage(await until(data.id, ended));
   // Up on his phone (or failed before it got there): that is all the session waits for.
-  const r = await until(data.id, (x) => x.status !== 'new');
+  let r: Row;
+  try {
+    r = await within((sig) => until(data.id, (x) => x.status !== 'new', BACKSTOP_MS, sig), 'handing it to Jared', target);
+  } catch (e) {
+    await endUnanswered(data.id, (e as Error).message);
+    throw e;
+  }
   if (ended(r)) return endedMessage(r);
   if (r.status === 'queued') return QUEUED(data.id);
   return `Handed to Jared (handoff ${data.id}). ${linkLine(data.id)} End your turn now and do not wait for it: once the outcome you named shows, `
@@ -671,6 +678,37 @@ export function unansweredOpenEnd(error: string, host: string, now = new Date())
   return { status: 'failed', error, claimed_by: `${host}:unanswered`, updated_at: now.toISOString() };
 }
 
+/** Throws when nothing can answer `target` now (`agentGone`), before anything is opened there. */
+async function refuseIfGone(target: string): Promise<void> {
+  const { data, error } = await getClient().from('worker_presence')
+    .select('worker,last_seen').in('worker', [agentWorker(target), hostWorker(target)]);
+  if (error) console.error(`[handoff] could not read the ${target} agent's presence: ${error.message}`);
+  const seen = (w: string) => data?.find((r) => r.worker === w)?.last_seen ?? null;
+  const agentSeen = seen(agentWorker(target)), hostSeen = seen(hostWorker(target));
+  if (agentGone(target, agentSeen, Date.now(), hostSeen)) throw new ValidationError(goneMessage(target, agentSeen, hostSeen));
+}
+
+/** End a handoff no agent answered. Claiming it as well is what keeps the never-claimed sweep
+ *  (realtime.ts sweepMissed, which reads only claimed_by) from reporting this same miss a second time. */
+export async function endUnanswered(id: string, why: string, sb = getClient()): Promise<void> {
+  const { data, error } = await sb.from('handoffs').update(unansweredOpenEnd(why, hostname()))
+    .eq('id', id).eq('status', 'new').is('claimed_by', null).select('id');
+  // An agent claimed it but never answered: end it without taking its claim.
+  const { error: late } = data?.length || error ? { error: null } : await sb.from('handoffs')
+    .update({ status: 'failed', error: why, updated_at: new Date().toISOString() })
+    .eq('id', id).eq('status', 'new');
+  if (error || late) console.error(`[handoff] could not end unanswered handoff ${id}: ${(error || late)!.message}`);
+}
+
+/** Change a handoff only while it is still going, answering whether it was: a screenshot or a failure that lands
+ *  after it ended (closed, cancelled, expired while the picture was being taken) must not reopen or relabel it. */
+export async function updateLive(id: string, fields: Record<string, unknown>, sb = getClient()): Promise<boolean> {
+  const { data, error } = await sb.from('handoffs').update({ ...fields, updated_at: new Date().toISOString() })
+    .eq('id', id).in('status', ['new', 'queued', 'open']).select('id');
+  if (error) throw new Error(error.message);
+  return !!data?.length;
+}
+
 /** `wait`, given up after STEP_MS: the signal closes what it opened (its channel), and the step fails. */
 function within<T>(wait: (signal: AbortSignal) => Promise<T>, what: string, target: string): Promise<T> {
   const ac = new AbortController();
@@ -717,14 +755,7 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
       const refusal = terminalRefusal(target, a.app, (await machinesReady()).mac.ok);
       if (refusal) throw new ValidationError(refusal);
     }
-    const { data: pres, error: perr } = await getClient().from('worker_presence')
-      .select('worker,last_seen').in('worker', [agentWorker(target), hostWorker(target)]);
-    if (perr) console.error(`[handoff] could not read the ${target} agent's presence: ${perr.message}`);
-    const seen = (w: string) => pres?.find((r) => r.worker === w)?.last_seen ?? null;
-    const agentSeen = seen(agentWorker(target)), hostSeen = seen(hostWorker(target));
-    if (agentGone(target, agentSeen, Date.now(), hostSeen)) {
-      throw new ValidationError(goneMessage(target, agentSeen, hostSeen));
-    }
+    await refuseIfGone(target);
     const sid = callerSessionId();
     if (sid) await supersede(sid, target);
     // The id is chosen here so the drive's channel is joining before the agent can answer. The channel can be up
@@ -741,16 +772,7 @@ export async function driveScreen(op: DriveOp, a: { id?: string; target?: string
       r = await within((sig) => driveStep(data.id, (x) => x.status !== 'new', sig), 'open', target);
     } catch (e) {
       dropDrive(data.id);
-      // No agent answered: end the row here. Claiming it as well is what keeps the never-claimed sweep
-      // (realtime.ts sweepMissed, which reads only claimed_by) from reporting this same miss a second time.
-      const sb = getClient();
-      const { data: ended, error: uerr } = await sb.from('handoffs').update(unansweredOpenEnd((e as Error).message, hostname()))
-        .eq('id', data.id).eq('status', 'new').is('claimed_by', null).select('id');
-      // An agent claimed it but never answered: end it without taking its claim.
-      const { error: lerr } = ended?.length || uerr ? { error: null } : await sb.from('handoffs')
-        .update({ status: 'failed', error: (e as Error).message, updated_at: new Date().toISOString() })
-        .eq('id', data.id).eq('status', 'new');
-      if (uerr || lerr) console.error(`[handoff] could not end unanswered drive ${data.id}: ${(uerr || lerr)!.message}`);
+      await endUnanswered(data.id, (e as Error).message);
       throw e;
     }
     if (r.status === 'failed') throw openFailure(String(r.error || ''));

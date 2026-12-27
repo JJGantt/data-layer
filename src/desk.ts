@@ -189,10 +189,11 @@ type Verdict = { state: 'done' | 'error' | 'unconfirmed'; detail: string };
 /**
  * Wait for command `id` to reach a verdict. `write` runs once the listener is live — the insert, for a
  * new command — so a consumer that answers in milliseconds cannot be missed; with no write, the row is
- * read once after subscribing instead, for a command that may already have finished.
+ * read once after subscribing instead, for a command that may already have finished. The row is read
+ * again before the wait is given up.
  */
-async function awaitVerdict(id: string, write?: () => Promise<string | null>): Promise<Verdict> {
-  const client = getClient();
+export async function awaitVerdict(id: string, write?: () => Promise<string | null>, client = getClient(), waitMs = CONFIRM_MS,
+  readMs = 2_000): Promise<Verdict> {
   let settle!: (v: { state: 'done' | 'error'; detail: string }) => void;
   const verdict = new Promise<{ state: 'done' | 'error'; detail: string }>((r) => { settle = r; });
   const channel = client.channel(`desk-cmd-${id}`)
@@ -212,14 +213,24 @@ async function awaitVerdict(id: string, write?: () => Promise<string | null>): P
     if (write) {
       const err = await write();
       if (err) return { state: 'error', detail: err };
-    } else {
-      const { data } = await client.from('desk_commands').select('status,detail').eq('id', id).maybeSingle();
-      if (data?.status === 'done' || data?.status === 'error') return { state: data.status, detail: String(data.detail || '') };
     }
-    if (!subscribed) return { state: 'unconfirmed', detail: 'could not listen for the result' };
-    const timer = new Promise<{ state: 'unconfirmed'; detail: string }>((r) =>
-      setTimeout(() => r({ state: 'unconfirmed', detail: 'no answer from the machine yet' }), CONFIRM_MS));
-    return await Promise.race([verdict, timer]);
+    const read = async () => {
+      const { data, error } = await client.from('desk_commands').select('status,detail').eq('id', id).maybeSingle();
+      if (error) console.error(`[desk] could not read the result of command ${id}: ${error.message}`);
+      return data?.status === 'done' || data?.status === 'error' ? { state: data.status as 'done' | 'error', detail: String(data.detail || '') } : null;
+    };
+    if (!write) { const r = await read(); if (r) return r; }
+    // A verdict wrongly read as silence moves the work to another machine, so silence is never taken from the
+    // channel alone: with no channel the row is read every few seconds, and with one it is read at the end.
+    if (!subscribed) console.warn(`[desk] could not listen for the result of command ${id}; reading its row instead`);
+    let timer: ReturnType<typeof setTimeout> | undefined, reader: ReturnType<typeof setInterval> | undefined;
+    if (!subscribed) reader = setInterval(() => { read().then((r) => { if (r) settle(r); }).catch(() => {}); }, readMs);
+    const silent = new Promise<null>((r) => { timer = setTimeout(() => r(null), waitMs); });
+    const heard = await Promise.race([verdict, silent]).finally(() => { clearTimeout(timer); clearInterval(reader); });
+    if (heard) return heard;
+    const late = await read();
+    if (late && subscribed) console.error(`[desk] command ${id} was ${late.state} but its update never arrived on the channel`);
+    return late || { state: 'unconfirmed', detail: 'no answer from the machine yet' };
   } finally {
     await client.removeChannel(channel);
   }

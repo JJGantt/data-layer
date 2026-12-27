@@ -119,25 +119,28 @@ export async function record(summary: string): Promise<void> {
 
 const rows = (shelf: Shelf) => shelf.items.map((it) => ({ ...it, shelf_id: shelf.id }));
 
-/** Put the screen, or one shelf of it, back the way `to` had it, with the same ids. */
+/** Put the screen, or one shelf of it, back the way `to` had it, with the same ids. What it had is written
+ *  first and what it did not have is removed after, so a write refused part way loses nothing. */
 async function restore(to: Shelf[], shelfId?: string): Promise<void> {
   const sb = getClient();
   if (!shelfId) {
-    check(await sb.from('tv_shelves').delete().neq('id', ''));
-    if (to.length) check(await sb.from('tv_shelves').insert(to.map(({ items, ...s }) => s)));
+    const now = await state();
+    if (to.length) check(await sb.from('tv_shelves').upsert(to.map(({ items, ...s }) => s)));
     const all = to.flatMap(rows);
-    if (all.length) check(await sb.from('tv_shelf_items').insert(all));
+    if (all.length) check(await sb.from('tv_shelf_items').upsert(all));
+    const extraItems = now.flatMap((s) => s.items).map((i) => i.id).filter((id) => !all.some((i) => i.id === id));
+    if (extraItems.length) check(await sb.from('tv_shelf_items').delete().in('id', extraItems));
+    const extraShelves = now.map((s) => s.id).filter((id) => !to.some((s) => s.id === id));
+    if (extraShelves.length) check(await sb.from('tv_shelves').delete().in('id', extraShelves));
     return;
   }
   const shelf = to.find((s) => s.id === shelfId);
   if (!shelf) throw new Error(`shelf ${shelfId} is not in that version`);
   check(await sb.from('tv_shelves').upsert({ id: shelf.id, title: shelf.title, position: shelf.position }));
-  check(await sb.from('tv_shelf_items').delete().eq('shelf_id', shelf.id));
-  // An item since moved to another shelf comes back here, so it leaves there.
-  if (shelf.items.length) {
-    check(await sb.from('tv_shelf_items').delete().in('id', shelf.items.map((i) => i.id)));
-    check(await sb.from('tv_shelf_items').insert(rows(shelf)));
-  }
+  // An item since moved to another shelf comes back here, so it leaves there (the row is the same one).
+  if (shelf.items.length) check(await sb.from('tv_shelf_items').upsert(rows(shelf)));
+  const extra = (await state()).find((s) => s.id === shelf.id)?.items.map((i) => i.id).filter((id) => !shelf.items.some((i) => i.id === id)) || [];
+  if (extra.length) check(await sb.from('tv_shelf_items').delete().in('id', extra));
 }
 
 /** Tell the TV app the shelves changed, so a TV Guide already open redraws. Not awaited for an
@@ -190,9 +193,11 @@ export async function run(op: Op, a: Record<string, any>): Promise<string> {
     await shelfExists(a.shelf);
     const resolved = (Array.isArray(a.items) ? a.items : []).map(resolveItem);
     if (!resolved.length && op === 'add') throw new Error('add needs items');
-    if (op === 'replace') check(await sb.from('tv_shelf_items').delete().eq('shelf_id', a.shelf));
     const pos = positionsAt(op === 'replace' ? [] : await items(a.shelf), resolved.length, op === 'add' ? a.position : undefined);
     if (resolved.length) check(await sb.from('tv_shelf_items').insert(resolved.map((r: any, i: number) => ({ ...r, id: newId('pk'), shelf_id: a.shelf, position: pos[i] }))));
+    // The old items go once the new ones are in, so a refused insert leaves the shelf as it was.
+    const old = op === 'replace' ? (before.find((s) => s.id === a.shelf)?.items || []).map((i) => i.id) : [];
+    if (old.length) check(await sb.from('tv_shelf_items').delete().in('id', old));
     summary = op === 'add' ? `added ${resolved.map((r: any) => `"${r.title}"`).join(', ')} to ${named(a.shelf)}`
       : `replaced ${named(a.shelf)} with ${resolved.length} items`;
   } else if (op === 'remove') {

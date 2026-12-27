@@ -186,6 +186,10 @@ each try into an incident; the machine's own heartbeats carry its absence. `pi-b
 its own agent row is over 90 s old while the Pi beats (data-http stopped). A Mac agent whose row is stale while
 the Mac beats keeps the 30 s wait, so a broken agent still ends in the reported timeout. A missing row keeps
 the wait.
+`request_handoff` follows the same two rules: refused at once when nothing can answer that screen, and failed
+with the same error when no agent takes it within 30 s, so a session is never left waiting on it.
+**A handoff that has ended stays ended**: the agent writes a screenshot or a failure only while the row is
+still `new`, `queued` or `open` (`updateLive`), because it can end while the picture is being taken.
 **One realtime channel serves a whole drive** (`watchDrive`, `driveStep`): it starts joining before the row is
 inserted and is held between steps until the drive ends or goes 10 minutes without a step. The channel can be up
 before the insert lands, so the watch's own reads wait for it; one that finds no row after that is reported. Realtime

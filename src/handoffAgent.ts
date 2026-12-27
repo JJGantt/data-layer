@@ -24,7 +24,7 @@ import { onInserts } from './realtime.js';
 import { uuid } from './helpers.js';
 import { BUCKET } from './images.js';
 import { cropPng, diffFraction } from './pngDiff.js';
-import { activityMessage, agentWorker, failureIsError, MAC_LOCKED, screenLocked, AGENT_BEAT_MS, ASK_EXPIRE_MS, ASK_EXPIRED_ERROR, askExpired, bannerText, beatFailureLevel, endedMessage, HisInput, inUseRefusal } from './handoff.js';
+import { activityMessage, agentWorker, failureIsError, MAC_LOCKED, screenLocked, AGENT_BEAT_MS, ASK_EXPIRE_MS, ASK_EXPIRED_ERROR, askExpired, bannerText, beatFailureLevel, endedMessage, HisInput, inUseRefusal, updateLive } from './handoff.js';
 import { followUp } from './desk.js';
 import { judgeShot, pauseVerdict, type Look } from './handoffOutcome.js';
 import { signedRow } from './desksign.js';
@@ -690,11 +690,15 @@ async function publish(h: Ask, extra: Record<string, unknown> = {}): Promise<voi
   const full = await store(f.png);
   const image = crop ? await store(crop) : full;
   const size = crop ? pngSize(crop) : { width: f.width, height: f.height };
-  const { data: cur } = await getClient().from('handoffs').select('seq').eq('id', handoff).single();
-  const { error } = await getClient().from('handoffs').update({
-    image, ...size, full_image: full, focus: f.focus, typing_into, seq: (cur?.seq || 0) + 1, updated_at: new Date().toISOString(), ...extra,
-  }).eq('id', handoff);
-  if (error) throw new Error(`could not record the screenshot: ${error.message}`);
+  const { data: cur, error: seqErr } = await getClient().from('handoffs').select('seq').eq('id', handoff).single();
+  if (seqErr) throw new Error(`could not read the handoff: ${seqErr.message}`);
+  const live = await updateLive(handoff, { image, ...size, full_image: full, focus: f.focus, typing_into, seq: (cur?.seq || 0) + 1, ...extra })
+    .catch((e) => { throw new Error(`could not record the screenshot: ${e.message}`); });
+  if (!live) {
+    console.log(`[handoff] ${handoff} ended while its screenshot was being taken; left ended`);
+    shown.delete(handoff);
+    return;
+  }
   if (!expiries.has(handoff)) arm(handoff);
 }
 
@@ -725,14 +729,16 @@ function hideBanner(handoff: string): void {
 /** End a drive refused at open: failed with the reason, which the opening session reads as its error. Not reported
  *  as an error: the refusal is the guard working. */
 async function refuse(handoff: string, why: string): Promise<void> {
-  const { error } = await getClient().from('handoffs').update({ status: 'failed', error: why.slice(0, 300), updated_at: new Date().toISOString() }).eq('id', handoff);
-  if (error) console.error(`[handoff] ${handoff}: refusal not recorded: ${error.message}`);
+  await updateLive(handoff, { status: 'failed', error: why.slice(0, 300) })
+    .catch((e) => console.error(`[handoff] ${handoff}: refusal not recorded: ${e.message}`));
   drives.delete(handoff);
 }
 
 async function fail(handoff: string, why: string): Promise<void> {
   (failureIsError(why) ? console.error : console.warn)(`[handoff] ${handoff} failed: ${why}`);
-  await getClient().from('handoffs').update({ status: 'failed', error: why.slice(0, 300), updated_at: new Date().toISOString() }).eq('id', handoff);
+  try {
+    if (!(await updateLive(handoff, { status: 'failed', error: why.slice(0, 300) }))) return;   // it had already ended, and was told so
+  } catch (e: any) { console.error(`[handoff] ${handoff}: its failure was not recorded: ${e.message}`); }
   await tellSession(handoff);
 }
 
@@ -914,7 +920,8 @@ async function opened(row: any): Promise<void> {
 
 async function act(a: any): Promise<void> {
   const sb = getClient();
-  const { data: h } = await sb.from('handoffs').select(`${ASK},status,taps,typed`).eq('id', a.handoff).single();
+  const { data: h, error: herr } = await sb.from('handoffs').select(`${ASK},status,taps,typed`).eq('id', a.handoff).single();
+  if (herr) console.error(`[handoff] action ${a.id}: could not read handoff ${a.handoff}: ${herr.message}`);
   const finish = async (fields: Record<string, unknown>) => {
     const { error } = await sb.from('handoff_actions').update({ done_at: new Date().toISOString(), text: null, ...fields }).eq('id', a.id);
     if (error) console.error(`[handoff] action ${a.id} not marked done: ${error.message}`);
@@ -926,8 +933,14 @@ async function act(a: any): Promise<void> {
   if (h.status === 'open' && !ending && a.source !== 'session' && !h.driver && a.kind !== 'refresh') nudge(h.id);
   if (ending) {
     const bySession = a.source === 'session';
-    await sb.from('handoffs').update({ status: a.kind === 'done' ? 'done' : 'cancelled', updated_at: new Date().toISOString(),
-      ...(bySession && a.text ? { error: String(a.text).slice(0, 300) } : {}) }).eq('id', h.id);
+    try {
+      if (!(await updateLive(h.id, { status: a.kind === 'done' ? 'done' : 'cancelled',
+        ...(bySession && a.text ? { error: String(a.text).slice(0, 300) } : {}) }))) { await finish({ error: 'the handoff had already ended' }); return; }
+    } catch (e: any) {
+      console.error(`[handoff] ${h.id} could not be ended: ${e.message}`);
+      await finish({ error: `could not be ended: ${e.message}`.slice(0, 300) });
+      return;
+    }
     await finish({});
     await tellSession(h.id, bySession);
     return;
