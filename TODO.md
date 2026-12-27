@@ -37,6 +37,7 @@
   on Fly: a deploy restarts the machine and cuts off whatever runs there. It also ships voice-pipeline
   234912e, which ends the false `launching on Fly despite a shortage` reports; after the deploy, make
   those errors again: `~/repos/health/responder/bin/ops unwatch "fly|fly-desk|[pi-desk] launching on Fly despite a shortage: NMB free, need NMB (N for it, N for N running to reach their budgets, N reserve)"`.
+  Do the same for the four `[pi-desk] resuming hub-… on Fly despite a shortage` watches (`ops tally` lists them).
   Then delete this item.
 
 - **Audit of 2026-12-27, what is left in the code.**
