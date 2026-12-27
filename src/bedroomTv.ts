@@ -5,6 +5,7 @@
 // for that update on a realtime subscription rather than polling, and gives up after TIMEOUT_MS.
 import { randomUUID } from 'crypto';
 import { getClient } from './client.js';
+import { commandRow } from './realtime.js';
 
 export const OPS = ['power', 'brightness', 'contrast', 'night', 'volume', 'open', 'launch', 'sidebar', 'overlay', 'now', 'media', 'key', 'input', 'sleep', 'played'] as const;
 export type Op = (typeof OPS)[number];
@@ -150,19 +151,9 @@ const timeout = (op: string) => op === 'open' ? OPEN_TIMEOUT_MS : op === 'check'
 async function send(op: Op | 'check', args: Record<string, unknown>, done: (row: any) => boolean): Promise<any> {
   const sb = getClient();
   const id = randomUUID();
-  let last: any = null;
   // Subscribed BEFORE the insert, so an answer faster than the subscription cannot be missed.
-  return new Promise<any>((resolve) => {
-    const ch = sb.channel(`tv-${id}`)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'tv_commands', filter: `id=eq.${id}` },
-        (p: any) => { last = p.new; if (done(p.new)) { sb.removeChannel(ch); resolve(p.new); } })
-      .subscribe(async (status) => {
-        if (status !== 'SUBSCRIBED') return;
-        const { error } = await sb.from('tv_commands').insert({ id, op, args });
-        if (error) { sb.removeChannel(ch); resolve({ done_at: 'now', result: { ok: false, error: error.message } }); }
-      });
-    setTimeout(() => { sb.removeChannel(ch); resolve(last); }, timeout(op));
-  });
+  return commandRow(sb, 'tv_commands', `tv-${id}`, id, { id, op, args }, done, timeout(op),
+    (message: string) => ({ done_at: 'now', result: { ok: false, error: message } }));
 }
 
 /** What the sidebar's content view shows (the hub's tv_sidebar_content setting). */

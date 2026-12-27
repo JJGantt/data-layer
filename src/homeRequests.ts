@@ -89,18 +89,24 @@ async function askOnce(kind: string, args: Record<string, unknown>, timeoutMs: n
   type Answer = string | { result: Record<string, unknown>; claimedBy: string };
   return new Promise<Answer>((resolve, reject) => {
     const timers: NodeJS.Timeout[] = [];
-    let settled = false;
+    let settled = false, queued = false;
     const finish = (f: () => void) => { if (settled) return; settled = true; timers.forEach(clearTimeout); sb.removeChannel(ch); f(); };
+    const answered = (row: any): boolean => {
+      if (!row?.done_at) return false;
+      const r = row.result || {};
+      if (r.invalid) finish(() => reject(new ValidationError(String(r.error))));   // the caller's to correct (mcpServer reports it as one)
+      else finish(() => resolve({ result: r, claimedBy: String(row.claimed_by || 'the home machine') }));
+      return true;
+    };
     const ch = sb.channel(`home-${id}`)
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'home_requests', filter: `id=eq.${id}` },
-        (p: any) => {
-          if (!p.new?.done_at) return;
-          const r = p.new.result || {};
-          if (r.invalid) finish(() => reject(new ValidationError(String(r.error))));   // the caller's to correct (mcpServer reports it as one)
-          else finish(() => resolve({ result: r, claimedBy: String(p.new.claimed_by || 'the home machine') }));
-        })
+        (p: any) => answered(p.new))
+      // Inserted once: a channel that rejoins reports SUBSCRIBED again, and one that fails to join must
+      // not hold the request back (its answer is then read at the deadline).
       .subscribe(async (status) => {
-        if (status !== 'SUBSCRIBED') return;
+        if (queued || status === 'CLOSED') return;
+        queued = true;
+        if (status !== 'SUBSCRIBED') console.error(`[home_requests] ${id} (${kind}): the channel did not join (${status}); sent anyway`);
         const { error } = await sb.from('home_requests').insert({ id, kind, args });
         if (error) finish(() => resolve(`Failed: ${error.message}`));
       });
@@ -110,8 +116,17 @@ async function askOnce(kind: string, args: Record<string, unknown>, timeoutMs: n
     if (CLOUD[kind]) timers.push(setTimeout(() => viaCloud(id, kind, args).then(
       (r) => { if (r) finish(() => (r.invalid ? reject(new ValidationError(String(r.error))) : resolve({ result: r, claimedBy: `${hostname()}:cloud` }))); },
       (e) => console.error(`[home_requests] ${id} (${kind}) cloud fallback could not claim: ${e.message || e}`)), CLOUD_AFTER_MS));
-    timers.push(setTimeout(() => sb.from('home_requests').select('claimed_by').eq('id', id).maybeSingle().then(
-      ({ data }) => data?.claimed_by ?? null, () => undefined).then((claimedBy) => finish(() => {
+    // The row itself is read at the deadline: a channel can stay SUBSCRIBED and deliver nothing, and
+    // "nothing answered" for a request that ran makes the caller run it again.
+    timers.push(setTimeout(() => sb.from('home_requests').select('claimed_by,done_at,result').eq('id', id).maybeSingle().then(
+      ({ data, error }: any) => {
+        if (error) return undefined;
+        if (data?.done_at && !settled) {
+          console.error(`[home_requests] ${id} (${kind}) was answered but its update never arrived on the channel`);
+          if (answered(data)) return undefined;
+        }
+        return data?.claimed_by ?? null;
+      }, () => undefined).then((claimedBy: any) => finish(() => {
       const text = timeoutText(kind, timeoutMs, claimedBy);
       // No answer is a failure whoever was meant to give it: reported here, the one place every ask passes.
       console.error(`[home_requests] ${id} (${kind} ${args.op ?? ''}): ${text}`);

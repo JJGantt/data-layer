@@ -43,6 +43,18 @@ async function wakeFly(): Promise<boolean> {
 const DESK_STALE_S = 90;
 
 /**
+ * A read that routing decides on. Tried twice, then thrown: an unreadable table is not an empty one, and
+ * taking it for one calls a live machine down (a follow-up then moves its session to a second machine
+ * while the first still runs it) or a repo unknown.
+ */
+export async function mustRead<T>(what: string, q: () => PromiseLike<{ data: T; error: { message: string } | null }>): Promise<T> {
+  let r = await q();
+  if (r.error) r = await q();
+  if (r.error) throw new Error(`${what}: ${r.error.message}`);
+  return r.data;
+}
+
+/**
  * Is the machine that would run this actually there?
  *
  * Checked BEFORE a command is written, because the queue has no way to fail: a command for a machine
@@ -51,8 +63,8 @@ const DESK_STALE_S = 90;
 export async function machineAwake(machine: Machine): Promise<boolean> {
   if (machine === 'fly') return wakeFly();
   if (machine === 'rented') return (await rentedReady()).ok;
-  const { data } = await getClient().from('worker_presence')
-    .select('last_seen').eq('worker', DESK_WORKER[machine]).maybeSingle();
+  const data = await mustRead<any>('worker_presence', () => getClient().from('worker_presence')
+    .select('last_seen').eq('worker', DESK_WORKER[machine]).maybeSingle());
   const t = data?.last_seen;
   return !!t && (Date.now() - new Date(t).getTime()) / 1000 <= DESK_STALE_S;
 }
@@ -109,8 +121,8 @@ type Readiness = { ok: true } | { ok: false; why: string; login: string | null }
  * is the reason. A beat without the field (a consumer not yet updated) counts as signed in.
  */
 export async function machinesReady(agent: Agent = 'claude'): Promise<Record<'pi' | 'mac', Readiness>> {
-  const { data } = await getClient().from('worker_presence')
-    .select('worker, last_seen, info').in('worker', [DESK_WORKER.pi, DESK_WORKER.mac]);
+  const data = await mustRead<any[] | null>('worker_presence', () => getClient().from('worker_presence')
+    .select('worker, last_seen, info').in('worker', [DESK_WORKER.pi, DESK_WORKER.mac]));
   const out = {} as Record<'pi' | 'mac', Readiness>;
   for (const m of ['pi', 'mac'] as const) {
     const row = data?.find((r: any) => r.worker === DESK_WORKER[m]);
@@ -287,12 +299,12 @@ export interface RouteDeps {
  */
 async function cancelPending(id: string, why: string): Promise<Cancel> {
   const client = getClient();
-  const { data, error } = await client.from('desk_commands')
+  // Unknown is not cancelled: a command still pending that is also sent on runs on two machines.
+  const data = await mustRead<any[] | null>(`cancelling ${id}`, () => client.from('desk_commands')
     .update({ status: 'error', detail: `rerouted: ${why}`, updated: new Date().toISOString() })
-    .eq('id', id).eq('status', 'pending').select('id');
-  if (error) console.error(`[desk] cancelling ${id}: ${error.message}`);
+    .eq('id', id).eq('status', 'pending').select('id'));
   if (data?.length) return { cancelled: true };
-  const { data: row } = await client.from('desk_commands').select('status,detail').eq('id', id).maybeSingle();
+  const row = await mustRead<any>(`reading ${id} after its cancel`, () => client.from('desk_commands').select('status,detail').eq('id', id).maybeSingle());
   return { cancelled: false, status: String(row?.status ?? 'missing'), detail: String(row?.detail || '') };
 }
 
@@ -414,9 +426,17 @@ export async function deadLetters(includeClosed = false) {
  * which follows the session wherever it now lives. Marked retried only once a machine has it.
  */
 export async function retryDeadLetter(id: string) {
-  const { data: row } = await getClient().from('desk_dead_letters').select('*').eq('id', id).maybeSingle();
+  const row = await mustRead<any>('desk_dead_letters', () => getClient().from('desk_dead_letters').select('*').eq('id', id).maybeSingle());
   if (!row) return { ok: false as const, error: 'no such saved command' };
   if (row.retried) return { ok: false as const, error: 'already retried' };
+  // Claimed before it is dispatched (a write only one caller wins), and put back when nothing took it.
+  const claimed = await mustRead<any[] | null>('claiming the saved command', () => getClient().from('desk_dead_letters')
+    .update({ retried: new Date().toISOString() }).eq('id', id).is('retried', null).select('id'));
+  if (!claimed?.length) return { ok: false as const, error: 'already retried' };
+  const unclaim = async () => {
+    const { error } = await getClient().from('desk_dead_letters').update({ retried: null }).eq('id', id);
+    if (error) console.error(`[desk] dead letter ${id} stays marked retried though nothing took it: ${error.message}`);
+  };
   const p = row.payload || {};
   const machine = asMachine(row.machine);
   let r: { ok: true; id: string; machine?: Machine } | { ok: false; error: string };
@@ -433,9 +453,9 @@ export async function retryDeadLetter(id: string) {
     const routed = await routeCommand(row.kind, p, failoverOrder(machine), liveDeps(p.agent === 'codex' ? 'codex' : 'claude'));
     r = routed.ok ? { ok: true, id: routed.id, machine: routed.machine } : { ok: false, error: routed.why };
   }
-  if (!r.ok) return { ok: false as const, error: `${r.error} — leaving it saved` };
-  await getClient().from('desk_dead_letters')
-    .update({ retried: new Date().toISOString(), retry_command_id: r.id ?? null }).eq('id', id);
+  if (!r.ok) { await unclaim(); return { ok: false as const, error: `${r.error} — leaving it saved` }; }
+  const { error: noted } = await getClient().from('desk_dead_letters').update({ retry_command_id: r.id ?? null }).eq('id', id);
+  if (noted) console.error(`[desk] dead letter ${id}: recording its retry as ${r.id}: ${noted.message}`);
   return { ok: true as const, id: r.id, machine: r.machine ?? null };
 }
 
@@ -466,14 +486,14 @@ export interface DeskSession {
 
 /** Every project a machine has published, most recently touched first. */
 export async function listRepos(): Promise<{ name: string; branch: string | null; last_active: string | null }[]> {
-  const { data } = await getClient().from('repos')
-    .select('name,branch,last_active').order('last_active', { ascending: false, nullsFirst: false });
+  const data = await mustRead<any[] | null>('repos', () => getClient().from('repos')
+    .select('name,branch,last_active').order('last_active', { ascending: false, nullsFirst: false }));
   return (data ?? []) as any;
 }
 
 /** Repos a machine has published. The path is never taken from a caller — only ever selected. */
 export async function knownRepo(name: string): Promise<{ path: string; name: string } | null> {
-  const { data } = await getClient().from('repos').select('path,name');
+  const data = await mustRead<any[] | null>('repos', () => getClient().from('repos').select('path,name'));
   const want = String(name || '').trim().toLowerCase();
   // Exact first, then a unique prefix, so "status" finds status-hub but an ambiguous stem does not
   // silently pick one at random.
@@ -882,7 +902,7 @@ export async function numberSessions(rows: DeskSession[]): Promise<(DeskSession 
 }
 
 export async function listSessions(): Promise<DeskSession[]> {
-  const { data } = await getClient().from('desk_sessions').select('*').order('last_seen', { ascending: false });
+  const data = await mustRead<any[] | null>('desk_sessions', () => getClient().from('desk_sessions').select('*').order('last_seen', { ascending: false }));
   return (data ?? []) as DeskSession[];
 }
 
@@ -1051,7 +1071,7 @@ function isSelf(row: DeskSession): boolean {
  * call is inside a running session by definition.
  */
 export async function selfConversation(): Promise<string | null> {
-  const { data } = await getClient().from('desk_sessions').select('*').eq('status', 'resident');
+  const data = await mustRead<any[] | null>('desk_sessions', () => getClient().from('desk_sessions').select('*').eq('status', 'resident'));
   const row = ((data ?? []) as DeskSession[]).find(isSelf);
   return row ? conversationOf(row) : null;
 }

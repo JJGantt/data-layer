@@ -150,3 +150,41 @@ export async function sweepMissed(table: string, now = Date.now()): Promise<numb
   }
   return n;
 }
+
+/**
+ * Write one command row and wait for whoever acts on it to finish it. Subscribed before the insert, so an
+ * answer faster than the subscription cannot be missed. The row is inserted exactly once: on the first
+ * SUBSCRIBED (a channel that rejoins reports it again), or when the channel fails to join, so a deaf
+ * channel does not hold the command back. At the deadline the row itself is read, because a channel can
+ * stay SUBSCRIBED and deliver nothing: an answer found only there is returned, and reported, instead of
+ * "nothing answered", which is what makes the caller send the command a second time. Resolves with the
+ * finished row, else the last state seen (null when there is none).
+ */
+export function commandRow(sb: any, table: string, channel: string, id: string, row: Record<string, unknown>,
+  done: (row: any) => boolean, timeoutMs: number, insertFailed: (message: string) => any): Promise<any> {
+  return new Promise<any>((resolve) => {
+    let last: any = null, queued = false, settled = false;
+    const finish = (v: any) => { if (settled) return; settled = true; clearTimeout(timer); sb.removeChannel(ch); resolve(v); };
+    const ch = sb.channel(channel)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table, filter: `id=eq.${id}` },
+        (p: any) => { last = p.new; if (done(p.new)) finish(p.new); })
+      .subscribe(async (status: string) => {
+        if (queued || status === 'CLOSED') return;
+        queued = true;
+        if (status !== 'SUBSCRIBED') console.error(`[realtime] ${table} ${id}: the channel did not join (${status}); the command is sent and its answer read at the deadline`);
+        const { error } = await sb.from(table).insert(row);
+        if (error) finish(insertFailed(error.message));
+      });
+    const timer = setTimeout(async () => {
+      try {
+        const { data, error } = await sb.from(table).select('*').eq('id', id).maybeSingle();
+        if (error) throw new Error(error.message);
+        if (data && done(data)) console.error(`[realtime] ${table} ${id} was finished but its update never arrived on the channel`);
+        finish(data ?? last);
+      } catch (e: any) {
+        console.error(`[realtime] ${table} ${id}: reading it at the deadline failed: ${e.message || e}`);
+        finish(last);
+      }
+    }, timeoutMs);
+  });
+}
