@@ -23,3 +23,9 @@
     each action checked against the screenshot it was made on (`handoff_actions.seq`), not the newest one,
     or a second tap lands on a screen he had not seen.
   - `mcpServer.ts`: several session handlers return a failure as ordinary text instead of throwing.
+
+- **Failures and tests still missing.**
+  - Reads that can pass PostgREST's 1000-row cap without paging lose rows silently. Only the reads known to grow page.
+  - `src/handoffAgent.ts` `macWindow` carries on typing when raising the window failed.
+  - `thermostat.ts` reading `runtime.signals` has no test.
+  - Only the MacBook makes the daily Supabase dump, so a day it is offline at 04:15 has none (2026-12-23).
