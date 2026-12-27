@@ -137,7 +137,7 @@ export async function command(op: Op, args: Record<string, unknown>): Promise<Re
 
 async function answer(op: Op | 'check', args: Record<string, unknown>): Promise<Record<string, any>> {
   const row = await send(op, args, (n) => !!n.done_at);
-  return row ? row.result || { ok: false } : { ok: false, error: `no answer from the TV in ${timeout(op) / 1000}s` };
+  return row?.done_at ? row.result || { ok: false } : { ok: false, error: `no answer from the TV in ${timeout(op) / 1000}s` };
 }
 
 // The open's follow-up on the Pi: the app staying in front (4 s, or 10 s when it has to be opened again),
@@ -152,8 +152,18 @@ async function send(op: Op | 'check', args: Record<string, unknown>, done: (row:
   const sb = getClient();
   const id = randomUUID();
   // Subscribed BEFORE the insert, so an answer faster than the subscription cannot be missed.
-  return commandRow(sb, 'tv_commands', `tv-${id}`, id, { id, op, args }, done, timeout(op),
+  const row = await commandRow(sb, 'tv_commands', `tv-${id}`, id, { id, op, args }, done, timeout(op),
     (message: string) => ({ done_at: 'now', result: { ok: false, error: message } }));
+  const why = unfinished(op, row, done);
+  if (why) console.error(`[tv] ${id} (${op}): ${why}`);
+  return row;
+}
+
+/** What to report of a command still not finished when its time ran out, or null. One nobody claimed is
+ *  sweepMissed's to report. */
+export function unfinished(op: string, row: any, done: (row: any) => boolean): string | null {
+  if (!row?.claimed_by || row.done_at === 'now' || done(row)) return null;
+  return `${row.claimed_by} took it and ${row.done_at ? 'never said what it led to' : 'never answered'} in ${timeout(op) / 1000} s`;
 }
 
 /** What the sidebar's content view shows (the hub's tv_sidebar_content setting). */

@@ -152,7 +152,8 @@ process can die mid-request (`pull-repos` pulls new code and restarts the home a
 row claimed with no `done_at`. The caller's `ask` reports its own timeout as an error and says who claimed
 the row (`timeoutText`), so a restart reads as one rather than as no machine being there. Each answerer, at
 start, closes the rows its host claimed in the last hour and never answered as failed, and reports each
-(`closeOrphans`). That covers `home_requests`; `tv_commands` has neither yet.
+(`closeOrphans`). `closeOrphans` covers `home_requests` only; for a `tv_commands` row the caller alone reports it
+(`bedroomTv.ts` `unfinished`).
 
 **A channel that hears nothing is recycled.** A realtime channel can report SUBSCRIBED and deliver
 nothing, and a deaf Mac behind a healthy Pi leaves no unclaimed row to find. So each agent's sweep also

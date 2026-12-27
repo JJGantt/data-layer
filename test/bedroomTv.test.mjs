@@ -2,7 +2,7 @@
 // look at the TV (whether the app is sending sound, and Apple TV's title page).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { judge, openTarget, OPEN_SOUND_WAIT_S } from '../dist/bedroomTv.js';
+import { judge, openTarget, unfinished, OPEN_SOUND_WAIT_S } from '../dist/bedroomTv.js';
 
 const APPLE = 'com.apple.atve.androidtv.appletv';
 const YT = 'com.google.android.youtube.tv';
@@ -91,4 +91,14 @@ describe('the open follow-up', () => {
     // Measured: Max launched 4 s after the wake and began playing 17 s after that, with no key pressed.
     assert.ok(OPEN_SOUND_WAIT_S >= 4 + 17 + 10, `waits only ${OPEN_SOUND_WAIT_S} s`);
   });
+});
+
+test('a command a machine took and never finished is reported; a finished or unclaimed one is not', () => {
+  const done = (r) => !!r.done_at, opened = (r) => !!(r.done_at && r.checked_at);
+  assert.match(unfinished('now', { claimed_by: 'pi', done_at: null }, done), /^pi took it and never answered in \d+ s$/);
+  assert.match(unfinished('open', { claimed_by: 'pi', done_at: 'x', checked_at: null }, opened), /never said what it led to/);
+  assert.equal(unfinished('now', { claimed_by: 'pi', done_at: 'x' }, done), null);
+  assert.equal(unfinished('now', { claimed_by: null, done_at: null }, done), null);
+  assert.equal(unfinished('now', null, done), null);
+  assert.equal(unfinished('open', { done_at: 'now', result: { ok: false } }, opened), null);
 });
