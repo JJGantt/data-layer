@@ -4,8 +4,8 @@
 // needs — no browsing, no clicking. Amazon has no working equivalent (its documented
 // /gp/aws/cart/add.html adds nothing), so an Amazon row saves the search but not the session.
 
-import { getClient } from './client.js';
-import { now } from './helpers.js';
+import { strictClient as getClient } from './client.js';
+import { now, ValidationError } from './helpers.js';
 
 export type ShoppingItem = {
   retailer: string; item_id: string; name: string;
@@ -33,11 +33,11 @@ export function formatItems(items: ShoppingItem[]): string {
 // An id not in the catalogue is an error rather than a skipped entry: a bad id fails silently
 // inside the URL, and a cart that is quietly short by one item is worse than a refusal.
 export async function walmartCartUrl(items: { item_id: string; qty?: number }[]): Promise<string> {
-  if (!items?.length) throw new Error('no items given');
+  if (!items?.length) throw new ValidationError('no items given');
   const saved = new Map((await listItems('walmart')).map(i => [i.item_id, i]));
   const missing = items.filter(i => !saved.has(String(i.item_id)));
   if (missing.length) {
-    throw new Error(`not in the catalogue: ${missing.map(m => m.item_id).join(', ')} — ` +
+    throw new ValidationError(`not in the catalogue: ${missing.map(m => m.item_id).join(', ')} — ` +
       `call get_shopping_items. An item not bought before is not saved on purpose (the catalogue is ` +
       `what Jared has bought, not what went in a cart) — build https://affil.walmart.com/cart/addToCart?items=<id>%7C<qty> by hand instead`);
   }
@@ -111,7 +111,7 @@ export async function setCart(
     observed_at: now(),
   }));
   const dupes = rows.map(r => r.item_id).filter((id, i, a) => a.indexOf(id) !== i);
-  if (dupes.length) throw new Error(`same item_id twice: ${[...new Set(dupes)].join(', ')}`);
+  if (dupes.length) throw new ValidationError(`same item_id twice: ${[...new Set(dupes)].join(', ')}`);
 
   const del = await c.from('walmart_cart').delete().neq('item_id', '');
   if (del.error) throw new Error(del.error.message);
@@ -156,11 +156,21 @@ export async function recordOrder(o: {
 }): Promise<{ recorded: boolean; cleared: boolean }> {
   const c = getClient();
   const order_number = String(o.order_number).replace(/^#/, '').trim();
-  if (!order_number) throw new Error('no order number');
+  if (!order_number) throw new ValidationError('no order number');
 
-  const existing = await c.from('walmart_orders').select('order_number').eq('order_number', order_number).maybeSingle();
+  // The order is stored uncleared, the cart emptied, and only then marked cleared: a redelivery after a
+  // failed clear finds it still uncleared and finishes the job.
+  const cleared = async () => {
+    await setCart([], { source: 'order-confirmation', unit_count: 0 });
+    await c.from('walmart_orders').update({ cart_cleared: true }).eq('order_number', order_number);
+  };
+  const existing = await c.from('walmart_orders').select('order_number,cart_cleared').eq('order_number', order_number).maybeSingle();
   if (existing.error) throw new Error(existing.error.message);
-  if (existing.data) return { recorded: false, cleared: false };
+  if (existing.data) {
+    if (existing.data.cart_cleared !== false) return { recorded: false, cleared: false };
+    await cleared();
+    return { recorded: false, cleared: true };
+  }
 
   const ins = await c.from('walmart_orders').insert({
     order_number,
@@ -170,11 +180,11 @@ export async function recordOrder(o: {
     total: o.total ?? null,
     savings: o.savings ?? null,
     gmail_id: o.gmail_id ?? null,
-    cart_cleared: true,
+    cart_cleared: false,
     detected_at: now(),
   });
   if (ins.error) throw new Error(ins.error.message);
 
-  await setCart([], { source: 'order-confirmation', unit_count: 0 });
+  await cleared();
   return { recorded: true, cleared: true };
 }

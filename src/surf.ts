@@ -1,5 +1,5 @@
-import { getClient } from './client.js';
-import { now } from './helpers.js';
+import { strictClient as getClient } from './client.js';
+import { now, ValidationError } from './helpers.js';
 
 // Surf at the configured break, from surf-report's mirror of Surfline: `surf_hours` (one row per
 // spot-hour, rebuilt every few hours by the Pi's collector) and `water_readings`. Surfline blocks bots,
@@ -76,31 +76,31 @@ function decisionText(a: any): string {
 function checkDay(day: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day || '').trim());
   const d = m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])) : null;
-  if (!m || !d || d.getUTCDate() !== +m[3]) throw new Error(`day must be YYYY-MM-DD, got '${day}'`);
+  if (!m || !d || d.getUTCDate() !== +m[3]) throw new ValidationError(`day must be YYYY-MM-DD, got '${day}'`);
   return m[0];
 }
 
 function checkHours(v: unknown, what: string, i: number): number[] {
   const hours = v == null ? [] : Array.isArray(v) ? v.map(Number) : null;
   if (!hours || hours.some((h: number) => !Number.isInteger(h) || h < 0 || h > 23)) {
-    throw new Error(`rule ${i + 1}: ${what} must be whole hours 0-23`);
+    throw new ValidationError(`rule ${i + 1}: ${what} must be whole hours 0-23`);
   }
   return [...new Set<number>(hours)].sort((a, b) => a - b);
 }
 
 function checkRules(rules: unknown): SurfRule[] {
-  if (!Array.isArray(rules) || !rules.length) throw new Error('rules must be a non-empty list of {hours, wake}');
+  if (!Array.isArray(rules) || !rules.length) throw new ValidationError('rules must be a non-empty list of {hours, wake}');
   const out = rules.map((r: any, i: number) => {
     const hours = checkHours(r?.hours, 'hours', i);
     const notFair = checkHours(r?.not_fair, 'not_fair', i);
-    if (notFair.some(h => hours.includes(h))) throw new Error(`rule ${i + 1}: an hour cannot be both fair and not fair`);
+    if (notFair.some(h => hours.includes(h))) throw new ValidationError(`rule ${i + 1}: an hour cannot be both fair and not fair`);
     const wake = String(r?.wake ?? '').trim();
-    if (!HHMM.test(wake)) throw new Error(`rule ${i + 1}: wake must be HH:MM, got '${r?.wake}'`);
+    if (!HHMM.test(wake)) throw new ValidationError(`rule ${i + 1}: wake must be HH:MM, got '${r?.wake}'`);
     return { hours, ...(notFair.length ? { not_fair: notFair } : {}), wake };
   });
   // Every rule after an unconditional one is unreachable, which is a mistake rather than a wish.
   const open = out.findIndex(r => !r.hours.length && !r.not_fair?.length);
-  if (open >= 0 && open < out.length - 1) throw new Error('a rule with no hours matches always, so it must be the last one');
+  if (open >= 0 && open < out.length - 1) throw new ValidationError('a rule with no hours matches always, so it must be the last one');
   return out;
 }
 

@@ -7,7 +7,7 @@
 //
 // The parent row's calories/protein/carbs/fat are a CACHED ROLLUP, never an input. Same rule as
 // nutrition_entries: the ingredients are the truth and every write re-derives the totals from them.
-import { getClient } from './client.js';
+import { strictClient as getClient } from './client.js';
 import { now, uuid, ValidationError } from './helpers.js';
 import { applyPantry } from './pantry.js';
 import {
@@ -82,14 +82,18 @@ export async function listRecipes(tag?: string): Promise<Recipe[]> {
 // contains match — "my oats" and "gochujang tofu" have to reach the recipe without the caller
 // knowing it is filed as "Overnight Oats". An ambiguous partial raises rather than picking one, so a
 // meal is never logged against the wrong recipe.
-export async function getRecipe(name: string): Promise<Recipe | null> {
+/** `name` as an ilike pattern that matches only itself, whatever its case: % and _ in a name are not wildcards. */
+const literal = (name: string) => name.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+export async function getRecipe(name: string, exactOnly = false): Promise<Recipe | null> {
   const sb = getClient();
   const wanted = name.trim();
   if (!wanted) return null;
-  const { data: exact } = await sb.from('recipes').select('*').ilike('name', wanted);
+  const { data: exact } = await sb.from('recipes').select('*').ilike('name', literal(wanted));
   let rows = exact ?? [];
+  if (exactOnly && !rows.length) return null;
   if (!rows.length) {
-    const { data: fuzzy } = await sb.from('recipes').select('*').ilike('name', `%${wanted}%`).order('name');
+    const { data: fuzzy } = await sb.from('recipes').select('*').ilike('name', `%${literal(wanted)}%`).order('name');
     rows = fuzzy ?? [];
     if (rows.length > 1) {
       throw new ValidationError(`'${wanted}' matches ${rows.length} recipes: ${rows.map((r: any) => r.name).join(', ')}. Use the full name.`);
@@ -110,7 +114,7 @@ export async function saveRecipe(args: {
   const { ingredients, warnings } = normalizeIngredients(Array.isArray(args.ingredients) ? await applyPantry(args.ingredients) : args.ingredients, `Recipe '${recipeName}'`, true);
   const totals = rollup(ingredients);
 
-  const { data: existing } = await sb.from('recipes').select('id, created').ilike('name', recipeName).maybeSingle();
+  const { data: existing } = await sb.from('recipes').select('id, created').ilike('name', literal(recipeName)).maybeSingle();
   const n = now();
   const id = existing?.id || uuid();
   const parent = { name: recipeName, notes: args.notes || '', ...totals, updated: n };
@@ -119,15 +123,26 @@ export async function saveRecipe(args: {
   else await sb.from('recipes').insert({ id, ...parent, created: n });
 
   // Children are replaced wholesale — a save states the recipe as it now is, so a removed ingredient
-  // has to actually disappear rather than linger from the previous version.
-  await Promise.all([
-    sb.from('recipe_tags').delete().eq('recipe_id', id),
-    sb.from('recipe_ingredients').delete().eq('recipe_id', id),
-    sb.from('recipe_steps').delete().eq('recipe_id', id),
-  ]);
+  // has to actually disappear rather than linger from the previous version. The old ones are read first
+  // and put back if the new ones do not go in: a recipe left with no ingredients cannot be read at all.
+  const CHILDREN = ['recipe_tags', 'recipe_ingredients', 'recipe_steps'] as const;
+  const wipe = () => Promise.all(CHILDREN.map((t) => sb.from(t).delete().eq('recipe_id', id)));
+  const old = existing ? await Promise.all(CHILDREN.map(async (t) => (await sb.from(t).select('*').eq('recipe_id', id)).data ?? [])) : [];
+  await wipe();
   const tags = [...new Set((args.tags || []).map(t => t.trim()).filter(Boolean))];
   const rawNotes = (args.ingredients as any[]).map(g => (g?.notes || '').trim() || null);
-  await Promise.all([
+  try {
+    await writeChildren();
+  } catch (e) {
+    if (existing) {
+      await wipe();
+      await Promise.all(CHILDREN.map((t, i) => (old[i].length ? sb.from(t).insert(old[i]) : null)));
+    }
+    throw e;
+  }
+  return { recipe: (await getRecipe(recipeName, true))!, action: existing ? 'Updated' : 'Saved', warnings };
+
+  function writeChildren() { return Promise.all([
     tags.length ? sb.from('recipe_tags').insert(tags.map(tag => ({ recipe_id: id, tag }))) : null,
     sb.from('recipe_ingredients').insert(ingredients.map((g, i) => ({
       recipe_id: id, food: g.food, amount: g.amount, unit: g.unit || null, notes: rawNotes[i],
@@ -137,13 +152,12 @@ export async function saveRecipe(args: {
     (args.steps || []).length
       ? sb.from('recipe_steps').insert((args.steps || []).map((instruction, i) => ({ recipe_id: id, step_num: i + 1, instruction })))
       : null,
-  ]);
-
-  return { recipe: (await getRecipe(recipeName))!, action: existing ? 'Updated' : 'Saved', warnings };
+  ]); }
 }
 
+/** By its exact name, in any case: a partial name reads a recipe but never deletes one. */
 export async function deleteRecipe(name: string): Promise<Recipe | null> {
-  const recipe = await getRecipe(name);
+  const recipe = await getRecipe(name, true);
   if (!recipe) return null;
   await getClient().from('recipes').delete().eq('id', recipe.id);   // children cascade
   return recipe;

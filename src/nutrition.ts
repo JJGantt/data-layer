@@ -1,4 +1,4 @@
-import { getClient } from './client.js';
+import { strictClient as getClient } from './client.js';
 import { now, type MacroNutritionInput, ValidationError, uuid } from './helpers.js';
 import { getRecipe, saveRecipe, type Recipe } from './recipes.js';
 import { applyPantry } from './pantry.js';
@@ -19,11 +19,20 @@ export interface NutritionEntry {
 }
 
 function pad(v: number): string { return String(v).padStart(2, '0'); }
-function normalizeOccurredAt(value?: string): string {
+export function normalizeOccurredAt(value?: string): string {
   const raw = (value || '').trim();
   if (!raw) return now();
   if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return `${raw}T12:00:00`;
-  return raw;
+  // A local wall-clock reading, stored as given. A space for the T is accepted; an offset some callers
+  // append is kept. Anything else is refused: `dateFromOccurredAt` would file it under the wrong day.
+  const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/);
+  const real = m && (() => {
+    const [y, mo, d, h, mi] = m.slice(1, 6).map(Number);
+    const dt = new Date(y, mo - 1, d, h, mi);
+    return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d && dt.getHours() === h && dt.getMinutes() === mi;
+  })();
+  if (!real) throw new ValidationError(`occurred_at must be LOCAL wall-clock 'YYYY-MM-DDTHH:MM' (or 'YYYY-MM-DD'), got '${raw}'`);
+  return raw.replace(' ', 'T');
 }
 // The "eating day" boundary: anything before 4 a.m. local counts toward the
 // previous day, so late-night snacks roll into the day you were actually awake
@@ -72,8 +81,11 @@ export async function logNutrition(items: {
 }[], opts?: { staged?: boolean }): Promise<NutritionEntry[]> {
   const staged = opts?.staged ?? false;
   const loggedAt = now();
-  const added: NutritionEntry[] = [];
   const sb = getClient();
+  // Every item is checked and built before any is written, and all are written in one insert: a call
+  // refused for its second item must not leave its first logged, since the corrected call sends both.
+  const entries: NutritionEntry[] = [];
+  const warned: string[][] = [];
 
   for (const item of items) {
     const occurredAt = normalizeOccurredAt(item.occurred_at);
@@ -88,12 +100,18 @@ export async function logNutrition(items: {
 
     const id = uuid();
     const entry: NutritionEntry = { id, date: day, occurred_at: occurredAt, name, quantity, calories: nutr.calories, protein_g: nutr.protein_g, carbs_g: nutr.carbs_g, fat_g: nutr.fat_g, ...prod, ingredients, logged: loggedAt, staged };
-    const { data } = await sb.from('nutrition_entries').insert(entry).select().single();
-    const saved = data as NutritionEntry;
-    if (warnings.length) saved.warnings = warnings;
-    added.push(saved);
+    entries.push(entry);
+    warned.push(warnings);
   }
-  return added;
+  if (!entries.length) return [];
+  const { data } = await sb.from('nutrition_entries').insert(entries).select();
+  const byId = new Map(((data ?? []) as NutritionEntry[]).map((e) => [e.id, e]));
+  return entries.map((e, i) => {
+    const saved = byId.get(e.id);
+    if (!saved) throw new Error(`nutrition entry '${e.name}' was not stored`);
+    if (warned[i].length) saved.warnings = warned[i];
+    return saved;
+  });
 }
 
 // getNutrition returns only COMMITTED (eaten) entries — staged meals are never counted as eaten.

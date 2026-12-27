@@ -57,3 +57,36 @@ export function getClient(): SupabaseClient {
   });
   return _client;
 }
+
+const WRITES_AND_READS = new Set(['select', 'insert', 'update', 'upsert', 'delete']);
+let _strict: SupabaseClient | null = null;
+
+/**
+ * The same client, with every query made through `from()` or `rpc()` THROWING when Supabase answers with
+ * an error. The plain client returns `{ data: null, error }`, and a caller that reads only `data` then
+ * takes a failed write for a finished one, or a failed read for "nothing there". The modules behind the
+ * life-data tools use this one, so a failure there reaches the tool handler (which reports it) whether or
+ * not the call site checks.
+ */
+export function strictClient(): SupabaseClient {
+  return (_strict ??= strict(getClient()));
+}
+
+/** `c` with every `from()` and `rpc()` query set to throw on an error answer. */
+export function strict<T extends object>(c: T): T {
+  return new Proxy(c as any, {
+    get(t: any, k) {
+      if (k === 'from') return (table: string) => {
+        const qb: any = t.from(table);
+        return new Proxy(qb, { get(q, m) {
+          const v = q[m];
+          return typeof m === 'string' && WRITES_AND_READS.has(m) ? (...a: any[]) => v.apply(q, a).throwOnError()
+            : typeof v === 'function' ? v.bind(q) : v;
+        } });
+      };
+      if (k === 'rpc') return (...a: any[]) => (t.rpc as any)(...a).throwOnError();
+      const v = (t as any)[k];
+      return typeof v === 'function' ? v.bind(t) : v;
+    },
+  }) as T;
+}

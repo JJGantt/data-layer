@@ -1,5 +1,5 @@
-import { getClient } from './client.js';
-import { now, today, ensureEasternDate } from './helpers.js';
+import { strictClient as getClient } from './client.js';
+import { now, today, ensureEasternDate, ValidationError } from './helpers.js';
 import { dayOf } from './conversation.js';
 
 export interface WeightEntry { id: number; date: string; weight_lbs: number; logged_at: string; source?: string; counted?: boolean; }
@@ -11,12 +11,23 @@ export async function getProfile(): Promise<{ height_in: number | null; updated:
 }
 
 export async function setHeight(heightIn: number): Promise<void> {
+  if (typeof heightIn !== 'number' || !Number.isFinite(heightIn) || heightIn <= 0) throw new ValidationError('height_in must be a positive number of inches');
   const n = now();
   await getClient().from('health_profile').upsert({ id: 1, height_in: heightIn, updated: n }, { onConflict: 'id' });
 }
 
+/** A day as stored, 'YYYY-MM-DD'. Anything else is refused: the column is text, and a date in another shape sorts as the newest reading. */
+function weighDay(date: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}/.test(String(date).trim())) throw new ValidationError(`date must be YYYY-MM-DD, got '${date}'`);
+  const d = ensureEasternDate(String(date).trim());
+  const t = new Date(`${d}T12:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || Number.isNaN(t.getTime()) || t.toISOString().slice(0, 10) !== d) throw new ValidationError(`date must be YYYY-MM-DD, got '${date}'`);
+  return d;
+}
+
 export async function logWeight(weightLbs: number, date?: string): Promise<WeightEntry> {
-  const d = date ? ensureEasternDate(date) : today();
+  if (typeof weightLbs !== 'number' || !Number.isFinite(weightLbs) || weightLbs <= 0) throw new ValidationError('weight_lbs must be a positive number');
+  const d = date ? weighDay(date) : today();
   const n = now();
   const { data } = await getClient().from('weight_log')
     .insert({ date: d, weight_lbs: weightLbs, logged_at: n })
@@ -50,11 +61,11 @@ export async function updateWeight(id: number, patch: { weight_lbs?: number; dat
   const sb = getClient();
   const upd: Record<string, unknown> = {};
   if (patch.weight_lbs !== undefined) {
-    if (!Number.isFinite(patch.weight_lbs) || patch.weight_lbs <= 0) throw new Error('weight_lbs must be a positive number');
+    if (!Number.isFinite(patch.weight_lbs) || patch.weight_lbs <= 0) throw new ValidationError('weight_lbs must be a positive number');
     upd.weight_lbs = patch.weight_lbs;
   }
-  if (patch.date !== undefined) upd.date = ensureEasternDate(patch.date);
-  if (!Object.keys(upd).length) throw new Error('nothing to change — pass weight_lbs, date, or both');
+  if (patch.date !== undefined) upd.date = weighDay(patch.date);
+  if (!Object.keys(upd).length) throw new ValidationError('nothing to change — pass weight_lbs, date, or both');
   const { data } = await sb.from('weight_log').update(upd).eq('id', id).select().maybeSingle();
   return (data ?? null) as WeightEntry | null;
 }
@@ -93,17 +104,17 @@ function splitMacros(calories: number, bodyweight: number | null) {
 const goalDay = (date?: string) => (date ? ensureEasternDate(date) : dayOf(new Date().toISOString()));
 
 export async function setTargetOverride(calories: number, date?: string): Promise<NutritionTargetEntry> {
+  if (typeof calories !== 'number' || !Number.isFinite(calories) || calories <= 0) throw new ValidationError('calories must be a positive number');
   const d = goalDay(date);
   const db = getClient();
   const { data: w } = await db.from('weight_trend').select('weight_lbs')
     .lte('date', d).order('date', { ascending: false }).order('id', { ascending: false }).limit(1);
   const bw = w && w[0] ? Number(w[0].weight_lbs) : null;
-  const del = await db.from('nutrition_targets').delete().eq('date', d).eq('override', true);
-  if (del.error) throw new Error(del.error.message);
-  const { data, error } = await db.from('nutrition_targets')
+  // The new override goes in before the day's earlier ones come out, so a failed insert leaves the old one standing.
+  const { data } = await db.from('nutrition_targets')
     .insert({ date: d, calories: Math.round(calories), ...splitMacros(calories, bw), logged_at: now(), override: true })
     .select().single();
-  if (error) throw new Error(error.message);
+  await db.from('nutrition_targets').delete().eq('date', d).eq('override', true).neq('id', (data as any).id);
   return data as NutritionTargetEntry;
 }
 

@@ -5,7 +5,7 @@
 // silently matched.
 
 import { createHash } from 'node:crypto';
-import { getClient } from './client.js';
+import { strictClient as getClient } from './client.js';
 import { now, ValidationError } from './helpers.js';
 
 export type ItemLocation = { item: string; location: string; updated_at: string };

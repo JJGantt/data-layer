@@ -585,8 +585,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       if (!a.list_id || !a.title) return text('Nothing saved: a new item needs list_id and title, or pass the id of an existing one.');
       const [made] = await lists.addItem(String(a.list_id), String(a.text || a.title), { title: String(a.title) });
       const list = await lists.requireList(made.list_id);
-      return text(`Added **${lists.itemLabel(made)}** to **${list.name}** [id: ${made.id.slice(0, 8)}]. `
-        + await recordings.saveRecording(made.id, made.list_id, opts));
+      // A note made for a recording that then cannot be saved is taken back, or each retry leaves another.
+      const saved = await recordings.saveRecording(made.id, made.list_id, opts).catch(async (e) => { await lists.removeItem(made.list_id, made.id); throw e; });
+      return text(`Added **${lists.itemLabel(made)}** to **${list.name}** [id: ${made.id.slice(0, 8)}]. ${saved}`);
     }
     if (name === 'remove_recording') return text(await recordings.removeRecording(String(a.id), a.list_id ? String(a.list_id) : null, String(a.recording)));
     if (name === 'restore_recording') return text(await recordings.restoreRecording(String(a.id), a.list_id ? String(a.list_id) : null, String(a.recording)));

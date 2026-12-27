@@ -1,5 +1,5 @@
-import { getClient } from './client.js';
-import { now, toEastern, fmtWeight } from './helpers.js';
+import { strictClient as getClient } from './client.js';
+import { now, today, toEastern, fmtWeight, ValidationError } from './helpers.js';
 
 export const VALID_CATEGORIES = ['push', 'pull', 'legs', 'core', 'cardio'] as const;
 const CAT_ORDER: Record<string, number> = { push: 0, pull: 1, legs: 2, core: 3, cardio: 4 };
@@ -32,27 +32,27 @@ export const VALID_MUSCLES = Object.keys(MUSCLE_LABEL);
 /** Validate a fractional muscle map: { slug: contribution } with known slugs and 0 < c <= 1. */
 export function validateMuscles(muscles: unknown): Record<string, number> {
   if (typeof muscles !== 'object' || muscles === null || Array.isArray(muscles))
-    throw new Error(`muscles required for a new exercise: an object like {"quads":1.0,"glutes":0.5}. Valid muscles: ${VALID_MUSCLES.join(', ')}`);
+    throw new ValidationError(`muscles required for a new exercise: an object like {"quads":1.0,"glutes":0.5}. Valid muscles: ${VALID_MUSCLES.join(', ')}`);
   const out: Record<string, number> = {};
   for (const [k, v] of Object.entries(muscles as Record<string, unknown>)) {
     const slug = String(k).trim().toLowerCase();
-    if (!MUSCLE_LABEL[slug]) throw new Error(`invalid muscle '${k}'. Valid muscles: ${VALID_MUSCLES.join(', ')}`);
+    if (!MUSCLE_LABEL[slug]) throw new ValidationError(`invalid muscle '${k}'. Valid muscles: ${VALID_MUSCLES.join(', ')}`);
     const c = Number(v);
-    if (!(c > 0 && c <= 1)) throw new Error(`muscle '${k}' contribution must be > 0 and <= 1 (use 1.0 primary, 0.5 secondary)`);
+    if (!(c > 0 && c <= 1)) throw new ValidationError(`muscle '${k}' contribution must be > 0 and <= 1 (use 1.0 primary, 0.5 secondary)`);
     out[slug] = c;
   }
-  if (!Object.keys(out).length) throw new Error('muscles map cannot be empty for a new exercise');
+  if (!Object.keys(out).length) throw new ValidationError('muscles map cannot be empty for a new exercise');
   return out;
 }
 
 /** Validate + normalize a category set: a non-empty subset of VALID_CATEGORIES. Throws on bad input. */
 export function validateCategories(cats: unknown): string[] {
   if (!Array.isArray(cats) || cats.length === 0)
-    throw new Error(`categories required: a non-empty set drawn from ${VALID_CATEGORIES.join(', ')}`);
+    throw new ValidationError(`categories required: a non-empty set drawn from ${VALID_CATEGORIES.join(', ')}`);
   const norm = [...new Set(cats.map(c => String(c).trim().toLowerCase()))];
   for (const c of norm)
     if (!(VALID_CATEGORIES as readonly string[]).includes(c))
-      throw new Error(`invalid category '${c}'. Allowed: ${VALID_CATEGORIES.join(', ')}`);
+      throw new ValidationError(`invalid category '${c}'. Allowed: ${VALID_CATEGORIES.join(', ')}`);
   return norm.sort((a, b) => CAT_ORDER[a] - CAT_ORDER[b]);
 }
 
@@ -121,10 +121,10 @@ async function loadCatalog(): Promise<CatalogRow[]> {
 /** Resolve an id to its catalog row, or throw naming what is actually on offer. */
 async function requireExercise(id: unknown): Promise<CatalogRow> {
   const n = Number(id);
-  if (!Number.isInteger(n)) throw new Error(`exercise_id must be an integer id from get_workout_catalog, got ${JSON.stringify(id)}`);
+  if (!Number.isInteger(n)) throw new ValidationError(`exercise_id must be an integer id from get_workout_catalog, got ${JSON.stringify(id)}`);
   const rows = await loadCatalog();
   const hit = rows.find((r) => r.id === n);
-  if (!hit) throw new Error(`No exercise with id ${n}. Call get_workout_catalog for the ids; add a genuinely new movement with upsert_catalog_exercise, which returns one.`);
+  if (!hit) throw new ValidationError(`No exercise with id ${n}. Call get_workout_catalog for the ids; add a genuinely new movement with upsert_catalog_exercise, which returns one.`);
   return hit;
 }
 
@@ -139,21 +139,29 @@ async function requireExercise(id: unknown): Promise<CatalogRow> {
 export async function upsertCatalogExercise(name: string, categories: unknown, muscles: unknown): Promise<CatalogExercise> {
   const sb = getClient();
   const nm = String(name).trim();
-  if (!nm) throw new Error('exercise name required');
+  if (!nm) throw new ValidationError('exercise name required');
   const cats = validateCategories(categories);
   const mus = validateMuscles(muscles);
   const existing = (await loadCatalog()).find((r) => r.name.toLowerCase() === nm.toLowerCase()) ?? null;
   const canonical = existing?.name ?? nm;
   if (existing) {
     await sb.from('exercise_catalog').update({ categories: cats }).eq('name', canonical);
-    await sb.from('exercise_muscles').delete().eq('name', canonical);
   } else {
     await sb.from('exercise_catalog').insert({ name: canonical, categories: cats });
   }
   const id = existing?.id
     ?? (await loadCatalog()).find((r) => r.name.toLowerCase() === canonical.toLowerCase())!.id;
   const rows = Object.entries(mus).map(([muscle, contribution]) => ({ name: canonical, exercise_id: id, muscle, contribution }));
-  if (rows.length) await sb.from('exercise_muscles').insert(rows);
+  // The map is replaced, and put back as it was if the new one does not go in: an exercise with no map
+  // credits no muscle, which zeroes its volume across all history.
+  const { data: old } = existing ? await sb.from('exercise_muscles').select('*').eq('name', canonical) : { data: [] as any[] };
+  if (existing) await sb.from('exercise_muscles').delete().eq('name', canonical);
+  try {
+    await sb.from('exercise_muscles').insert(rows);
+  } catch (e) {
+    if (old?.length) { await sb.from('exercise_muscles').delete().eq('name', canonical); await sb.from('exercise_muscles').insert(old); }
+    throw e;
+  }
   return { id, name: canonical, categories: cats, muscles: mus };
 }
 
@@ -176,7 +184,7 @@ export interface SetRow { id: number; occurred_at: string; exercise: string; wei
 function normalizeSetTime(value: string): string {
   const raw = String(value ?? '').trim();
   const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/);
-  if (!m) throw new Error(`occurred_at must be LOCAL wall-clock 'YYYY-MM-DDTHH:MM' (or 'YYYY-MM-DD'), got '${raw}'`);
+  if (!m) throw new ValidationError(`occurred_at must be LOCAL wall-clock 'YYYY-MM-DDTHH:MM' (or 'YYYY-MM-DD'), got '${raw}'`);
   const timed = m[4] !== undefined;
   const [y, mo, d] = m.slice(1, 4).map(Number);
   const h = timed ? Number(m[4]) : 12;
@@ -186,7 +194,7 @@ function normalizeSetTime(value: string): string {
   const dt = new Date(y, mo - 1, d, h, mi, s);
   if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d
       || dt.getHours() !== h || dt.getMinutes() !== mi || dt.getSeconds() !== s) {
-    throw new Error(`occurred_at is not a real date/time: '${raw}'`);
+    throw new ValidationError(`occurred_at is not a real date/time: '${raw}'`);
   }
   const p = (n: number) => String(n).padStart(2, '0');
   return `${y}-${p(mo)}-${p(d)}T${p(h)}:${p(mi)}:${p(s)}`;
@@ -215,24 +223,25 @@ export async function logSets(items: { exercise_id: number; weight_lbs?: number 
   const rows: { occurred_at: string; exercise_id: number; weight_lbs: number; reps: number; note: string | null }[] = [];
   for (const it of items) {
     const n = Number(it.exercise_id);
-    if (!Number.isInteger(n)) throw new Error(`each set needs an integer exercise_id from get_workout_catalog, got ${JSON.stringify(it.exercise_id)}`);
+    if (!Number.isInteger(n)) throw new ValidationError(`each set needs an integer exercise_id from get_workout_catalog, got ${JSON.stringify(it.exercise_id)}`);
     const entry = catalog.find((r) => r.id === n);
-    if (!entry) throw new Error(`No exercise with id ${n}. Call get_workout_catalog for the ids; a genuinely new movement is registered with upsert_catalog_exercise, which returns one.`);
+    if (!entry) throw new ValidationError(`No exercise with id ${n}. Call get_workout_catalog for the ids; a genuinely new movement is registered with upsert_catalog_exercise, which returns one.`);
     // No weight stated means the weight he used last for this movement — an earlier set in this
     // same call first, else his most recent logged set of it.
     let weight = it.weight_lbs;
     if (weight === undefined || weight === null) {
       weight = rows.filter((r) => r.exercise_id === n).at(-1)?.weight_lbs ?? (await lastWeight(n));
-      if (weight === null) throw new Error(`'${entry.name}' has never been logged, so there is no previous weight to use. Ask him for the weight (bodyweight = 0).`);
+      if (weight === null) throw new ValidationError(`'${entry.name}' has never been logged, so there is no previous weight to use. Ask him for the weight (bodyweight = 0).`);
     }
-    if (!Number.isFinite(weight) || weight < 0) throw new Error(`'${entry.name}': weight_lbs must be >= 0 (bodyweight = 0)`);
-    if (!Number.isInteger(it.reps) || it.reps <= 0) throw new Error(`'${entry.name}': reps must be a positive integer`);
+    if (!Number.isFinite(weight) || weight < 0) throw new ValidationError(`'${entry.name}': weight_lbs must be >= 0 (bodyweight = 0)`);
+    if (!Number.isInteger(it.reps) || it.reps <= 0) throw new ValidationError(`'${entry.name}': reps must be a positive integer`);
     // Only a set that states its own time departs from the call's shared stamp, so logging several
     // sets together still records them as one moment. The `exercise` column is filled by the
     // sets_resolve_exercise trigger (migration 00075) from this id — never written here.
     rows.push({ occurred_at: it.occurred_at ? normalizeSetTime(it.occurred_at) : ts, exercise_id: n, weight_lbs: weight, reps: it.reps, note: normalizeNote(it.note) });
   }
   const { data } = await sb.from('sets').insert(rows).select();
+  if ((data ?? []).length !== rows.length) throw new Error(`${rows.length} sets were sent and ${(data ?? []).length} stored`);
   return (data ?? []) as SetRow[];
 }
 
@@ -273,23 +282,24 @@ export async function updateSet(
     upd.exercise_id = (await requireExercise(patch.exercise_id)).id;
   }
   if (patch.weight_lbs !== undefined) {
-    if (!Number.isFinite(patch.weight_lbs) || patch.weight_lbs < 0) throw new Error('weight_lbs must be >= 0 (bodyweight = 0)');
+    if (!Number.isFinite(patch.weight_lbs) || patch.weight_lbs < 0) throw new ValidationError('weight_lbs must be >= 0 (bodyweight = 0)');
     upd.weight_lbs = patch.weight_lbs;
   }
   if (patch.reps !== undefined) {
-    if (!Number.isInteger(patch.reps) || patch.reps <= 0) throw new Error('reps must be a positive integer');
+    if (!Number.isInteger(patch.reps) || patch.reps <= 0) throw new ValidationError('reps must be a positive integer');
     upd.reps = patch.reps;
   }
   if (patch.occurred_at !== undefined) upd.occurred_at = normalizeSetTime(patch.occurred_at);
   if (patch.note !== undefined) upd.note = normalizeNote(patch.note);
-  if (!Object.keys(upd).length) throw new Error('nothing to change — pass at least one of exercise_id, weight_lbs, reps, occurred_at, note');
+  if (!Object.keys(upd).length) throw new ValidationError('nothing to change — pass at least one of exercise_id, weight_lbs, reps, occurred_at, note');
   const { data } = await sb.from('sets').update(upd).eq('id', id).select().maybeSingle();
   return (data ?? null) as SetRow | null;
 }
 
 /** All sets for a given local day (defaults today), ordered by time. */
 export async function getDaySets(date?: string): Promise<{ date: string; sets: SetRow[] }> {
-  const day = (date && /^\d{4}-\d{2}-\d{2}$/.test(date.trim())) ? date.trim() : toEastern(new Date()).slice(0, 10);
+  if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date.trim())) throw new ValidationError(`date must be YYYY-MM-DD, got '${date}'`);
+  const day = date ? date.trim() : today();
   const { data } = await getClient().from('sets').select('*')
     .gte('occurred_at', `${day}T00:00:00`).lte('occurred_at', `${day}T23:59:59`).order('occurred_at');
   return { date: day, sets: (data ?? []) as SetRow[] };
@@ -470,7 +480,7 @@ export function watcherArmed(w: SetWatcher): boolean {
 export async function setWatcher(exercise_id: number, weight_lbs: number): Promise<SetWatcher> {
   const sb = getClient();
   if (!Number.isFinite(weight_lbs) || weight_lbs < 0) {
-    throw new Error('weight_lbs must be >= 0 (bodyweight = 0)');
+    throw new ValidationError('weight_lbs must be >= 0 (bodyweight = 0)');
   }
   // Named by id exactly as log_set is, so a watch-logged set is indistinguishable from a hand-logged
   // one and inherits the same muscle map. The catalog NAME is stored alongside because 00046's

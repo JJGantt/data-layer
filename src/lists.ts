@@ -1,4 +1,4 @@
-import { getClient } from './client.js';
+import { strictClient as getClient } from './client.js';
 import { now, toEastern, uuid, ValidationError } from './helpers.js';
 import { hubBase } from './images.js';
 import { geocode, placesFor, placeKey, placeText } from './places.js';

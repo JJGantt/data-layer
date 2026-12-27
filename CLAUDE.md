@@ -72,6 +72,17 @@ round-trip through `Date` to reject `2026-02-30` and `25:00`, no conversion. Any
 something (a rest gap, a deadline), the shift silently changes the answer rather than breaking
 anything visibly. `helpers.ts` keeps its UTC conversion private for that reason.
 
+## A database error is thrown, never read as empty
+
+supabase-js answers a failed query with `{ data: null, error }`. Code that reads only `data` then takes a
+failed write for a finished one ("Done", "Logged: nothing.") and a failed read for "nothing there". The
+life-data modules (`lists`, `workouts`, `nutrition`, `recipes`, `health`, `surf`, `shopping`, `pantry`,
+`itemLocations`) import `strictClient as getClient` from `client.ts`: every `from()` and `rpc()` query
+through it throws on an error, so the tool handler reports it. A new module does the same. Where the plain
+client is still used (`desk.ts`, the handoff and home agents), check `error` at every call, and for a read
+that routing decides on use `desk.mustRead`. A write that replaces rows (a recipe's ingredients, an
+exercise's muscle map) reads the old rows first and puts them back when the new ones do not go in.
+
 ## Upserts null what they omit
 
 `Prefer: resolution=merge-duplicates` overwrites every column in the payload — and a column left out

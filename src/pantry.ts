@@ -12,7 +12,7 @@
 // Every write answers with what changed and an instruction to tell Jared, because a pantry change
 // silently changes every later log of that food.
 
-import { getClient } from './client.js';
+import { strictClient as getClient } from './client.js';
 import { ValidationError } from './helpers.js';
 import { distance, fixAt, nyInstant } from './location.js';
 import { isFiniteNumber, round10, PRODUCE_TYPES, type ProduceType } from './ingredients.js';
