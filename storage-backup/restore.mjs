@@ -5,22 +5,26 @@
 //   node restore.mjs extract <folder> <to> [the same options]                       write them out as <to>/<bucket>/<name>
 //   node restore.mjs put <folder>       upload each {url, sha256, type, cache} line on stdin to its signed address
 //
+// <folder> is `cloud` for the encrypted copy, with cloud.mjs's settings in the environment.
 // Every file is checked against its SHA-256 before it is handed out.
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
-import { blobPath, keyOf, readHistory, stateAt } from './history.mjs';
+import { cloudStore } from './cloud.mjs';
+import { folderStore } from './folder.mjs';
+import { keyOf, stateAt } from './history.mjs';
 
 const { values: opt, positionals: [cmd, dir, to] } = parseArgs({ allowPositionals: true,
   options: { at: { type: 'string' }, bucket: { type: 'string' }, prefix: { type: 'string', default: '' } } });
 
-const chosen = () => [...stateAt(readHistory(dir), opt.at ?? null).values()]
+const store = dir && (dir === 'cloud' ? cloudStore() : folderStore(dir));
+const chosen = async () => [...stateAt(await store.history(), opt.at ?? null).values()]
   .filter((e) => (!opt.bucket || e.bucket === opt.bucket) && e.name.startsWith(opt.prefix));
 
 async function bytesOf(sha256) {
-  const buf = await readFile(blobPath(dir, sha256));
+  const buf = await store.read(sha256);
   if (createHash('sha256').update(buf).digest('hex') !== sha256) throw new Error(`the stored copy ${sha256} is damaged`);
   return buf;
 }
@@ -29,9 +33,9 @@ let failed = 0;
 const each = async (label, fn) => { try { await fn(); } catch (e) { failed++; console.error(`${label}: ${e.message}`); } };
 
 if (cmd === 'list' && dir) {
-  for (const e of chosen()) console.log(JSON.stringify(e));
+  for (const e of await chosen()) console.log(JSON.stringify(e));
 } else if (cmd === 'extract' && to) {
-  const files = chosen(), root = path.resolve(to);
+  const files = await chosen(), root = path.resolve(to);
   for (const e of files) await each(keyOf(e), async () => {
     const out = path.resolve(root, e.bucket, e.name);
     if (!out.startsWith(root + path.sep)) throw new Error('its name leads outside the folder');

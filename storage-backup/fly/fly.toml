@@ -1,0 +1,6 @@
+app = "jared-storage-backup"
+primary_region = "iad"
+
+[env]
+  OPS_MACHINE = "fly"
+  OPS_URLS = "https://ops-responder.fly.dev"

@@ -1,0 +1,19 @@
+#!/bin/bash
+# Put the cloud copy's code of origin/main on Fly (README § The uploaded files' backups). Push first. The app has no server: one
+# machine that Fly starts every hour and that exits when it is done. health's ops and ops-job go in the image with it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+app=jared-storage-backup; health="${HEALTH:-$HOME/repos/health}"
+export FLY_API_TOKEN="${FLY_API_TOKEN:-$(awk -F': ' '/^access_token:/{print $2}' ~/.fly/config.yml)}"
+git fetch -q origin main; git -C "$health" fetch -q origin main
+sha=$(git rev-parse --short origin/main); ctx=$(mktemp -d); trap 'rm -rf "$ctx"' EXIT
+git archive origin/main storage-backup | tar x -C "$ctx"
+mkdir "$ctx/ops"; git -C "$health" archive origin/main:responder/bin ops ops-job | tar x -C "$ctx/ops"
+mv "$ctx"/storage-backup/fly/* "$ctx/"
+(cd "$ctx" && fly deploy --build-only --push --image-label "$sha" -a $app -c fly.toml)
+image=registry.fly.io/$app:$sha
+set -- --schedule hourly --restart no --vm-size shared-cpu-1x --vm-memory 1024 -e OPS_MACHINE=fly -e OPS_URLS=https://ops-responder.fly.dev -a $app
+id=$(fly machines list -a $app --json | python3 -c 'import json,sys; print(next((m["id"] for m in json.load(sys.stdin) if m["name"] == "hourly"), ""))')
+if [ -n "$id" ]; then fly machine update "$id" --image "$image" --yes --skip-start "$@"
+else fly machine run "$image" --name hourly --region iad --detach "$@"; fi
+fly machines list -a $app

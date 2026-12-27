@@ -11,7 +11,7 @@ import path from 'node:path';
 const HERE = path.resolve(import.meta.dirname, '../storage-backup');
 const md5 = (b) => createHash('md5').update(b).digest('hex');
 const sha = (b) => createHash('sha256').update(b).digest('hex');
-let store, server, base, root, dir, envFile, hits, before;
+let store, server, base, root, dir, envFile, hits, before, cloud, buckets;
 
 const put = (name, body, extra = {}, bucket = 'pics') => {
   const bytes = Buffer.from(body);
@@ -19,13 +19,27 @@ const put = (name, body, extra = {}, bucket = 'pics') => {
 };
 
 beforeEach(async () => {
-  store = new Map(); hits = []; before = null;
+  store = new Map(); hits = []; before = null; cloud = new Map(); buckets = null;
   server = createServer(async (req, res) => {
     const chunks = []; for await (const c of req) chunks.push(c);
     const body = Buffer.concat(chunks), url = new URL(req.url, 'http://x');
     hits.push(`${req.method} ${url.pathname}`);
     const send = (code, obj) => { res.writeHead(code); res.end(Buffer.isBuffer(obj) ? obj : JSON.stringify(obj)); };
     if (await before?.(req, res, url)) return;
+    if (url.pathname.startsWith('/s3')) {                         // the cloud bucket: S3, a listing two to a page
+      if (!/^AWS4-HMAC-SHA256 Credential=id\/\d{8}\/auto\/s3\/aws4_request, .*Signature=[0-9a-f]{64}$/.test(req.headers.authorization)
+          || req.headers['x-amz-content-sha256'] !== sha(body)) return send(403, {});
+      const key = url.pathname.slice(4);
+      if (req.method === 'PUT') { cloud.set(key, body); return send(200, {}); }
+      if (key) return cloud.has(key) ? send(200, cloud.get(key)) : send(404, {});
+      const keys = [...cloud.keys()].filter((k) => k.startsWith(url.searchParams.get('prefix'))).sort();
+      const from = Number((url.searchParams.get('continuation-token') || '').replace('a+&/', '') || 0);
+      return send(200, Buffer.from(`<ListBucketResult><IsTruncated>${from + 2 < keys.length}</IsTruncated><NextContinuationToken>a+&amp;/${from + 2}</NextContinuationToken>`
+        + keys.slice(from, from + 2).map((k) => `<Contents><Key>${k}</Key><Size>${cloud.get(k).length}</Size></Contents>`).join('') + '</ListBucketResult>'));
+    }
+    if (url.pathname === '/storage/v1/bucket') {
+      return send(200, (buckets || [...new Set([...store.values()].map((o) => o.bucket))]).map((id) => ({ id })));
+    }
     if (url.pathname === '/auth/v1/token') {
       return JSON.parse(body).password === 'pw' ? send(200, { access_token: 'tok' }) : send(400, { error: 'invalid login' });
     }
@@ -95,7 +109,6 @@ describe('copying', () => {
     const then = new Date().toISOString();
     await new Promise((r) => setTimeout(r, 5));
     store.delete('pics/a/2.jpg'); put('a/1.jpg', 'one, edited');
-    await backup();                                         // reported as many deleted (below); recorded all the same
     ok(await backup());
     assert.deepEqual((await list()).map((e) => e.name).sort(), ['a/1.jpg', 'b/3 é#?.jpg']);
     ok(await node('restore.mjs', ['extract', dir, path.join(root, 'old'), '--at', then]));
@@ -165,8 +178,10 @@ describe('what goes wrong is reported', () => {
     const r = await backup(); assert.equal(r.code, 1); assert.match(r.err, /invalid login/);
   });
   test('many files deleted at once are recorded and reported', async () => {
-    three(); await backup(); store.delete('pics/a/1.jpg');
-    const r = await backup(); assert.equal(r.code, 1); assert.match(r.err, /1 of its 3 files were deleted/);
+    for (let i = 0; i < 12; i++) put(`${i}.jpg`, `n${i}`);
+    await backup(); store.delete('pics/0.jpg'); ok(await backup());
+    for (let i = 1; i < 8; i++) store.delete(`pics/${i}.jpg`);
+    const r = await backup(); assert.equal(r.code, 1); assert.match(r.err, /7 of its 11 files were deleted/);
     ok(await backup());
   });
   test('files that would fill the disk are not fetched', async () => {
@@ -219,7 +234,8 @@ describe('restoring', () => {
   });
 
   // bin/restore-storage with a stand-in for ssh that runs the rented Mac's half here.
-  const restore = (...args) => new Promise((resolve) => {
+  const restore = (...args) => tool('--from', 'rented', ...args);
+  const tool = (...args) => new Promise((resolve) => {
     const home = path.join(root, 'home'), bin = path.join(root, 'bin');
     if (!existsSync(home)) {
       for (const d of [bin, `${home}/.local/node/bin`, `${home}/.local/share/storage-backup/release`]) mkdirSync(d, { recursive: true });
@@ -230,7 +246,7 @@ describe('restoring', () => {
       writeFileSync(path.join(root, 'key.env'), `SUPABASE_URL=${base}\nSUPABASE_KEY=key\n`);
     }
     const p = spawn(process.execPath, [path.join(HERE, '../bin/restore-storage'), ...args],
-      { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DATA_LAYER_ENV: path.join(root, 'key.env') } });
+      { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DATA_LAYER_ENV: path.join(root, 'key.env'), STORAGE_CLOUD_ENV: cloudEnvFile() } });
     let out = '', err = '';
     p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (err += d));
     p.on('close', (code) => resolve({ code, out, err }));
@@ -251,5 +267,111 @@ describe('restoring', () => {
     assert.match((await restore()).out, / 0 to upload/);
     ok(await restore('--at', then, '--prefix', 'a/', '--replace', '--go'));
     assert.equal(store.get('pics/a/1.jpg').bytes.toString(), 'one'); assert.equal(store.get('pics/a/2.jpg').bytes.toString(), 'two');
+  });
+});
+
+// ---- the encrypted copy in the cloud -------------------------------------------------------------------------------
+const cloudEnv = () => ({ AWS_ENDPOINT_URL_S3: base, AWS_ACCESS_KEY_ID: 'id', AWS_SECRET_ACCESS_KEY: 'secret', BUCKET_NAME: 's3', BACKUP_KEY: 'ab'.repeat(32) });
+const cloudEnvFile = () => {
+  const f = path.join(root, 'cloud.env');
+  writeFileSync(f, Object.entries(cloudEnv()).map(([k, v]) => `${k}=${v}\n`).join('')); return f;
+};
+const cenv = (more = {}) => ({ ...cloudEnv(), SUPABASE_URL: base, SUPABASE_KEY: 'key', OPS_MACHINE: 'here', ...more });
+const toCloud = (more) => node('backup.mjs', ['cloud'], { env: cenv(more) });
+const listCloud = async (...args) => (await node('restore.mjs', ['list', 'cloud', ...args], { env: cenv() })).out.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+const under = (p) => [...cloud.keys()].filter((k) => k.startsWith(p));
+
+describe('the cloud copy', () => {
+  test('takes every bucket there is, and gives back the same bytes', async () => {
+    three(); put('talk.jsonl', 'a transcript', {}, 'transcripts'); ok(await toCloud());
+    put('new.bin', 'later', {}, 'made-since'); ok(await toCloud());
+    ok(await node('restore.mjs', ['extract', 'cloud', path.join(root, 'out')], { env: cenv() }));
+    for (const [k, o] of store) assert.deepEqual(readFileSync(path.join(root, 'out', k)), o.bytes);
+  });
+  test('holds nothing readable: not the bytes, a name, or the hash of a file', async () => {
+    put('private-name.jsonl', 'a very private transcript', {}, 'transcripts'); ok(await toCloud());
+    const all = [...cloud].map(([k, v]) => k + v.toString('latin1')).join('\n');
+    for (const secret of ['very private', 'private-name', 'transcripts', sha('a very private transcript')]) assert.ok(!all.includes(secret), secret);
+  });
+  test('downloads and stores nothing again when nothing changed, and never deletes', async () => {
+    three(); ok(await toCloud()); const files = under('files/').length; hits = [];
+    ok(await toCloud());
+    assert.equal(downloads(), 0); assert.equal(under('files/').length, files); assert.equal(under('history/').length, 1);
+    assert.ok(!hits.some((h) => h.startsWith('DELETE')));
+  });
+  test('a file deleted or replaced stays, as of before', async () => {
+    three(); ok(await toCloud()); const then = new Date().toISOString();
+    await new Promise((r) => setTimeout(r, 5));
+    store.delete('pics/a/1.jpg'); put('a/2.jpg', 'edited'); ok(await toCloud());
+    assert.equal((await listCloud()).length, 2);
+    assert.deepEqual((await listCloud('--at', then)).map((e) => e.sha256).sort(), [sha('one'), sha('two'), sha('three')].sort());
+  });
+  test('two machines copying at once leave one good copy', async () => {
+    three(); const [a, b] = await Promise.all([toCloud({ OPS_MACHINE: 'fly' }), toCloud({ OPS_MACHINE: 'mac' })]);
+    ok(a); ok(b); assert.equal((await listCloud()).length, 3); hits = []; ok(await toCloud()); assert.equal(downloads(), 0);
+  });
+  test('a stored file altered or lost is reported and stored again', async () => {
+    three(); ok(await toCloud());
+    const [x, y] = under('files/'); cloud.delete(x); const v = Buffer.from(cloud.get(y)); v[v.length - 1] ^= 1; cloud.set(y, v);
+    const r = await toCloud({ STORAGE_BACKUP_REREAD_ALL: '1' });
+    assert.equal(r.code, 1); assert.match(r.err, /was missing/); assert.match(r.err, /was damaged/);
+    ok(await toCloud({ STORAGE_BACKUP_REREAD_ALL: '1' }));
+  });
+  test('the wrong key fails, and adds nothing', async () => {
+    three(); ok(await toCloud()); const n = cloud.size;
+    const r = await toCloud({ BACKUP_KEY: 'cd'.repeat(32) }); assert.notEqual(r.code, 0); assert.equal(cloud.size, n);
+  });
+  test('a bucket emptied is reported, except those swept on purpose; one that is gone is reported once', async () => {
+    three(); put('c.m4a', 'clip', {}, 'voice-clips'); buckets = ['pics', 'voice-clips', 'never-used']; ok(await toCloud());
+    store.delete('voice-clips/c.m4a'); ok(await toCloud());
+    const kept = store; store = new Map(); assert.match((await toCloud()).err, /pics: Supabase lists no files at all/);
+    store = kept; buckets = ['voice-clips'];
+    assert.match((await toCloud()).err, /pics: the bucket itself is no longer/); ok(await toCloud());
+  });
+  test('bin/restore-storage puts back from it', async () => {
+    three(); ok(await toCloud()); store.delete('pics/a/1.jpg');
+    writeFileSync(path.join(root, 'key.env'), `SUPABASE_URL=${base}\nSUPABASE_KEY=key\n`);
+    const r = await new Promise((resolve) => {
+      const p = spawn(process.execPath, [path.join(HERE, '../bin/restore-storage'), '--go'],
+        { env: { ...process.env, DATA_LAYER_ENV: path.join(root, 'key.env'), STORAGE_CLOUD_ENV: cloudEnvFile() } });
+      let out = ''; p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (out += d)); p.on('close', (code) => resolve({ code, out, err: '' }));
+    });
+    ok(r); assert.equal(store.get('pics/a/1.jpg').bytes.toString(), 'one');
+  });
+});
+
+describe('whose turn it is to make the cloud copy', () => {
+  const at = (time) => ({ STORAGE_BACKUP_NOW: `2030-01-0${time}Z` });
+  const marker = (time) => cloud.set(`runs/2030-01-0${time.replace(':', '-')}-00-000Z_fly`, Buffer.from('x'));
+  const due = async (time) => (await node('due.mjs', ['10:00'], { env: cenv(at(time)) })).code;
+  test('due until a good run has begun since the last 10:00', async () => {
+    assert.equal(await due('2T11:00'), 0);
+    marker('2T10:20'); assert.equal(await due('2T13:00'), 3); assert.equal(await due('3T09:59'), 3); assert.equal(await due('3T10:01'), 0);
+  });
+  test('a run with a failure does not count as made', async () => {
+    three(); put('bad.jpg', 'x', { etag: `"${md5('y')}"` }); assert.equal((await toCloud()).code, 1); assert.equal(under('runs/').length, 0);
+    store.delete('pics/bad.jpg'); ok(await toCloud()); assert.equal(under('runs/').length, 1);
+  });
+  const script = (args, more = {}) => new Promise((resolve) => {
+    writeFileSync(path.join(root, 'key.env'), `SUPABASE_URL=${base}\nSUPABASE_KEY=key\nOTHER=$(touch ${root}/ran)\n`);
+    writeFileSync(path.join(root, 'ops'), `#!/bin/sh\necho "$1|$2|$3" >> '${root}/ops.log'\n`, { mode: 0o755 });
+    const p = spawn('bash', [path.join(HERE, 'run-cloud.sh'), ...args], { env: { ...process.env, FLY_APP_NAME: '', STORAGE_BACKUP_WAITS: '5,5',
+      DATA_LAYER_ENV: path.join(root, 'key.env'), STORAGE_CLOUD_ENV: cloudEnvFile(), OPS: path.join(root, 'ops'), ...more } });
+    let out = ''; p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (out += d)); p.on('close', (code) => resolve({ code, out, err: '' }));
+  });
+  test('the MacBook makes the copy when Fly has not, and reports that; once made, it does nothing', async () => {
+    three(); ok(await script(['--fallback']));
+    assert.equal((await listCloud()).length, 3);
+    assert.match(readFileSync(path.join(root, 'ops.log'), 'utf8'), /^error\|storage-cloud-backup\|the MacBook is making/);
+    hits = []; ok(await script(['--fallback']));
+    assert.ok(!hits.some((h) => h.includes('/storage/v1/'))); assert.equal(readFileSync(path.join(root, 'ops.log'), 'utf8').split('\n').length, 2);
+    assert.ok(!existsSync(path.join(root, 'ran')), 'the settings files are never run as shell');
+  });
+  test('Fly making it reports nothing', async () => {
+    three(); ok(await script([])); assert.ok(!existsSync(path.join(root, 'ops.log')));
+  });
+  test('a cloud that cannot be read is a failure, not a day already done', async () => {
+    before = (req, res, url) => { if (!url.pathname.startsWith('/s3')) return false; res.writeHead(403); res.end(); return true; };
+    const r = await script(['--fallback']); assert.notEqual(r.code, 0);
   });
 });

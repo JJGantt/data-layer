@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jaredgantt.storage-cloud-backup</string>
+  <!-- The MacBook's half of the cloud copy (README § The uploaded files' backups): it makes the day's copy if Fly has not. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/jaredgantt/repos/health/responder/bin/ops-job</string>
+    <string>storage-cloud-backup</string>
+    <string>86400</string>
+    <string>--</string>
+    <string>/Users/jaredgantt/repos/data-layer/storage-backup/run-cloud.sh</string>
+    <string>--fallback</string>
+  </array>
+  <!-- 8 AM; a copy falls due at 10:00 UTC, 5 or 6 AM here. Asleep then, it runs at the next wake. -->
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>8</integer><key>Minute</key><integer>0</integer></dict>
+  <key>StandardOutPath</key><string>/Users/jaredgantt/Library/Logs/storage-cloud-backup.log</string>
+  <key>StandardErrorPath</key><string>/Users/jaredgantt/Library/Logs/storage-cloud-backup.log</string>
+</dict>
+</plist>
