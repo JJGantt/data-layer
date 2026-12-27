@@ -30,3 +30,8 @@
   ```
 
   Then delete this item.
+
+- **Redeploy `jared-desk-fly` once it holds no session.** Sessions hosted there start their own copy of
+  this server from the image, which predates `start_session` taking `machine: 'fly'` (c015a2c) and the
+  2026-12-27 audit fixes. `voice-pipeline/fly-desk/deploy.sh`, only while `get_sessions` shows nothing
+  on Fly: a deploy restarts the machine and cuts off whatever runs there. Then delete this item.
