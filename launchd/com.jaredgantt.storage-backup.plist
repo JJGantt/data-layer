@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.jaredgantt.storage-backup</string>
-  <!-- For the rented Mac only (README § The frame pictures' backup); bin/deploy-storage-backup puts it there. -->
+  <!-- For the rented Mac only (README § The frame pictures' copy on the rented Mac); bin/deploy-storage-backup puts it there. -->
   <key>ProgramArguments</key>
   <array>
     <string>/Users/jared/repos/health/responder/bin/ops-job</string>

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Put the storage backup of origin/main on the rented Mac and load its daily job (README § The frame pictures' backup).
+# Put the storage backup of origin/main on the rented Mac and load its daily job (README § The frame pictures' copy on the rented Mac).
 # Push first. That Mac has no git, so it is sent the files. It refuses while a run is going.
 set -euo pipefail
 cd "$(dirname "$0")/.."

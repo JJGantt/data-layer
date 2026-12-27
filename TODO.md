@@ -1,15 +1,6 @@
 # TODO
 
-- **A backup for the other Storage buckets: waits for Jared's answer.** On 2026-12-27 he asked for uploaded files to be
-  backed up. The frame pictures are (README § The frame pictures' backup). He said transcripts do not go on the rented
-  Mac and little may go on the MacBook; the Pi has no room (28 GB disk, 85% full). Sizes that day: transcripts 3.3 GB
-  (1.6 GB of it from the last week), shared-images 1.7 GB, workset-captures 224 MB, bottles and voice-clips 90 MB each, archive
-  16 MB, the rest under 10 MB. **Put to him:** one private cloud bucket (Tigris, through the Fly account; $0.02 per GB a month
-  by its pricing page), copied daily by a job on Fly, for transcripts and every other bucket, encrypted before it leaves,
-  with none of it on the rented Mac. `storage-backup/` already does the listing, checking and history; it would need a
-  store that is not a folder. If he says yes, the frame pictures' copy could go there as well, as their second one.
-  Pruning old files is a separate question he is still deciding: delete nothing.
-
+- **Pruning old uploaded files** (transcripts and shared pictures grow about 2 GB a week): Jared is still deciding. Delete nothing until he has.
 - **Roomba on the Pi.** The Pi has been unreachable since 2026-11-22, so the Roomba is answered only by
   the Mac's home agent, and every request is reported as a fallback win. When the Pi is back: copy the
   `ROOMBA_*` and `IROBOT_*` lines from the Mac's `data-layer/.env` into the Pi's (or run

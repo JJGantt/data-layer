@@ -1129,8 +1129,7 @@ insert of the rows does not work: triggers reject `list_items`, `sets` and `desk
 the migrations seed collide with the backup's; `restore.mjs`'s header lists what it does about each. It
 runs in one transaction, so a failure changes nothing, and it refuses a host that is not local unless
 the host is named again with `--into`. `test/db/restore.test.mjs` proves the round trip. The files
-in Storage are not in it: the frame pictures have a copy of their own (below), and every other
-bucket (transcripts and the pictures sessions shared among them) is in no backup. Login passwords and anything created in the dashboard and never written as a migration are in
+in Storage are not in it: they have copies of their own (§ The uploaded files' backups). Login passwords and anything created in the dashboard and never written as a migration are in
 no backup at all either, which is why `bin/test-db` fails on a migration that depends on one.
 
 Retention keeps every 1st-of-month dump forever plus the last 14 of anything else: about 2 GB on
@@ -1146,7 +1145,38 @@ fails with `exec: node: not found` while the script works by hand. Check `~/supa
 rather than assuming the agent is fine; a failed run leaves yesterday's tarball sitting there looking
 current.
 
-### The frame pictures' backup
+### The uploaded files' backups
+
+Every file in Supabase Storage (transcripts, shared pictures, the frame pictures, recordings, any bucket made later) is copied
+each day, encrypted, to a private cloud bucket (`storage-backup/backup.mjs cloud`; Jared's yes, 2026-12-27). The frame pictures have
+a second copy on the rented Mac (next section).
+
+- **Where**: the Tigris bucket `jared-storage-backup`, billed through Fly ($0.02 per GB a month by its pricing page).
+  `storage-backup/cloud.mjs` says how it is laid out. Files are encrypted on our side, names and hashes included.
+- **The key** (`BACKUP_KEY`) is in `~/.config/storage-backup/cloud.env` on the MacBook and on the Pi, and a secret of the Fly app.
+  **Without it the copy is unreadable by anyone**: never rotate or drop it while the copy matters. Put it back from any of the three.
+- **Fly makes the copy**: the app `jared-storage-backup`, one machine started every hour (`--schedule hourly`). It makes the day's
+  copy once it falls due at 10:00 UTC and otherwise exits within seconds, so a failed copy is tried again the next hour.
+- **The MacBook takes over**: `com.jaredgantt.storage-cloud-backup` there, at 8 AM or its next wake, finds the last good run
+  (`due.mjs`); if it began before the latest 10:00 UTC, it reports that Fly did not make the copy and makes it. Files pass through
+  its temp folder one at a time, so it needs no room. A run only adds objects under names of its own, so both at once is harmless.
+- **What is kept, and the checks** are those of the rented Mac's copy below: every version and every deleted file stay for good.
+  Files disappearing from `voice-clips`, `voice-attachments` and `rented-desk` raise nothing, since those are emptied on purpose.
+- **Reports** as `fly/storage-cloud-backup` (a beat every hour) and `mac/storage-cloud-backup` (daily), through `ops-job`.
+
+**Restoring**, on the MacBook or the Pi (they hold the key). It uploads what the bucket no longer has:
+
+    bin/restore-storage --bucket transcripts                  # deleted since the last run; changes nothing
+    bin/restore-storage --bucket transcripts --go             # put those back
+    bin/restore-storage --at 2026-12-28 --replace [--go]      # and undo changes made since (a date is midnight UTC)
+
+A file deleted before the last run is no longer in the current state, so it needs `--at` with a time when it was there.
+`--from rented` reads the rented Mac's copy instead: frame pictures only, but that Mac uploads them itself, which is much
+faster than from home for many. To look at files, `storage-backup/restore.mjs extract` writes them into a folder.
+
+To change it: push, then `bin/deploy-storage-cloud`; the MacBook runs its checkout. Fly's log: `fly logs -a jared-storage-backup`.
+
+### The frame pictures' copy on the rented Mac
 
 The buckets `non-local-frame` and `family-frame` (every family photo and video the frames show, and the pictures made
 for them) are copied to `~/storage-backup` on the rented Mac each day at 5:30 Eastern, by the launchd job
@@ -1165,19 +1195,12 @@ run took 21 minutes and one with little new takes seconds. 77 files were restore
   fetched again. These fail the run: a file that cannot be copied (the rest still are), a bucket that lists as empty, more
   than a fifth of a bucket deleted since the last run, and less than 10 GB of disk left over.
 - **Reports** as `mac-rented/storage-backup` through `ops-job`: an error on a failed run, and a missed daily beat when it does not run.
-- **No fallback machine, on purpose.** A missed night loses nothing, since the next run copies everything it lacks, and
-  a second machine could only help by holding the whole copy: the MacBook and the Pi have no room for it. If the rented
-  Mac is given up, set the job up elsewhere first: the files deleted from Supabase exist only there.
+- **When that Mac is down**, the day's new pictures are still copied, to the cloud, by Fly or the MacBook. Its own copy
+  catches up at its next run. Pictures deleted from Supabase before the cloud copy began (2026-12-27) and seen by this one
+  exist only here, so move the folder if that Mac is given up.
 
-**Restoring**, from any machine with this repo's `.env` and `ssh mac-rented`:
-
-    bin/restore-storage                                       # deleted since the last run; changes nothing
-    bin/restore-storage --prefix originals/2026/ --go         # put those back
-    bin/restore-storage --at 2026-12-28 --replace [--go]      # and undo changes made since (a date is midnight UTC)
-
-A file deleted before the last run is no longer in the current state, so it needs `--at` with a time when it was
-there. The key stays home: this machine makes a signed upload address per file and the rented Mac uploads to them. To look
-at files instead, `restore.mjs extract` there writes them into a folder.
+Restoring from it: `bin/restore-storage --from rented` (above). The key stays home: this machine makes a signed upload address per
+file and the rented Mac uploads to them.
 
 To change it: push, then `bin/deploy-storage-backup` (runs its tests there, then loads the job). To run it now:
 `ssh mac-rented 'launchctl kickstart gui/502/com.jaredgantt.storage-backup'`. Log: `~/Library/Logs/storage-backup.log` there.
