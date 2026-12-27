@@ -37,6 +37,26 @@ test('the plan limit is read with the time it comes back, and a refusal as a ref
   assert.equal(ie.noEdit('all good'), null);
 });
 
+// As Codex 0.166 logged a real one, 2026-12-17.
+const REFUSED = (stage, cats, message = 'Your request was rejected by the safety system. If you believe this is an error, contact us at help.openai.com and include the request ID 1.') =>
+  'ERROR codex_core::tools::router: error=image generation failed: http 400 Bad Request: Some('
+  + JSON.stringify(JSON.stringify({ error: { message, type: 'image_generation_user_error', param: null, code: 'moderation_blocked',
+    moderation_details: { moderation_stage: stage, categories: cats } } }, null, 2)) + ')\ncodex\nImage generation was rejected by the safety system.';
+
+test('a refusal carries what was blocked and the category, and words only when they say more than the stock sentence', () => {
+  assert.deepEqual(ie.noEdit(REFUSED('input', ['other'])).why, { stage: 'input', categories: ['other'] });
+  assert.deepEqual(ie.noEdit(REFUSED('output', ['sexual', 'violence'])).why, { stage: 'output', categories: ['sexual', 'violence'] });
+  assert.deepEqual(ie.noEdit(REFUSED('input', [], 'No logos.')).why, { stage: 'input', said: 'No logos.' });
+  assert.deepEqual(ie.noEdit('moderation_blocked').why, {});
+});
+
+test('when Codex answers in words instead of a picture, the words are kept, without its log', async () => {
+  const home = path.join(tmp(), 'home');
+  await assert.rejects(ie.generate(Buffer.from('in'), 'x', { home, codex: fakeCodex('echo noise >&2; echo "I can not make that."') }),
+    (e) => !e.code && e.why.said === 'I can not make that.');
+  await assert.rejects(ie.generate(Buffer.from('in'), 'x', { home, codex: fakeCodex('echo crash; exit 3') }), (e) => !e.why.said);
+});
+
 test('a run gives back the picture made and leaves nothing behind but the login', async () => {
   const home = path.join(tmp(), 'home');
   const codex = fakeCodex('mkdir -p "$CODEX_HOME/generated_images/s1" "$CODEX_HOME/sessions"; printf PIC > "$CODEX_HOME/generated_images/s1/a.png"; echo x > "$CODEX_HOME/history.sqlite"');

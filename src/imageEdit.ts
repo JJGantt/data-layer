@@ -21,9 +21,33 @@ const USER_HOME = path.join(os.homedir(), '.codex');
 const SHARED = ['auth.json', 'auth.json.lock'];
 export const RUN_MS = 5 * 60_000;
 
+/** What came back about an edit with no picture. `stage` is what the safety system blocked: the request (`input`) or the
+ *  picture the model had drawn (`output`). `said` is anything in words beyond the service's one stock sentence. */
+export interface Why { stage?: string; categories?: string[]; said?: string }
+
 /** An edit that ended as it should without a picture: the caller's to show, not a machine's failure. */
 export class NoEdit extends Error {
-  constructor(public code: 'limit' | 'refused', message: string, public resetsAt: number | null = null) { super(message); }
+  constructor(public code: 'limit' | 'refused', message: string, public resetsAt: number | null = null, public why: Why = {}) { super(message); }
+}
+
+/** A run that made no picture and gave no reason known here: a failure, with whatever Codex answered instead. */
+export class NoPicture extends Error {
+  constructor(message: string, public why: Why = {}) { super(message); }
+}
+
+/** The refusal's details. It is JSON, escaped once or more, inside a line of Codex's log. */
+function refusal(log: string): Why {
+  const at = log.lastIndexOf('moderation_blocked');
+  const text = log.slice(Math.max(0, at - 2000), at + 1000).replace(/\\+n/g, ' ').replace(/\\/g, '');
+  const why: Why = {};
+  const stage = /"moderation_stage":\s*"([^"]+)"/.exec(text);
+  if (stage) why.stage = stage[1];
+  const cats = /"categories":\s*\[([^\]]*)\]/.exec(text);
+  const names = cats ? [...cats[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]) : [];
+  if (names.length) why.categories = names;
+  const said = /"message":\s*"([^"]*)"[^{}]*"moderation_blocked"/.exec(text);
+  if (said && !said[1].startsWith('Your request was rejected by the safety system.')) why.said = said[1].trim();
+  return why;
 }
 
 /** What the image model is asked: his words, and what makes the answer fit back where the crop came from. */
@@ -55,7 +79,7 @@ export function noEdit(log: string, now = new Date()): NoEdit | null {
     return new NoEdit('limit', 'image limit reached', t);
   }
   if (log.includes('usage_limit_reached')) return new NoEdit('limit', 'image limit reached');
-  if (log.includes('moderation_blocked')) return new NoEdit('refused', 'the image model refused this edit');
+  if (log.includes('moderation_blocked')) return new NoEdit('refused', 'the image model refused this edit', null, refusal(log));
   return null;
 }
 
@@ -86,12 +110,12 @@ export function emptyHome(home = HOME): void {
   }
 }
 
-function run(cmd: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ code: number | null; log: string }> {
+function run(cmd: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ code: number | null; log: string; out: string }> {
   return new Promise((resolve, reject) => {
     const p = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-    let log = '', late = false;
+    let log = '', out = '', late = false;
     const add = (d: Buffer) => { log = (log + d).slice(-400_000); };
-    p.stdout.on('data', add);
+    p.stdout.on('data', (d: Buffer) => { add(d); out += d; });   // codex exec prints only its last message here
     p.stderr.on('data', add);
     // The whole group: codex is a node script that starts the real program as a child.
     const timer = setTimeout(() => { late = true; try { process.kill(-p.pid!, 'SIGKILL'); } catch { /* already gone */ } }, timeoutMs);
@@ -99,7 +123,7 @@ function run(cmd: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: num
     p.once('close', (code) => {
       clearTimeout(timer);
       if (late) reject(new Error(`the image run took longer than ${timeoutMs / 1000}s: ${log.slice(-600)}`));
-      else resolve({ code, log });
+      else resolve({ code, log, out: out.trim() });
     });
   });
 }
@@ -117,14 +141,14 @@ export async function generate(bytes: Buffer, words: string, { home = HOME, code
     const args = ['exec', '--enable', 'image_generation', '--skip-git-repo-check', '--sandbox', 'read-only', '--cd', dir,
       wrapper(imagePrompt(words)), '-i', src];
     const env = { ...process.env, CODEX_HOME: home, PATH: [process.env.PATH, ...EXTRA_PATH].filter(Boolean).join(':') };
-    const { code, log } = await run(codex, args, env, timeoutMs);
+    const { code, log, out } = await run(codex, args, env, timeoutMs);
     const why = noEdit(log);
     const root = path.join(home, 'generated_images');
     const made = fs.existsSync(root)
       ? (fs.readdirSync(root, { recursive: true }) as string[]).filter((f) => f.endsWith('.png')).map((f) => path.join(root, f)) : [];
     if (!made.length) {
       if (why) throw why;
-      throw new Error(`the image run made no picture (exit ${code}): ${log.slice(-800)}`);
+      throw new NoPicture(`the image run made no picture (exit ${code}): ${log.slice(-800)}`, code === 0 && out ? { said: out } : {});
     }
     if (made.length > 1) console.warn(`[image_edit] one run made ${made.length} pictures; the last is used`);
     const newest = made.map((f) => ({ f, t: fs.statSync(f).mtimeMs })).sort((a, b) => b.t - a.t)[0].f;

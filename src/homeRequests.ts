@@ -226,10 +226,11 @@ async function answer(row: any, mac = false): Promise<void> {
   } catch (e: any) {
     result = { ok: false, error: String(e.message || e) };
     // The image plan's limit and the model's refusal are answers for the page to show, not this machine failing.
+    if (e instanceof imageEdit.NoEdit || e instanceof imageEdit.NoPicture) Object.assign(result, e.why);
     if (e instanceof imageEdit.NoEdit) {
       result.code = e.code;
       if (e.resetsAt) result.resets_at = new Date(e.resetsAt).toISOString();
-      console.log(`[home_requests] ${row.id} (image_edit) made no picture: ${e.message}`);
+      console.log(`[home_requests] ${row.id} (image_edit) made no picture: ${e.message} ${JSON.stringify(e.why)}`);
     }
     // A bad argument goes back to the caller as one, and is reported there; it is not this machine failing.
     else if (e instanceof ValidationError) { result.invalid = true; console.log(`[home_requests] ${row.id} (${row.kind} ${row.args?.op ?? ''}) refused: ${result.error}`); }
