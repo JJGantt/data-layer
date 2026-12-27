@@ -213,6 +213,11 @@ anything from `dist`, or the client is built for the live project.
   authenticated** (00307's event trigger), so a table a client genuinely reaches needs both its policy
   and an explicit `grant <verbs> … to <role>` after the create, only the verbs the policy covers
   (`test/db/client-grants.test.mjs` fails otherwise).
+- **A bulk write to a table in the `supabase_realtime` publication sends one event per row to every
+  subscriber.** Deleting 1,032 `app_settings` rows in one migration made the hub rebuild its dashboard 1,036
+  times and time out for everyone. Check `pg_publication_tables` before an insert, update or delete of more
+  than about a hundred rows; write it in batches with a pause between, or make sure each subscriber folds a
+  burst into one run (status-hub `lib/atmost.js`).
 - Apply them with `./migrate.sh`, from whichever machine wrote them.
 - Transport files (`mcpServer.ts`, `http.ts`) hold no logic — put it in the domain module so the MCP and the
   HTTP API cannot disagree about what a write means.

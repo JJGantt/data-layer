@@ -1,5 +1,14 @@
 # TODO
 
+- **Database memory: Jared's decision.** life-data froze for 54 s on 2026-12-27 (health WATCHLIST, "Supabase
+  freezes for most of a minute"). Its machine has 2 GB of memory and 1 GB of swap; the swap is 99%
+  full, with about 480 MB of memory still available and almost nothing moving in or out of swap when sampled.
+  No query or connection count of ours explains it (30 connections, 814 MB database, no statement near the
+  limit). The choices: watch it (the responder now records the memory and reports a freeze); restart the
+  database, free, about a minute down, clears swap that took under 12 days to fill; or 4 GB compute, about $60 a month
+  instead of $15, with a short restart. Recommended: restart once at a quiet hour, and buy memory only if a
+  freeze comes back with a reading that shows memory short.
+
 - **Pruning old uploaded files** (transcripts and shared pictures grow about 2 GB a week): Jared is still deciding. Delete nothing until he has.
 - **Roomba on the Pi.** The Pi has been unreachable since 2026-11-22, so the Roomba is answered only by
   the Mac's home agent, and every request is reported as a fallback win. When the Pi is back: copy the
