@@ -42,15 +42,18 @@ if (cmd === 'list' && dir) {
   console.log(`${files.length - failed} of ${files.length} files written to ${root}`);
 } else if (cmd === 'put' && dir) {
   let sent = 0;
-  for await (const line of createInterface({ input: process.stdin })) {
-    const f = JSON.parse(line);
-    await each(f.name, async () => {
-      const res = await fetch(f.url, { method: 'PUT', body: await bytesOf(f.sha256), signal: AbortSignal.timeout(300_000),
-        headers: { 'Content-Type': f.type || 'application/octet-stream', ...(f.cache && { 'Cache-Control': f.cache }), 'x-upsert': 'true' } });
-      if (!res.ok) throw new Error(`HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
-      sent++;
-    });
-  }
+  const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+  await Promise.all(Array.from({ length: 8 }, async () => {
+    for (let next; !(next = await lines.next()).done;) {
+      const f = JSON.parse(next.value);
+      await each(f.name, async () => {
+        const res = await fetch(f.url, { method: 'PUT', body: await bytesOf(f.sha256), signal: AbortSignal.timeout(300_000),
+          headers: { 'Content-Type': f.type || 'application/octet-stream', ...(f.cache && { 'Cache-Control': f.cache }), 'x-upsert': 'true' } });
+        if (!res.ok) throw new Error(`HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+        sent++;
+      });
+    }
+  }));
   console.log(`${sent} uploaded, ${failed} failed`);
 } else {
   console.error('usage: restore.mjs list|extract|put <folder> … (see the top of this file)');
