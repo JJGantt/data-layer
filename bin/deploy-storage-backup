@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 git fetch -q origin main
 sha=$(git rev-parse --short origin/main)
-git archive origin/main storage-backup launchd/com.jaredgantt.storage-backup.plist test/storageBackup.test.mjs |
+git archive origin/main storage-backup bin/restore-storage launchd/com.jaredgantt.storage-backup.plist test/storageBackup.test.mjs |
   ssh mac-rented "set -e
     d=\$HOME/.local/share/storage-backup; l=com.jaredgantt.storage-backup; u=gui/\$(id -u)
     rm -rf \$d/new; mkdir -p \$d/new; tar x -C \$d/new; echo $sha > \$d/new/RELEASE

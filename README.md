@@ -1119,9 +1119,10 @@ in git and better protected than a tarball. A restore is `./migrate.sh` to rebui
 insert of the rows does not work: triggers reject `list_items`, `sets` and `desk_commands`, and the rows
 the migrations seed collide with the backup's; `restore.mjs`'s header lists what it does about each. It
 runs in one transaction, so a failure changes nothing, and it refuses a host that is not local unless
-the host is named again with `--into`. `test/db/restore.test.mjs` proves the round trip. Storage
-files, login passwords and anything created in the dashboard and never written as a migration are in
-no backup at all, which is why `bin/test-db` fails on a migration that depends on one.
+the host is named again with `--into`. `test/db/restore.test.mjs` proves the round trip. The files
+in Storage are not in it: the frame pictures have a copy of their own (below), and every other
+bucket (transcripts and the pictures sessions shared among them) is in no backup. Login passwords and anything created in the dashboard and never written as a migration are in
+no backup at all either, which is why `bin/test-db` fails on a migration that depends on one.
 
 Retention keeps every 1st-of-month dump forever plus the last 14 of anything else: about 2 GB on
 each machine at the present 150 MB a dump. The tarball is listed with `tar tzf` before it replaces
@@ -1135,6 +1136,40 @@ this goes through PostgREST with the service key that is already on disk.
 fails with `exec: node: not found` while the script works by hand. Check `~/supabase-backups/backup.log`
 rather than assuming the agent is fine; a failed run leaves yesterday's tarball sitting there looking
 current.
+
+### The frame pictures' backup
+
+The buckets `non-local-frame` and `family-frame` (every family photo and video the frames show, and the pictures made
+for them) are copied to `~/storage-backup` on the rented Mac each day at 5:30 Eastern, by the launchd job
+`com.jaredgantt.storage-backup` there (`storage-backup/backup.mjs`). Jared cleared the frame pictures for that Mac and
+said transcripts do not go there (2026-12-27); no other bucket may be added without his yes. The copy is not encrypted.
+
+- **What is kept.** Each file's bytes are stored once under their SHA-256 (`files/`), and `history.jsonl` has a line for
+  each version and each deletion it saw. Nothing is ever removed, so a file deleted or replaced in Supabase, by mistake
+  or on purpose, stays restorable as of any run. Only a version that came and went between two runs is missed.
+- **Its login** is `frame-backup` (§ Service logins): it can list and download those two buckets and nothing else. It
+  cannot read `non-local-frame/holiday-edits/`, which is for voice recordings, not pictures.
+- **Checks.** A download counts only at the size and MD5 Supabase holds for it. Every run looks that each stored file is
+  there at its size and reads a thirtieth of them back in full; a damaged one is set aside as `<sha256>.damaged` and
+  fetched again. These fail the run: a file that cannot be copied (the rest still are), a bucket that lists as empty, more
+  than a fifth of a bucket deleted since the last run, and less than 10 GB of disk left over.
+- **Reports** as `mac-rented/storage-backup` through `ops-job`: an error on a failed run, and a missed daily beat when it does not run.
+- **No fallback machine, on purpose.** A missed night loses nothing, since the next run copies everything it lacks, and
+  a second machine could only help by holding the whole copy: the MacBook and the Pi have no room for it. If the rented
+  Mac is given up, set the job up elsewhere first: the files deleted from Supabase exist only there.
+
+**Restoring**, from any machine with this repo's `.env` and `ssh mac-rented`:
+
+    bin/restore-storage                                       # deleted since the last run; changes nothing
+    bin/restore-storage --prefix originals/2026/ --go         # put those back
+    bin/restore-storage --at 2026-12-28 --replace [--go]      # and undo changes made since (a date is midnight UTC)
+
+A file deleted before the last run is no longer in the current state, so it needs `--at` with a time when it was
+there. The key stays home: this machine makes a signed upload address per file and the rented Mac uploads to them. To look
+at files instead, `restore.mjs extract` there writes them into a folder.
+
+To change it: push, then `bin/deploy-storage-backup` (runs its tests there, then loads the job). To run it now:
+`ssh mac-rented 'launchctl kickstart gui/502/com.jaredgantt.storage-backup'`. Log: `~/Library/Logs/storage-backup.log` there.
 
 ## The Supabase key
 
@@ -1187,3 +1222,4 @@ lasts an hour, so a long-running service refreshes it. To cut a service off, del
 | non-local-frame's photo watcher and holiday picture maker on the rented Mac | `frame-mac` | the `frame_*` tables 00379 lists, its own `worker_presence` row, the `non-local-frame` bucket |
 | the session host on the rented Mac (voice-pipeline `rented-desk/`) | `rented-desk` | no table at all but `rented_desk_bell`: the `rented_desk_*` functions of 00403, which take and answer commands addressed to that machine and publish its own sessions, and adding (not reading) files in the `rented-desk` bucket. `app_settings.rented_desk` (`off`, `test`, `on`) is its switch, and a trigger on `desk_commands` refuses anything it may not be sent |
 | messages-mcp's `texts.py` on the rented Mac | `texts-mac` | adds rows to `texts` and reads back only their guids; reads `text_sends` and writes how each ended, and can neither queue a text nor change its words or its recipient (00402) |
+| the frame pictures' backup on the rented Mac | `frame-backup` | no table: reads the files of `non-local-frame` (but `holiday-edits/`) and `family-frame` (00411) |

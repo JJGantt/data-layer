@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -31,7 +31,14 @@ beforeEach(async () => {
     }
     const signed = url.pathname.match(/^\/signed\/(.+)$/);
     if (signed) { store.set(signed[1], { body, headers: req.headers }); return send(200, {}); }
-    if (req.headers.authorization !== 'Bearer tok') return send(401, { message: 'no token' });
+    const sign = decodeURIComponent(url.pathname).match(/^\/storage\/v1\/object\/upload\/sign\/(.+)$/);
+    if (sign && req.headers.authorization === 'Bearer key') return send(200, { url: `/up/${encodeURIComponent(sign[1])}` });
+    const up = url.pathname.match(/^\/storage\/v1\/up\/(.+)$/);
+    if (up) {
+      const [bucket, ...name] = decodeURIComponent(up[1]).split('/');
+      put(name.join('/'), body, { type: req.headers['content-type'] }, bucket); return send(200, {});
+    }
+    if (!['Bearer tok', 'Bearer key'].includes(req.headers.authorization)) return send(401, { message: 'no token' });
     const list = url.pathname.match(/^\/storage\/v1\/object\/list-v2\/(.+)$/);
     if (list) {
       const all = [...store.values()].filter((o) => o.bucket === list[1]).sort((a, b) => (a.name < b.name ? -1 : 1));
@@ -209,5 +216,40 @@ describe('restoring', () => {
     assert.equal((await node('restore.mjs', ['extract', dir, out])).code, 1);
     assert.ok(!existsSync(path.join(root, 'escaped')));
     assert.match((await node('restore.mjs', ['extract', dir, out])).out, /0 of 4/);
+  });
+
+  // bin/restore-storage with a stand-in for ssh that runs the rented Mac's half here.
+  const restore = (...args) => new Promise((resolve) => {
+    const home = path.join(root, 'home'), bin = path.join(root, 'bin');
+    if (!existsSync(home)) {
+      for (const d of [bin, `${home}/.local/node/bin`, `${home}/.local/share/storage-backup/release`]) mkdirSync(d, { recursive: true });
+      symlinkSync(process.execPath, `${home}/.local/node/bin/node`);
+      symlinkSync(HERE, `${home}/.local/share/storage-backup/release/storage-backup`);
+      symlinkSync(dir, `${home}/storage-backup`);
+      writeFileSync(`${bin}/ssh`, `#!/bin/sh\ncd '${home}' && exec sh -c "$4"\n`, { mode: 0o755 });
+      writeFileSync(path.join(root, 'key.env'), `SUPABASE_URL=${base}\nSUPABASE_KEY=key\n`);
+    }
+    const p = spawn(process.execPath, [path.join(HERE, '../bin/restore-storage'), ...args],
+      { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DATA_LAYER_ENV: path.join(root, 'key.env') } });
+    let out = '', err = '';
+    p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (err += d));
+    p.on('close', (code) => resolve({ code, out, err }));
+  });
+  test('bin/restore-storage puts back what is missing, and only says so without --go', async () => {
+    three(); ok(await backup()); store.delete('pics/a/1.jpg'); store.delete('pics/b/3 é#?.jpg'); put('a/2.jpg', 'edited');
+    const dry = await restore(); ok(dry);
+    assert.match(dry.out, /2 to upload/); assert.equal(store.size, 1);
+    const r = await restore('--go'); ok(r);
+    assert.equal(store.get('pics/a/1.jpg').bytes.toString(), 'one'); assert.equal(store.get('pics/a/1.jpg').type, 'image/jpeg');
+    assert.equal(store.get('pics/b/3 é#?.jpg').bytes.toString(), 'three');
+    assert.equal(store.get('pics/a/2.jpg').bytes.toString(), 'edited', 'a file that is still there is left alone');
+  });
+  test('--at with --replace brings back a file deleted long ago and an older version', async () => {
+    three(); ok(await backup()); const then = new Date().toISOString();
+    await new Promise((r) => setTimeout(r, 5));
+    store.delete('pics/a/1.jpg'); put('a/2.jpg', 'edited'); await backup();
+    assert.match((await restore()).out, / 0 to upload/);
+    ok(await restore('--at', then, '--prefix', 'a/', '--replace', '--go'));
+    assert.equal(store.get('pics/a/1.jpg').bytes.toString(), 'one'); assert.equal(store.get('pics/a/2.jpg').bytes.toString(), 'two');
   });
 });

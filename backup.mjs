@@ -8,7 +8,8 @@
 // the schema is supabase/migrations/, which is in git and therefore already backed up better than
 // a tarball could. A restore is the migrations followed by restore.mjs, which loads these rows.
 // The login accounts are dumped beside the tables (_auth_users.jsonl, without their passwords, which the
-// API does not give out). NOT covered: Storage (every bucket's files), the vault secret, edge-function
+// API does not give out). NOT covered: Storage (the frame pictures
+// have their own backup, storage-backup/; no other bucket has one), the vault secret, edge-function
 // secrets, and anything else that exists only in the dashboard.
 //
 // Usage: SUPABASE_URL=... SUPABASE_KEY=... node backup.mjs <outdir>
