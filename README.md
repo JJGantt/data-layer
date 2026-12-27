@@ -1143,6 +1143,8 @@ The buckets `non-local-frame` and `family-frame` (every family photo and video t
 for them) are copied to `~/storage-backup` on the rented Mac each day at 5:30 Eastern, by the launchd job
 `com.jaredgantt.storage-backup` there (`storage-backup/backup.mjs`). Jared cleared the frame pictures for that Mac and
 said transcripts do not go there (2026-12-27); no other bucket may be added without his yes. The copy is not encrypted.
+On 2026-12-27 it held 19,250 files in 4.7 GB, every one at the version Supabase had, with 144 GB of that disk free. The first
+run took 21 minutes and one with little new takes seconds. 77 files were restored into a scratch bucket and matched the originals.
 
 - **What is kept.** Each file's bytes are stored once under their SHA-256 (`files/`), and `history.jsonl` has a line for
   each version and each deletion it saw. Nothing is ever removed, so a file deleted or replaced in Supabase, by mistake
