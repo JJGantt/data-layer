@@ -22,7 +22,6 @@ const KINDS = ['songs', 'albums', 'artists', 'playlists'] as const;
 type Kind = typeof KINDS[number];
 
 let dev: { value: string; until: number } | null = null;
-let sf: string | null = null;
 
 function config(): void {
   const missing = ['APPLE_MUSIC_KEY_ID', 'APPLE_MUSIC_TEAM_ID', 'APPLE_MUSIC_PRIVATE_KEY', 'APPLE_MUSIC_USER_TOKEN']
@@ -75,10 +74,9 @@ export async function call(method: string, path: string, params?: Record<string,
   throw new Error(msg);
 }
 
-export async function storefront(): Promise<string> {
-  if (!sf) sf = (await call('GET', '/v1/me/storefront')).data[0].id as string;
-  return sf!;
-}
+/** His account's country store. Fixed rather than read from /v1/me/storefront, which needs the user token:
+ *  catalog calls do not, so search and queue building go on working when that sign-in is dead. */
+export async function storefront(): Promise<string> { return 'us'; }
 
 const ids = (v: unknown): string[] => (Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : [])
   .map((x) => String(x).trim()).filter(Boolean);

@@ -816,7 +816,7 @@ The library copy is kept current three ways (`src/musicLibrary.ts`):
   Songs' `lastModifiedDate` (two calls, ~1 s, run alongside reading the copy) and copies only what is new.
   Neither call can stop a build: a half that fails (recently-added answers HTTP 500 at times) is reported
   as an error and the other half still lands, and if the whole refresh throws the queue is built from the
-  copy as it stands. Favorite Songs' id is remembered per process, and Apple can change it (the old id
+  copy as it stands. A build waits at most 6 s for it. Favorite Songs' id is remembered per process, and Apple can change it (the old id
   then answers 404), so a failed read of the remembered id looks the playlist up by name again.
 - **Removals, weekly**: Apple has no change feed and the quick check cannot see a removal, so
   `bin/music-library-sync.mjs` re-reads everything. The Pi's crontab runs it Sundays at 04:30
@@ -847,11 +847,14 @@ from either source is cached in `music_artists` for 30 days.
 | `APPLE_MUSIC_PRIVATE_KEY` | that key's `.p8` (`~/.appstoreconnect/private_keys/` on the Mac) on one line, newlines as `\n`, unquoted |
 | `APPLE_MUSIC_USER_TOKEN` | his Music-User-Token, `~/.config/music/apple-music-user-token` on the Mac |
 
-They live in `.env` on the Mac and the Pi and as Fly secrets on `jared-voice-worker`.
+They live in `.env` on the Mac and the Pi and as Fly secrets on `jared-voice-worker` and `jared-desk-fly`.
 
 The user token can only be minted by MusicKit JS in a browser (`~/repos/music/bin/apple-music-login`,
-which opens a page on the Mac) and lasts about six months. When it expires every call fails 401/403
-after the retries, and the error says to sign in again; then copy the new token to every place above.
+which opens a page on the Mac) and lasts about six months. A change of his Apple Account
+password appears to cancel it early: a month-old token was refused everywhere three days after one. Without
+a valid token every `/v1/me/*` call (library, playlists, adds, favorites, the weekly re-read) fails 401/403
+after the retries, while catalog calls and `play_music` go on, from the library copy; the store country is
+fixed at `us` in `storefront()` for that reason. The error says to sign in again; then copy the new token to every place above.
 Apple also answers a burst of calls with 401 or 403 "Invalid authentication" while both tokens are
 valid, clearing within a minute, which is why those statuses are retried with backoff rather than
 treated as an expired token at once. Some responses arrive gzipped without a `Content-Encoding` header.

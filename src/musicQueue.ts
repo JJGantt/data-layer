@@ -246,13 +246,22 @@ export async function similar(name: string): Promise<{ name: string; match: numb
 
 export interface Request { mode: Mode; song_id?: string; artist_id?: string; length?: number; exclude?: string[] }
 
-/** The pre-build refresh, never fatal: a failure is reported and the build goes on from the copy as it
- *  stands, which is at most a few added songs behind. */
-export async function refreshSafely(refresh: () => Promise<string>): Promise<string> {
-  try { return await refresh(); } catch (e: any) {
-    console.error(`[music-queue] library refresh failed, building from the copy as it is: ${e?.message || e}`);
-    return 'nothing new';
-  }
+/** The pre-build refresh, never fatal and never waited on past `waitMs` (it normally takes about a second;
+ *  a refused Apple sign-in retries for a minute): the build goes on from the copy as it stands, which is at
+ *  most a few added songs behind. A slow refresh still finishes behind the build, for the next one. */
+export async function refreshSafely(refresh: () => Promise<string>, waitMs = 6000): Promise<string> {
+  let timer: NodeJS.Timeout | undefined;
+  const slow = new Promise<string>((resolve) => { timer = setTimeout(() => {
+    console.warn('[music-queue] library refresh too slow, building from the copy as it is');
+    resolve('nothing new');
+  }, waitMs); });
+  const run = (async () => {
+    try { return await refresh(); } catch (e: any) {
+      console.error(`[music-queue] library refresh failed, building from the copy as it is: ${e?.message || e}`);
+      return 'nothing new';
+    }
+  })();
+  try { return await Promise.race([run, slow]); } finally { clearTimeout(timer); }
 }
 
 /** Build a queue for a request. `rand` is injectable for tests. */

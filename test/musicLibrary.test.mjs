@@ -3,8 +3,15 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { favoritesPlaylist, _setFavId } from '../dist/musicLibrary.js';
 import { refreshSafely } from '../dist/musicQueue.js';
+import { storefront } from '../dist/appleMusic.js';
 
 const fav = (id) => ({ id, attributes: { name: 'Favorite Songs', lastModifiedDate: '2026-12-01T00:00:00Z' } });
+
+test('the storefront needs no request, so catalog calls work without his sign-in', async () => {
+  const orig = globalThis.fetch;
+  globalThis.fetch = () => { throw new Error('storefront made a request'); };
+  try { assert.equal(await storefront(), 'us'); } finally { globalThis.fetch = orig; }
+});
 
 describe('Favorite Songs playlist', () => {
   test('a remembered id that now answers 404 is found again by name', async () => {
@@ -47,6 +54,16 @@ describe('refresh before a build', () => {
     } finally { console.error = orig; }
     assert.equal(errs.length, 1);
     assert.match(errs[0], /recently-added -> HTTP 500/);
+  });
+
+  test('a refresh that never answers does not hold the build', async () => {
+    const warns = [], orig = console.warn;
+    console.warn = (m) => warns.push(String(m));
+    const t = Date.now();
+    try { assert.equal(await refreshSafely(() => new Promise(() => {}), 50), 'nothing new'); }
+    finally { console.warn = orig; }
+    assert.ok(Date.now() - t < 1000);
+    assert.equal(warns.length, 1);
   });
 
   test('a working refresh passes its answer through', async () => {
