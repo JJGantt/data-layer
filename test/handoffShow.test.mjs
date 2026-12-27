@@ -48,6 +48,7 @@ test('which asks opening it brings up', () => {
 let did;
 const now = new Date().toISOString();
 const mac = (wins) => ({ front: async () => 'Notes', wins: async () => wins, select: async (w, t) => { did.push(`select ${w}/${t}`); },
+  raise: async (h) => { did.push(`raise ${h.id}`); },
   publish: async (h, extra) => { did.push(`publish ${h.id}`); Object.assign(db.tables.handoffs.find((r) => r.id === h.id), extra); } });
 const row = (o) => ({ id: 'h', session: 's1', driver: null, target: 'mac-chrome', status: 'open', error: null, taps: 0, typed: 0,
   created_at: now, active_at: now, showing: paypal, ...o });
@@ -57,7 +58,10 @@ const status = (id) => db.tables.handoffs.find((r) => r.id === id).status;
 test('opening an ask selects its tab, then raises and pictures it', async () => {
   const h = row(); db.tables.handoffs = [h];
   assert.equal(await showAsk(h, false, mac([W('a', '1', '1', '7')])), null);
-  assert.deepEqual(did, ['select a/7', 'publish h']);
+  assert.deepEqual(did, ['select a/7', 'raise h', 'publish h']);
+  did = [];   // coming back to an open view does not raise over a system dialog he may be typing into
+  await showAsk(h, true, mac([W('a', '7', '1', '7')]));
+  assert.deepEqual(did, ['publish h']);
 });
 
 test('opening a queued ask takes the screen even from one just worked on, which goes back in the queue', async () => {

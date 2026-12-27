@@ -54,6 +54,8 @@ type Rect = { x: number; y: number; w: number; h: number };
 type Ask = { id: string; target: string; app: string | null; region: Rect | null; selector: string | null; whole: boolean;
   session?: string | null; driver?: string | null; tab?: string | null; showing?: Showing | null; taps?: number; typed?: number };
 interface Screen {
+  /** Puts the ask's app in front even with a system dialog up, which stays above it. Only for his opening the ask. */
+  raise?(h: Ask): Promise<void>;
   shot(h: Ask): Promise<Frame>;
   /** A click at a fraction of `rect`: `button` left or right, `clicks` 1 or 2, `modifiers` held. */
   tap(h: Ask, rect: Rect, fx: number, fy: number, how?: Click): Promise<void>;
@@ -274,18 +276,22 @@ const raiseOrQuit = appRaiser(appRunning);
 /** The app brought to the front so what he taps on is its window, and the screen area its windows cover. The app is the owner name
  *  `hands windows` lists ('Google Chrome' for mac-chrome). */
 function macWindow(fixedApp?: string): Screen {
-  const front = async (h: Ask) => {
-    const app = fixedApp || h.app;
+  const front = async (h: Ask): Promise<(Rect & { dialog?: boolean }) | null> => {
     // A SYSTEM DIALOG ON SCREEN WINS (an authentication sheet, or a privacy prompt like "node wants access
     // to control Music"), with or without an app named. It floats above every app, so it is what he sees and
     // taps on whatever the handoff named, and raising that app beneath it moves the keyboard focus to the
     // app: his tap on the dialog's field would land, and his typing then go into the window behind it.
-    // So nothing is raised while one is up, and the screen it is on is the one shown.
+    // So nothing is raised while one is up, and the screen it is on is the one shown. The one exception is him
+    // opening the ask (`raise`): he has typed nothing yet, and a prompt unrelated to it would keep it behind.
     const dialog = (await hands(['dialog']).catch((e) => {
       console.warn(`[handoff] ${h.id}: could not look for a system dialog, so the app is shown: ${e.message}`);
       return '';
     })).trim();
     if (dialog) return { ...JSON.parse(dialog), dialog: true } as Rect & { dialog?: boolean };
+    return raiseApp(h);
+  };
+  const raiseApp = async (h: Ask): Promise<Rect | null> => {
+    const app = fixedApp || h.app;
     if (!app) throw new Error('mac-screen needs the app whose window to show (no system dialog is on screen)');
     if (h.target === 'mac-chrome') {
       const pid = await mainChromePid();
@@ -328,6 +334,7 @@ function macWindow(fixedApp?: string): Screen {
     }
   };
   return {
+    async raise(h) { if (fixedApp || h.app) await raiseApp(h); },
     async shot(h) {
       // The whole display the app is on, or the part of it the session asked for. The app is only
       // brought to the front; what he sees and taps on is the screen itself.
@@ -952,8 +959,9 @@ async function opened(row: any): Promise<void> {
 }
 
 type ShowDeps = { front(): Promise<string | null>; wins(): Promise<ChromeWin[]>; select(win: string, tab: string): Promise<void>;
-  publish(h: Ask, extra: Record<string, unknown>): Promise<void> };
+  raise(h: Ask): Promise<void>; publish(h: Ask, extra: Record<string, unknown>): Promise<void> };
 const macShow: ShowDeps = { front: frontName, wins: () => chromeWins(), publish: (h, extra) => publish(h, extra),
+  raise: async (h) => { await screenFor(h.target).raise?.(h); },
   select: async (win, tab) => { await chromeWins([win, tab]); } };
 
 /**
@@ -981,6 +989,7 @@ export async function showAsk(h: any, soft: boolean, d: ShowDeps = macShow): Pro
     if (to === 'gone') console.warn(`[handoff] ${h.id}: the tab it was showing has been closed; showing Chrome as it stands`);
     tab = `, tab ${typeof to === 'object' ? 'put back' : to}`;
   }
+  if (!soft) await d.raise(h);
   await d.publish(h, { status: 'open', active_at: new Date().toISOString() });
   watchAsk(h.id);
   console.log(`[handoff] ${h.id} opened by him (${what}): ${was || '?'} was in front, now ${await d.front() || '?'}${tab}`);

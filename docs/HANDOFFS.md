@@ -56,7 +56,8 @@ to him or something on his phone (`linkLine`). Two things keep that true:
   what it was showing (`handoffs.showing`), and the hub sends a `show` action when he taps the link, the push, or the
   session's Mac button. A queued ask he opens takes the screen, and the one there goes back in the queue. An ask that
   expired comes back to life, since its session was never told and its link is still in the reply, unless that session
-  has asked again since. One that ended any other way moves nothing.
+  has asked again since. One that ended any other way moves nothing. A system dialog on screen stays on top, with the ask's
+app raised beneath it: during the step nothing is raised under a dialog, since that would take his typing out of it.
 
 The recorded tab is not put over a page that opened after the ask once he has started on the step: that is a card form
 or bank check his step opened. Coming back to a Mac view he already had open is a `soft` show, which moves nothing once
