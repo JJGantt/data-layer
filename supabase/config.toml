@@ -5,3 +5,6 @@ verify_jwt = false
 
 [functions.workset]
 verify_jwt = false
+
+[functions.nutri-track]
+verify_jwt = false
