@@ -194,9 +194,11 @@ describe('handoffs', () => {
     assert.equal(r.id, 'm9');
   });
 
-  test('settle reports a silent machine as silent and a refusal as refused', async () => {
+  test('settle reports a silent machine as silent and a refusal as refused', async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {});
     const w = world({});
     assert.equal((await settle('c0', 'pi', { state: 'unconfirmed', detail: '' }, w.deps)).failed, 'silent');
+    assert.match(warn.mock.calls[0].arguments[0], /the Pi did not take a command/);
     assert.equal((await settle('c0', 'pi', { state: 'error', detail: 'no such session' }, w.deps)).failed, 'refused');
   });
 });

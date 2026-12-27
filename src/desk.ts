@@ -370,6 +370,8 @@ export async function settle(id: string, machine: Machine, v: Verdict, deps: Rou
     if (v.state === 'error') return { ok: false, failed: 'refused', why: `the ${NAME[machine]} refused it (${v.detail})`, machine };
     const c = await deps.cancel(id, `no answer from the ${NAME[machine]} in ${CONFIRM_MS / 1000}s`);
     if (c.cancelled || c.status === 'expired' || c.status === 'missing') {
+      // It said it was up (routing skips one that does not), so not taking the command is its fault.
+      console.warn(`[desk] the ${NAME[machine]} did not take a command within ${CONFIRM_MS / 1000}s; taken back`);
       return { ok: false, failed: 'silent', why: `the ${NAME[machine]} did not take it within ${CONFIRM_MS / 1000}s`, machine };
     }
     if (c.status === 'done' || c.status === 'error') { v = { state: c.status, detail: c.detail }; continue; }
