@@ -2,7 +2,7 @@
 // machine that really ran it, and a silent machine's command taken back before the next is tried.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { failoverOrder, parseHandoff, routeCommand, settle } from '../dist/desk.js';
+import { FLY_NAMED_MAX, asMachine, failoverOrder, openOrder, parseHandoff, routeCommand, settle } from '../dist/desk.js';
 
 // A world of three machines. `machines[m]` says how m behaves: not ready (`ready: 'why'`), answers with a
 // verdict, hands the work on, or stays silent. `cancel` answers what an atomic take-back would find.
@@ -37,6 +37,30 @@ describe('failoverOrder', () => {
   });
   test('a Fly session tries Fly, then the Pi, then the Mac', () => {
     assert.deepEqual(failoverOrder('fly'), ['fly', 'pi', 'mac']);
+  });
+});
+
+describe('openOrder: a session named onto Fly', () => {
+  test('starts on Fly, with the home machines behind it', () => {
+    assert.deepEqual(openOrder({}, 'fly'), { order: ['fly', 'pi', 'mac'], passed: null });
+    assert.deepEqual(openOrder({}, 'fly', FLY_NAMED_MAX - 1), { order: ['fly', 'pi', 'mac'], passed: null });
+  });
+  test('with Fly holding its limit, starts on the Pi and says why; Fly stays the last resort', () => {
+    assert.deepEqual(openOrder({}, 'fly', FLY_NAMED_MAX),
+      { order: ['pi', 'mac', 'fly'], passed: `the Fly machine already holds ${FLY_NAMED_MAX} sessions` });
+  });
+  test('the count never changes where a Pi or Mac request goes', () => {
+    for (const m of ['pi', 'mac']) assert.deepEqual(openOrder({}, m, 99), { order: failoverOrder(m), passed: null });
+  });
+  test('asMachine keeps fly and rented, and anything unknown is the Pi', () => {
+    assert.deepEqual(['fly', 'rented', 'mac', 'pi', 'FLY', '', undefined].map(asMachine), ['fly', 'rented', 'mac', 'pi', 'pi', 'pi', 'pi']);
+  });
+  test('a named Fly request that Fly does not take goes to the Pi', async () => {
+    const { deps, log } = world({ fly: { ready: 'the Fly machine did not start' }, pi: { verdict: { state: 'done', detail: 'ok' } } });
+    const r = await routeCommand('open_session', {}, openOrder({}, 'fly').order, deps);
+    assert.equal(r.ok, true);
+    assert.equal(r.machine, 'pi');
+    assert.deepEqual(sends(log), ['pi']);
   });
 });
 

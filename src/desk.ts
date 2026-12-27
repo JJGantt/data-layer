@@ -9,8 +9,8 @@ import { callerPid, callerSessionId } from './caller.js';
 // orchestrator on the Mac). Nothing here touches either machine directly — the hub runs on Fly and
 // this MCP runs wherever it runs, so Supabase carries both directions.
 
-// 'fly' is never chosen by a caller: it is where startSession sends work when neither the Pi nor the Mac
-// can take it (voice-pipeline fly-desk/). Its sessions are addressed like any other once they exist.
+// 'fly' is where startSession sends work when neither the Pi nor the Mac can take it, and where it starts
+// when a caller names it (`openOrder`); it is never the default (voice-pipeline fly-desk/). Its sessions are addressed like any other once they exist.
 // 'rented' is the Mac in a data center (voice-pipeline rented-desk/): only when it is named, only for non-local-frame,
 // and only while app_settings.rented_desk is 'on'. It is never a fallback for another machine (`openOrder`).
 export type Machine = 'pi' | 'mac' | 'fly' | 'rented';
@@ -233,10 +233,30 @@ export function failoverOrder(first: Machine): Machine[] {
   return [first, ...(['pi', 'mac', 'fly'] as Machine[]).filter((m) => m !== first)];
 }
 
-/** The machines to try for a new session, `asked` first, and why the one asked for was passed over, if it was. */
-export function openOrder(payload: any, asked: Machine): { order: Machine[]; passed: string | null } {
-  const no = asked === 'rented' ? rentedRefuses(payload) : null;
+/**
+ * How many running sessions the Fly machine holds before a session NAMED onto it starts on the Pi instead.
+ * It has 4 GB: a session is 250-420 MB and grows with its conversation, and its own stdio tool servers
+ * are about 350 MB more, so four leave room for the system and one build. Work that falls over to Fly
+ * (the last machine in every order) is never counted out: there it launches regardless (fly-desk README).
+ */
+export const FLY_NAMED_MAX = 4;
+
+/**
+ * The machines to try for a new session, `asked` first, and why the one asked for was passed over, if it
+ * was. `flyHeld` is the number of sessions running on Fly now, which only a session named onto Fly needs.
+ */
+export function openOrder(payload: any, asked: Machine, flyHeld = 0): { order: Machine[]; passed: string | null } {
+  const no = asked === 'rented' ? rentedRefuses(payload)
+    : asked === 'fly' && flyHeld >= FLY_NAMED_MAX ? `the Fly machine already holds ${flyHeld} sessions` : null;
   return { order: failoverOrder(no ? 'pi' : asked), passed: no };
+}
+
+/** Sessions running on the Fly machine now. Unreadable, it counts as none: Fly never refuses work. */
+async function flySessions(): Promise<number> {
+  const { count, error } = await getClient().from('desk_sessions')
+    .select('id', { count: 'exact', head: true }).eq('worker', DESK_WORKER.fly).eq('status', 'resident');
+  if (error) { console.error(`[desk] counting the Fly machine's sessions: ${error.message}`); return 0; }
+  return count ?? 0;
 }
 
 /**
@@ -478,7 +498,8 @@ export function openPayload(target: { path: string; name: string }, machine: Mac
  *
  * `machine` defaults to the Pi on purpose: a session started by voice is meant to outlive the
  * conversation that started it, and the Mac sleeps. Choose 'mac' when the work wants the Mac
- * specifically — iOS, where compiling locally is the whole advantage.
+ * specifically — iOS, where compiling locally is the whole advantage. 'fly' starts it on the Fly
+ * machine first, only when named; anything unrecognised is the Pi.
  */
 export async function startSession(repo: string | undefined, prompt: string, machine: Machine = 'pi', report = false, label?: string, relay = false, repair = false, agent: Agent = 'claude', needsRead = false, model: Model | null = null) {
   // No repo named, or one that matches nothing, lands in the home directory. A request the router
@@ -506,7 +527,7 @@ export async function startSession(repo: string | undefined, prompt: string, mac
   // Fly comes last: it runs on the year-long token, so no login date applies, but it has no browser and
   // no Remote Control, which is why it is last rather than an equal.
   const ready = await machinesReady(agent);
-  const asked = machine === 'mac' || machine === 'rented' ? machine : 'pi';
+  const asked = asMachine(machine);
   const r = await dispatchOpen(payload, asked, agent, ready);
   if (!r.ok) {
     console.error(`[desk] open_session "${payload.label || target.name}": no machine took it: ${r.why}`);
@@ -518,8 +539,8 @@ export async function startSession(repo: string | undefined, prompt: string, mac
   // the machine that still works. Once per expired login, however many dispatches route around it.
   // The repair session needs a shell on the other machine (the runbook drives the Pi's login from the
   // Mac), so it is started only where one of the two still works, never on Fly.
-  const fail = asked === 'rented' ? { ok: true as const } : ready[asked];
-  if (!fail.ok && fail.login && !repair && (r.machine === 'pi' || r.machine === 'mac') && agent === 'claude') await startLoginRepair(asked, fail.login, r.machine, relay);
+  const fail = asked === 'rented' || asked === 'fly' ? { ok: true as const } : ready[asked];
+  if (!fail.ok && fail.login && !repair && (asked === 'pi' || asked === 'mac') && (r.machine === 'pi' || r.machine === 'mac') && agent === 'claude') await startLoginRepair(asked, fail.login, r.machine, relay);
   // `claimed`: a machine took it and has not answered yet, so it is running there but not known launched.
   return { ok: true as const, id: r.id, repo: target.name, machine: r.machine, matched: !!hit || !want,
            state: r.state === 'claimed' ? 'unconfirmed' as const : 'launched' as const,
@@ -528,7 +549,7 @@ export async function startSession(repo: string | undefined, prompt: string, mac
 
 /** An `open_session` payload through the failover order from `asked`. */
 async function dispatchOpen(payload: any, asked: Machine, agent: Agent, homes?: Record<'pi' | 'mac', Readiness>): Promise<Routed> {
-  const { order, passed } = openOrder(payload, asked);
+  const { order, passed } = openOrder(payload, asked, asked === 'fly' ? await flySessions() : 0);
   const r = await routeCommand('open_session', payload, order, liveDeps(agent, homes));
   return passed && r.ok ? { ...r, rerouted: [passed, r.rerouted].filter(Boolean).join(', and ') } : r;
 }

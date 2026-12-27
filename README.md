@@ -492,6 +492,12 @@ moment keeps it, and the tool says it is running but unconfirmed. A `handed to t
 <id>` verdict is followed to that command. Only when Fly fails too is the work dead-lettered, with a
 `console.error`.
 
+**Fly by name** (`start_session` with `machine: 'fly'`): the session starts on the Fly machine first, with
+the Pi and then the Mac behind it. Fly is never the default, and every other order still ends with it.
+A named request is passed to the Pi, with the reason, once Fly already runs `FLY_NAMED_MAX` (4)
+sessions: the machine has 4 GB, and a session with its own tool servers is 600-770 MB. Work that falls
+over to Fly is never counted out. A dead letter retried later starts from the Pi.
+
 **The rented Mac** (`machine: 'rented'`, voice-pipeline `rented-desk/`) is outside that order: a session goes there only
 when it is named, for non-local-frame, while `app_settings.rented_desk` is `on` (`rentedRefuses`, `rentedVerdict`); anything
 else goes on to the Pi with the reason. Its sessions do not move to or from it, and `read_session` marks every line of their

@@ -67,6 +67,6 @@ describe('its sessions', () => {
 test('start_session offers it; moving a session does not', () => {
   const src = readFileSync(new URL('../src/mcpServer.ts', import.meta.url), 'utf8');
   const tool = (n) => src.split('\n').find((l) => l.includes(`name: '${n}'`));
-  assert.match(tool('start_session'), /enum: \['pi', 'mac', 'rented'\]/);
+  assert.match(tool('start_session'), /enum: \['pi', 'mac', 'fly', 'rented'\]/);
   for (const n of ['transfer_session', 'resume_session']) assert.match(tool(n), /enum: \['pi', 'mac'\]/);
 });
