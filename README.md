@@ -743,8 +743,9 @@ through `music_skip()` (migration 00232), which the queue builder weighs. Nothin
   addresses (`~/.cache/homepods.json`) and falls back to a multicast scan only when one is missing.
   A scan's finds are merged into that cache, never written over it: a speaker that missed one scan stays
   known, so later probes keep looking for it. A connect that reaches only some of the known speakers
-  listens to those and tries again on the same backoff (`listening without <name>` is the occurrence, an
-  error once it is still missing at the 5-minute wait). That includes a speaker that answers the probe and
+  listens to those and looks for the rest on the same backoff (`listening without <name>` is the occurrence, an
+  error once it is still missing at the 5-minute wait). The speakers that answered keep their connections
+  meanwhile: every speaker is connected again only once a missing one answers or a connection is lost. That includes a speaker that answers the probe and
   then fails pyatv's connect (`Failed to set up remote control channel`, a mini on a lossy Wi-Fi link):
   the listener opens with `Speakers.open(partial=True)`, so only every speaker failing is a failed
   connect. Commands still open strictly and need every speaker.

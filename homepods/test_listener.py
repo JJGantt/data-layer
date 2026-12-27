@@ -254,6 +254,41 @@ class HalfConnectedTest(unittest.TestCase):
         self.assertTrue(li.lost.is_set())
 
 
+class MissingSpeakerTest(unittest.TestCase):
+    """One speaker off the network: the other keeps its connection until there is something to reconnect for."""
+
+    def listen(self, looks, lose_after=None):
+        import asyncio
+        from unittest import mock
+        li = Listener.__new__(Listener)
+        looked = []
+
+        async def discover(loop, full):
+            looked.append(1)
+            if lose_after == len(looked):
+                li.lost.set()
+            found = looks[min(len(looked), len(looks)) - 1]
+            if not found:
+                raise RuntimeError('no HomePod answered on the network')
+            return [SimpleNamespace(name=n) for n in found]
+
+        async def go():
+            li.lost, li.loop = asyncio.Event(), asyncio.get_running_loop()
+            await asyncio.wait_for(li.listen_without({'Bathroom'}, Outage()), 10)
+        with mock.patch('listener.BACKOFF_MIN_S', 0.001), mock.patch('listener.BACKOFF_MAX_S', 0.004), \
+                mock.patch('listener.hp.discover', discover), self.assertLogs('homepod-listener', 'WARNING') as logs:
+            asyncio.run(go())
+        return len(looked), [r.levelname for r in logs.records]
+
+    def test_it_reconnects_only_when_the_missing_speaker_answers(self):
+        looked, levels = self.listen([{'Living Room'}, set(), {'Living Room'}, {'Living Room', 'Bathroom'}])
+        self.assertEqual(looked, 4)
+        self.assertEqual(levels, ['WARNING', 'WARNING', 'ERROR', 'WARNING'], 'one error once the waits are at their longest')
+
+    def test_losing_the_speaker_that_worked_ends_it_at_once(self):
+        self.assertEqual(self.listen([{'Living Room'}], lose_after=2)[0], 2)
+
+
 class OpenTest(unittest.TestCase):
     """A speaker that answers the probe but fails to connect must not keep the listener off the rest."""
 

@@ -392,6 +392,24 @@ class Listener:
             log.warning('connecting to the HomePods failed, retrying', exc_info=True)
         return wait
 
+    async def listen_without(self, missing, outage):
+        """Listens to the speakers that answered and looks for the rest on the backoff a failed connect takes.
+        Returns, to have every speaker connected again, once a missing one answers or a connection is lost: until
+        then the speakers that work keep the connections they have."""
+        while not self.lost.is_set():
+            wait, error = outage.failed()
+            (log.error if error else log.warning)(
+                'listening without %s: it did not answer when connecting', ', '.join(sorted(missing)))
+            try:
+                await asyncio.wait_for(self.lost.wait(), wait)
+            except asyncio.TimeoutError:
+                try:
+                    answered = {c.name for c in await hp.discover(self.loop, False)}
+                except RuntimeError:   # none answered this look
+                    continue
+                if answered & missing:
+                    return
+
     async def run(self):
         self.loop = asyncio.get_running_loop()
         self.loop.set_exception_handler(loop_exception)
@@ -405,17 +423,9 @@ class Listener:
                 self.away.now = False
                 missing = hp.known() - set(self.sp.atvs)
                 if missing:
-                    # Some speakers answered and some did not: listen to those that did, and look for the
-                    # rest again on the same backoff a failed connect takes.
-                    wait, error = outage.failed()
-                    (log.error if error else log.warning)(
-                        'listening without %s: it did not answer when connecting', ', '.join(sorted(missing)))
                     for name, e in self.sp.failed.items():
                         log.info('%s failed to connect: %r', name, e)
-                    try:
-                        await asyncio.wait_for(self.lost.wait(), wait)
-                    except asyncio.TimeoutError:
-                        pass
+                    await self.listen_without(missing, outage)
                     wait = BACKOFF_MIN_S
                 else:
                     outage.connected()
