@@ -7,6 +7,7 @@ import { commandRow } from '../dist/realtime.js';
 // A stub of the supabase-js calls commandRow makes. `statuses` are what subscribe reports, in order.
 function fakeSb({ statuses = ['SUBSCRIBED'], insertError = null, readRow = null } = {}) {
   const w = { inserts: [], removed: 0, tell: null, reads: 0 };
+  w.inserted = new Promise((r) => { w.sawInsert = r; });
   w.sb = {
     channel: () => ({
       on(_, __, f) { w.tell = f; return this; },
@@ -14,7 +15,7 @@ function fakeSb({ statuses = ['SUBSCRIBED'], insertError = null, readRow = null 
     }),
     removeChannel: () => { w.removed++; },
     from: () => ({
-      insert: async (row) => { w.inserts.push(row); return { error: insertError }; },
+      insert: async (row) => { w.inserts.push(row); w.sawInsert(); return { error: insertError }; },
       select: () => ({ eq: () => ({ maybeSingle: async () => { w.reads++; return { data: typeof readRow === 'function' ? readRow() : readRow, error: null }; } }) }),
     }),
   };
@@ -26,7 +27,7 @@ const quiet = async (f) => { const e = console.error; const said = []; console.e
 test('resolves with the finished row the channel delivers, and stops the deadline', async () => {
   const w = fakeSb();
   const p = commandRow(w.sb, 't', 'c', 'id1', { id: 'id1' }, done, 5000, (m) => ({ failed: m }));
-  await new Promise((r) => setTimeout(r, 10));
+  await w.inserted;
   w.tell({ new: { id: 'id1', status: 'pending', claimed_by: 'pi' } });
   w.tell({ new: { id: 'id1', status: 'done' } });
   assert.deepEqual(await p, { id: 'id1', status: 'done' });
