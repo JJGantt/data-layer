@@ -604,6 +604,63 @@ export function inUseRefusal(idle_s: number | null, requested = false): string |
       + 'if he has to do the step, use request_handoff.';
 }
 
+/** How far apart two readings of the same last input may land (the reading is a duration, turned into a moment). */
+export const SAME_INPUT_MS = 500;
+
+/**
+ * How long since JARED last used the Mac. macOS keeps one idle clock and it restarts on input a session posts too,
+ * so after a session's click the clock alone says he is there, and the session's next open would be refused for
+ * its own click. `own` runs an action that posts a session's input and remembers the moment the clock then shows;
+ * while the last input is still that moment, the answer is his last input as read just before the action. Anything
+ * newer is his. Actions run one at a time, or one's reading would take another's input for his. `clock` answers the
+ * seconds since any input, null when unreadable, and an unreadable clock never makes him look away.
+ */
+export class HisInput {
+  private ours: number | null = null;   // the moment of the last input known to be a session's
+  private his: number | null = null;    // the moment of his last input, as last seen
+  private chain: Promise<unknown> = Promise.resolve();
+  constructor(private clock: () => Promise<number | null>, private now: () => number = Date.now) {}
+
+  private async last(): Promise<number | null> {
+    const s = await this.clock();
+    return s == null ? null : this.now() - s * 1000;
+  }
+
+  private async look(): Promise<number | null> {
+    const at = await this.last();
+    if (at == null) return null;
+    const isOurs = this.ours != null && Math.abs(at - this.ours) <= SAME_INPUT_MS;
+    if (!isOurs || this.his == null) this.his = at;
+    return this.his;
+  }
+
+  private queued<T>(fn: () => Promise<T>): Promise<T> {
+    const p = this.chain.then(fn);
+    this.chain = p.catch(() => {});   // the caller gets the failure; the next one in line still runs
+    return p;
+  }
+
+  /** Whole seconds since his last input, or null when the clock cannot be read. */
+  idle(): Promise<number | null> {
+    return this.queued(async () => {
+      const at = await this.look();
+      return at == null ? null : Math.max(0, Math.floor((this.now() - at) / 1000));
+    });
+  }
+
+  /** Run an action that posts a session's input. One that posted nothing changes nothing. */
+  own<T>(act: () => Promise<T>): Promise<T> {
+    return this.queued(async () => {
+      await this.look();
+      const start = this.now();
+      try { return await act(); } finally {
+        const at = await this.last();
+        if (at != null && at >= start - 50) this.ours = at;
+      }
+    });
+  }
+}
+
 /** The words on the banner the Mac shows for as long as a session drives it (hands/banner.swift). */
 export function bannerText(note: string): string {
   return `Claude is driving this Mac: ${(note || 'a session').replace(/\s+/g, ' ').trim().slice(0, 90)}`;

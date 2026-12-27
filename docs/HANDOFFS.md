@@ -231,8 +231,11 @@ The differences from `request_handoff`:
   second copy of the drive. The session cannot drive it after that.
 - **Its end is not reported to the session** (`tellSession` skips `driver = 'session'`), because the
   session closed it itself; reporting it read as "Jared finished".
-- **`open` reports `idle_s`**, the seconds since the Mac last had input from him (`ioreg` `HIDIdleTime`,
-  read before the first action posts input of its own). A few minutes or less means he is at it.
+- **`open` reports `idle_s`**, the seconds since the Mac last had input from him. A few minutes or less means he
+  is at it. The clock underneath (`ioreg` `HIDIdleTime`) restarts on input a session posts too, so the agent reads
+  it around each action of a drive (`HisInput`): while the last input is still the session's own, `idle_s` counts
+  from his last input before it. The agent holds this in memory, so for 5 minutes after it restarts a session's
+  earlier click can still read as his. His taps on a handoff, and his input through a live screen share, are his.
 - **A Mac drive opens only after 5 minutes without his input (`inUseRefusal`), unless `requested: true`**:
   he asked for this on his screen (put a movie up, move a window), so it opens at once. He wants to know
   his screen is being driven, not to be locked out of it; the banner and push say so either way. The

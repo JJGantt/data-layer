@@ -24,7 +24,7 @@ import { onInserts } from './realtime.js';
 import { uuid } from './helpers.js';
 import { BUCKET } from './images.js';
 import { cropPng, diffFraction } from './pngDiff.js';
-import { activityMessage, agentWorker, failureIsError, MAC_LOCKED, screenLocked, AGENT_BEAT_MS, ASK_EXPIRE_MS, ASK_EXPIRED_ERROR, askExpired, bannerText, beatFailureLevel, endedMessage, inUseRefusal } from './handoff.js';
+import { activityMessage, agentWorker, failureIsError, MAC_LOCKED, screenLocked, AGENT_BEAT_MS, ASK_EXPIRE_MS, ASK_EXPIRED_ERROR, askExpired, bannerText, beatFailureLevel, endedMessage, HisInput, inUseRefusal } from './handoff.js';
 import { followUp } from './desk.js';
 import { judgeShot, pauseVerdict, type Look } from './handoffOutcome.js';
 import { signedRow } from './desksign.js';
@@ -852,21 +852,24 @@ async function told(handoff: string, bySession: boolean): Promise<void> {
   if (!sent.ok) console.error(`[handoff] ${handoff} ended (${r.status}) but session ${r.session} was not told: ${sent.error}`);
 }
 
-/** Seconds since the Mac last had keyboard or mouse input, or null where that cannot be read. */
+/** Seconds since the Mac last had keyboard or mouse input, a session's included, or null where that cannot be read. */
 async function idleSeconds(): Promise<number | null> {
   if (process.platform !== 'darwin') return null;
   try {
     const { stdout } = await run('/usr/sbin/ioreg', ['-c', 'IOHIDSystem', '-d', '4'], { timeout: 5_000, maxBuffer: 8 << 20 });
     const m = stdout.match(/"HIDIdleTime" = (\d+)/);
-    return m ? Math.floor(Number(m[1]) / 1e9) : null;
+    return m ? Number(m[1]) / 1e9 : null;
   } catch (e: any) { console.error(`[handoff] could not read idle time: ${e.message}`); return null; }
 }
 
+/** His last input on this Mac, told apart from what the sessions driving it post (handoff.ts HisInput). */
+const hisInput = new HisInput(idleSeconds);
+
 async function opened(row: any): Promise<void> {
-  // A screen a session drives is opened with how long he has been away from it, read before the first
-  // action posts input of its own, so the session can leave a screen he is using alone.
+  // A screen a session drives is opened with how long he has been away from it, so the session can leave
+  // a screen he is using alone.
   const macDrive = row.driver === 'session' && row.target.startsWith('mac-');
-  const idle = macDrive ? { idle_s: await idleSeconds() } : {};
+  const idle = macDrive ? { idle_s: await hisInput.idle() } : {};
   // Not while he is using the Mac unless he asked for it (handoff.ts inUseRefusal), and never without the banner up telling him.
   if (macDrive) {
     const refusal = inUseRefusal(idle.idle_s ?? null, !!row.requested);
@@ -964,7 +967,7 @@ async function act(a: any): Promise<void> {
       return;
     }
   }
-  try {
+  const perform = async () => {
     if (pointed) {
       if (!(a.x >= 0 && a.x <= 1 && a.y >= 0 && a.y <= 1)) throw new Error(`${a.kind} outside the screenshot`);
       const s = shown.get(h.id)!;
@@ -979,6 +982,11 @@ async function act(a: any): Promise<void> {
       h.whole = !h.whole;
       await sb.from('handoffs').update({ whole: h.whole }).eq('id', h.id);
     }
+  };
+  try {
+    // A session's input on the Mac is marked as its own; his taps on a handoff are his.
+    if (h.driver === 'session' && h.target.startsWith('mac-') && (pointed || a.kind === 'text' || a.kind === 'key')) await hisInput.own(perform);
+    else await perform();
     await finish({});
   } catch (e: any) {
     console.error(`[handoff] ${a.kind} on ${h.target} failed: ${e.message}`);
