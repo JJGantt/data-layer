@@ -2,7 +2,9 @@
 
 - **Database memory: Jared's decision.** life-data froze for 54 s on 2026-12-27 (health WATCHLIST, "Supabase
   freezes for most of a minute"). Its machine has 2 GB of memory and 1 GB of swap; the swap is 99%
-  full, with about 480 MB of memory still available and almost nothing moving in or out of swap when sampled.
+  full, with about 480 MB of memory still available. Six of seven sampled minutes
+  moved almost nothing; one (14:01 to 14:02 Eastern) read 333 MB from the system disk and pushed 30 MB more into swap,
+  while a few diagnostic queries ran: programs being thrown out of memory and read back, a small version of a freeze.
   No query or connection count of ours explains it (30 connections, 814 MB database, no statement near the
   limit). The choices: watch it (the responder now records the memory and reports a freeze); restart the
   database, free, about a minute down, clears swap that took under 12 days to fill; or 4 GB compute, about $60 a month
