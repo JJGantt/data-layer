@@ -71,11 +71,11 @@ async function browse(body: Record<string, unknown>): Promise<any> {
   if (!sapisid) throw new Error('the browser is not signed in to YouTube');
   // The web client's version, as the site itself reports it; an old one keeps working for months,
   // but this never has to be edited by hand.
-  clientVersion ??= ((await (await fetch(ORIGIN, { headers: { 'User-Agent': UA } })).text())
+  clientVersion ??= ((await (await fetch(ORIGIN, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20_000) })).text())
     .match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/) || [])[1] || '2.20251020.00.00';
   const ts = Math.floor(Date.now() / 1000);
   const hash = crypto.createHash('sha1').update(`${ts} ${sapisid} ${ORIGIN}`).digest('hex');
-  const r = await fetch(`${ORIGIN}/youtubei/v1/browse?prettyPrint=false`, {
+  const r = await fetch(`${ORIGIN}/youtubei/v1/browse?prettyPrint=false`, { signal: AbortSignal.timeout(20_000),
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: jar.map((c) => `${c.name}=${c.value}`).join('; '),
       Authorization: `SAPISIDHASH ${ts}_${hash}`, Origin: ORIGIN, 'X-Origin': ORIGIN, 'User-Agent': UA },

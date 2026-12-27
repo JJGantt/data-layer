@@ -9,7 +9,7 @@ const API = 'https://apis.justwatch.com/graphql';
 const LANG = 'country: US, language: "en"';
 
 async function gql(query: string, variables: Record<string, unknown> = {}): Promise<any> {
-  const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' },
+  const r = await fetch(API, { signal: AbortSignal.timeout(20_000), method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' },
     body: JSON.stringify({ query, variables }) });
   const j: any = await r.json().catch(() => ({}));
   if (!r.ok || j.errors) throw new Error(`JustWatch: ${j.errors?.[0]?.message || r.status}`);

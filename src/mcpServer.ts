@@ -922,7 +922,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                          : `Renamed it to "${r.name}" in the list — it is not running, so the session itself takes the name when it is resumed.`);
     }
     if (name === 'transfer_session') {
-      const machine = String(a.machine || '').toLowerCase() === 'mac' ? 'mac' : 'pi';
+      const machine = String(a.machine || '').toLowerCase();
+      if (machine !== 'mac' && machine !== 'pi') throw new ValidationError(`A session moves to 'pi' or 'mac', not '${a.machine ?? ''}'.`);
       const r = await desk.transferSession(String(a.session || ''), machine as desk.Machine, a.show === true);
       if (!r.ok) return text(r.error);
       const where = `the ${desk.machineName(r.machine)}`;

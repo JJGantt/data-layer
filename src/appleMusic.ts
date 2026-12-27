@@ -57,7 +57,7 @@ export async function call(method: string, path: string, params?: Record<string,
   let last = 0, detail = '';
   for (let attempt = 0; attempt < 5; attempt++) {
     if (attempt) await sleep(2000 * 2 ** (attempt - 1));
-    const r = await fetch(url, { method, body: body === undefined ? undefined : JSON.stringify(body), headers: {
+    const r = await fetch(url, { signal: AbortSignal.timeout(20_000), method, body: body === undefined ? undefined : JSON.stringify(body), headers: {
       Authorization: `Bearer ${developerToken()}`, 'Music-User-Token': process.env.APPLE_MUSIC_USER_TOKEN!,
       'Content-Type': 'application/json' } });
     let raw = Buffer.from(await r.arrayBuffer());

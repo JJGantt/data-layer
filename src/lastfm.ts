@@ -30,7 +30,7 @@ async function call(method: string, params: Record<string, string | number>): Pr
   let last = '';
   for (let attempt = 0; attempt < 4; attempt++) {
     if (attempt) await new Promise((r) => setTimeout(r, 1000 * 2 ** (attempt - 1)));
-    const r = await fetch(url);
+    const r = await fetch(url, { signal: AbortSignal.timeout(20_000) });
     const body: any = await r.json().catch(() => ({}));
     if (r.ok && !body.error) return body;
     last = `HTTP ${r.status} ${body.error ? `error ${body.error}: ${body.message}` : ''}`;

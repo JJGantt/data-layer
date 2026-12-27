@@ -24,7 +24,7 @@ let access: { token: string; until: number } | null = null;
 async function token(): Promise<string> {
   if (access && access.until > Date.now() + 60e3) return access.token;
   if (!configured()) throw new Error('the YouTube API is not configured on this machine: YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET / YOUTUBE_REFRESH_TOKEN not set');
-  const r = await fetch('https://oauth2.googleapis.com/token', {
+  const r = await fetch('https://oauth2.googleapis.com/token', { signal: AbortSignal.timeout(20_000),
     method: 'POST',
     body: new URLSearchParams({ client_id: process.env.YOUTUBE_CLIENT_ID!, client_secret: process.env.YOUTUBE_CLIENT_SECRET!,
       refresh_token: process.env.YOUTUBE_REFRESH_TOKEN!, grant_type: 'refresh_token' }),
@@ -38,7 +38,7 @@ async function token(): Promise<string> {
 async function call(method: string, path: string, params: Record<string, string | number> = {}, body?: unknown): Promise<any> {
   const url = new URL(API + path);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
-  const r = await fetch(url, {
+  const r = await fetch(url, { signal: AbortSignal.timeout(20_000),
     method,
     headers: { Authorization: `Bearer ${await token()}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,

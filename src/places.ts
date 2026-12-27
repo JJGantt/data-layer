@@ -56,7 +56,7 @@ async function accessToken(): Promise<string> {
   const body = b({ iss: process.env.MAPS_TEAM_ID, iat: now, exp: now + 3600, scope: 'server_api' });
   const pem = process.env.MAPS_PRIVATE_KEY!.replace(/\\n/g, '\n');
   const sig = createSign('SHA256').update(`${head}.${body}`).sign({ key: pem, dsaEncoding: 'ieee-p1363' }).toString('base64url');
-  const r = await fetch(`${API}/token`, { headers: { Authorization: `Bearer ${head}.${body}.${sig}` } });
+  const r = await fetch(`${API}/token`, { headers: { Authorization: `Bearer ${head}.${body}.${sig}` }, signal: AbortSignal.timeout(20_000) });
   if (!r.ok) throw new Error(`Apple Maps token: HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
   const j: any = await r.json();
   token = { value: j.accessToken, until: Date.now() + (j.expiresInSeconds ?? 1800) * 1000 };
@@ -64,7 +64,7 @@ async function accessToken(): Promise<string> {
 }
 
 async function call(path: string, params: Record<string, string>): Promise<any> {
-  const r = await fetch(`${API}${path}?${new URLSearchParams(params)}`, { headers: { Authorization: `Bearer ${await accessToken()}` } });
+  const r = await fetch(`${API}${path}?${new URLSearchParams(params)}`, { headers: { Authorization: `Bearer ${await accessToken()}` }, signal: AbortSignal.timeout(20_000) });
   if (!r.ok) throw new Error(`Apple Maps ${path}: HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
   return r.json();
 }

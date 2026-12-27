@@ -21,7 +21,7 @@ const HEADERS = {
 };
 
 async function page(url: string): Promise<string> {
-  const r = await fetch(url, { headers: HEADERS });
+  const r = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(20_000) });
   if (!r.ok) throw new Error(`YouTube answered ${r.status}`);
   return r.text();
 }
@@ -129,7 +129,7 @@ export function lines(cs: { start: number; text: string }[]): { start: number; t
 export async function transcript(id: string, lang = 'en', query?: string): Promise<string> {
   const v = videoId(id);
   if (!v) return `Not a YouTube video id or URL: ${id}`;
-  const r = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+  const r = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', { signal: AbortSignal.timeout(20_000),
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'User-Agent': 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip' },
     body: JSON.stringify({ context: { client: ANDROID }, videoId: v }),
@@ -146,7 +146,7 @@ export async function transcript(id: string, lang = 'en', query?: string): Promi
   const track = tracks.find((t) => t.languageCode === want && t.kind !== 'asr') || tracks.find((t) => t.languageCode === want);
   const label = (t: any) => `${t.languageCode}${t.kind === 'asr' ? ' (auto)' : ''}`;
   if (!track) return `${v} has no ${lang} captions. Tracks: ${tracks.map(label).join(', ')}`;
-  const xml = await (await fetch(String(track.baseUrl).replace(/&fmt=[^&]*/, ''))).text();
+  const xml = await (await fetch(String(track.baseUrl).replace(/&fmt=[^&]*/, ''), { signal: AbortSignal.timeout(20_000) })).text();
   const ls = lines(cues(xml));
   if (!ls.length) throw new Error(`the ${label(track)} caption track of ${v} came back empty (${xml.length} bytes)`);
   const at = (l: { start: number; text: string }) => `${clock(Math.floor(l.start))} ${l.text}`;
@@ -164,7 +164,7 @@ export async function transcript(id: string, lang = 'en', query?: string): Promi
 const WEB = { clientName: 'WEB', clientVersion: '2.20251120.01.00', hl: 'en', gl: 'US' };
 
 async function next(body: object): Promise<any> {
-  const r = await fetch('https://www.youtube.com/youtubei/v1/next?prettyPrint=false', {
+  const r = await fetch('https://www.youtube.com/youtubei/v1/next?prettyPrint=false', { signal: AbortSignal.timeout(20_000),
     method: 'POST', headers: { ...HEADERS, 'Content-Type': 'application/json' }, body: JSON.stringify({ context: { client: WEB }, ...body }),
   });
   if (!r.ok) throw new Error(`YouTube next answered ${r.status}`);
