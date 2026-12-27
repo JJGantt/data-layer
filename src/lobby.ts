@@ -5,7 +5,9 @@
 // (POST /api/lobby/open), which writes the race signed (status-hub lib/rowsign.js) and sends the email.
 // Only a signed race is acted on, here or at the hub, since anything holding the service key could
 // insert one. `start` is the Mac's side (the
-// home agent): it claims each race and sends the iMessage, which only the Mac can send (Messages.app,
+// home agent): it claims each race and, only when the hub's email did not go, sends the iMessage. Both
+// messages landing together run two unlock shortcuts at once on the phone, and no race that sent both within
+// a second has opened a door as he walked up (status-hub docs/DOOR.md § One message at a time). Only the Mac can send it (Messages.app,
 // through the messages MCP over HTTP on this machine, authenticated with MESSAGES_MCP_TOKEN in the home
 // agent's environment). There is no fallback for this path: no other
 // machine has iMessage, and the race's other paths are what cover the Mac being asleep.
@@ -54,6 +56,16 @@ async function event(race_id: string, row: Record<string, unknown>): Promise<voi
   if (error) console.error(`[lobby] recording the iMessage send for ${race_id} failed: ${error.message}`);
 }
 
+/** How long the hub's email gets to be sent before the iMessage goes instead. It takes about a second. */
+const EMAIL_WAIT_MS = 5_000;
+
+/** Whether the hub recorded the email for this race as sent. */
+export async function emailSent(race_id: string, sb: any = getClient()): Promise<boolean> {
+  const { data, error } = await sb.from('lobby_events').select('ok, skipped').eq('race_id', race_id).eq('kind', 'send').eq('path', 'email');
+  if (error) throw new Error(`reading the email's send: ${error.message}`);
+  return (data || []).some((e: any) => e.ok && !e.skipped);
+}
+
 async function answer(race: any): Promise<void> {
   const why = verifyHubToken(race.token, 'lobby_races', [String(race.door || 'main')]);
   if (why) {
@@ -61,6 +73,9 @@ async function answer(race: any): Promise<void> {
     return;
   }
   try {
+    await new Promise((r) => setTimeout(r, EMAIL_WAIT_MS));
+    if (await emailSent(race.id)) return event(race.id, { ok: false, skipped: true, error: 'the email went' });
+    console.error(`[lobby] ${race.id}: the hub's email was not sent within ${EMAIL_WAIT_MS / 1000}s; sending the iMessage instead`);
     const to = await setting('lobby_imessage_to');
     if (!to) {
       console.log(`[lobby] ${race.id} imessage skipped: app_settings.lobby_imessage_to not set`);
@@ -82,5 +97,6 @@ async function answer(race: any): Promise<void> {
   }
 }
 
-/** The Mac's iMessage sender (home agent). No defer: the Mac is the only machine that can do it. */
+/** The Mac's iMessage sender (home agent). It claims at once, being the only machine that can send one, and
+ *  waits for the email inside `answer`. */
 export const start = () => onInserts('lobby_races', answer, 0);
