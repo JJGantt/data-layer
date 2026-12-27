@@ -1,15 +1,19 @@
 // The data MCP supervisor (src/mcpSupervisor.ts): a session's lines reach the server, and a new build is
 // loaded into a running session without the session seeing anything but list_changed.
-import { test } from 'node:test';
+import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
-import { copyFileSync, mkdtempSync, utimesSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdtempSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { supervise, REPLAY_ID } from '../dist/mcpSupervisor.js';
 
 const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/fakeMcpServer.mjs');
+
+// Closed after every test, passed or failed: one left open keeps its server, and this file, running for good.
+const open = [];
+afterEach(() => { for (const h of open.splice(0)) h.close(); });
 
 function harness(opts = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'mcpsup-'));
@@ -42,7 +46,9 @@ function harness(opts = {}) {
     await next((m) => m.id === 0);
     send({ jsonrpc: '2.0', method: 'notifications/initialized' });
   };
-  return { s, server, send, call, next, init, seen, logs, outputStream: output, close: () => { s.close(); input.end(); } };
+  const h = { s, server, send, call, next, init, seen, logs, outputStream: output, close: () => { s.close(); input.end(); } };
+  open.push(h);
+  return h;
 }
 
 test('passes calls through and answers with the server', async () => {
@@ -51,7 +57,6 @@ test('passes calls through and answers with the server', async () => {
   const r = await h.call(1, 'who');
   assert.equal(r.result.inits, 1);
   assert.equal(r.result.initialized, 1);
-  h.close();
 });
 
 test('a reload replays initialize to a new server, hides its answer and announces list_changed', async () => {
@@ -65,7 +70,6 @@ test('a reload replays initialize to a new server, hides its answer and announce
   assert.equal(after.inits, 1, 'the new server was initialised once, by the replay');
   assert.equal(after.initialized, 1, 'and told initialized');
   assert.ok(!h.seen.some((m) => m.id === REPLAY_ID), 'the replayed answer never reaches the session');
-  h.close();
 });
 
 test('a line sent during the swap is held and answered by the new server', async () => {
@@ -75,7 +79,6 @@ test('a line sent during the swap is held and answered by the new server', async
   h.s.reload();
   const r = await h.call(2, 'who');
   assert.notEqual(r.result.pid, before);
-  h.close();
 });
 
 test('a reload waits for the call in flight, which the old server answers', async () => {
@@ -87,7 +90,6 @@ test('a reload waits for the call in flight, which the old server answers', asyn
   assert.equal((await slow).result.pid, before);
   await h.next((m) => m.method === 'notifications/tools/list_changed');
   assert.notEqual((await h.call(3, 'who')).result.pid, before);
-  h.close();
 });
 
 test('a new build on disk is loaded by itself', async () => {
@@ -95,10 +97,21 @@ test('a new build on disk is loaded by itself', async () => {
   await h.init();
   const before = (await h.call(1, 'who')).result.pid;
   copyFileSync(fixture, h.server);
-  const t = new Date(); utimesSync(h.server, t, t);
-  await h.next((m) => m.method === 'notifications/tools/list_changed');
+  // Touched until it is noticed: macOS can drop a file event that comes just after the watch starts.
+  const touch = () => { const t = new Date(); utimesSync(h.server, t, t); };
+  touch();
+  const again = setInterval(touch, 2000);
+  await h.next((m) => m.method === 'notifications/tools/list_changed').finally(() => clearInterval(again));
   assert.notEqual((await h.call(2, 'who')).result.pid, before);
-  h.close();
+});
+
+test('a file event with no new build behind it reloads nothing', async () => {
+  const h = harness();
+  await h.init();
+  const before = (await h.call(1, 'who')).result.pid;
+  chmodSync(h.server, 0o755);   // an event, the same build
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal((await h.call(2, 'who')).result.pid, before);
 });
 
 test('a server that dies is restarted, its unanswered call answered with an error and reported', async () => {
@@ -110,7 +123,6 @@ test('a server that dies is restarted, its unanswered call answered with an erro
   assert.ok(h.logs.some(([l]) => l === 'error'));
   await h.next((m) => m.method === 'notifications/tools/list_changed');
   assert.notEqual((await h.call(3, 'who')).result.pid, before);
-  h.close();
 });
 
 test('a session that closes its pipe shuts the supervisor down as an occurrence, not a crash', async () => {
@@ -123,7 +135,6 @@ test('a session that closes its pipe shuts the supervisor down as an occurrence,
   assert.deepEqual(h.logs.filter(([l]) => l !== 'info'), [['warn', 'the session closed its pipe (EPIPE); shutting down']]);
   h.outputStream.emit('error', epipe);   // a second failed write after shutdown changes nothing
   assert.equal(gone, 1);
-  h.close();
 });
 
 test('any other failure writing to the session is reported as an error', async () => {
@@ -131,5 +142,4 @@ test('any other failure writing to the session is reported as an error', async (
   await h.init();
   h.outputStream.emit('error', Object.assign(new Error('write EIO'), { code: 'EIO' }));
   assert.deepEqual(h.logs.filter(([l]) => l !== 'info'), [['error', 'writing to the session failed: write EIO']]);
-  h.close();
 });

@@ -15,7 +15,7 @@
  * requests answered with an error; one that keeps dying is restarted with a growing delay.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { watch, type FSWatcher } from 'node:fs';
+import { statSync, watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
@@ -72,10 +72,16 @@ export function supervise(o: SuperviseOpts): { reload(): void; close(): void } {
   let quickExits = 0;
   let startedAt = 0;
 
+  // The build the running child was started from. An event can arrive for a file that has not changed since
+  // (macOS delivers one from just before the watch began), and reloading for it would drop a good server.
+  let loaded: number | null = null;
+  const built = (): number | null => { try { return statSync(o.server).mtimeMs; } catch { return null; } };
+
   const toSession = (msg: unknown) => o.output.write(JSON.stringify(msg) + '\n');
 
   function start(replay: boolean): void {
     startedAt = Date.now();
+    loaded = built();
     const c = spawn(process.execPath, [o.server], { stdio: ['pipe', 'pipe', 'inherit'], env: process.env });
     child = c;
     ready = !(replay && initReq);
@@ -142,7 +148,8 @@ export function supervise(o: SuperviseOpts): { reload(): void; close(): void } {
     watcher = watch(path.dirname(o.server), (_ev, file) => {
       if (file !== path.basename(o.server)) return;
       clearTimeout(settle);
-      settle = setTimeout(reload, settleMs);
+      // A file missing at that moment is still being written: its own event follows.
+      settle = setTimeout(() => { const now = built(); if (now !== null && now !== loaded) reload(); }, settleMs);
     });
   } catch (e: any) { log('error', `cannot watch ${o.server} for new builds: ${e.message}`); }
 
