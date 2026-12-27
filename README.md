@@ -1193,6 +1193,9 @@ lines on the frame RPCs. Everything else answers `permission denied` before RLS 
 - A new table starts with RLS on (00154) and no client privileges (00307), both by event trigger. A
   table a client reaches needs its policy AND an explicit `grant <verbs> on … to <role>` after the
   create. Granting only what the policy covers is enforced by `test/db/client-grants.test.mjs`.
+- `app_logs`, the menu app's usage log, takes a bounded number of rows and characters an hour from the
+  app's key (00413). Rows past that are dropped, and the first drop of an hour is reported as
+  `supabase/menu-app-log`; `app_log_intake` has the counts.
 - Public sign-up is off (`disable_signup`, set through the Management API, not in `config.toml`), so
   the publishable key cannot mint an `authenticated` user. Only the admin API with the service key
   creates one.
