@@ -46,4 +46,3 @@
     each action checked against the screenshot it was made on (`handoff_actions.seq`), not the newest one,
     or a second tap lands on a screen he had not seen.
   - `mcpServer.ts`: several session handlers return a failure as ordinary text instead of throwing.
-  - No tests yet for: `setSurfAlarm`, `cancelPending` with a real command, `onInserts` deferring to a primary.

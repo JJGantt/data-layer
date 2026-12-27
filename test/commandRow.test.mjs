@@ -37,7 +37,7 @@ test('resolves with the finished row the channel delivers, and stops the deadlin
 
 test('a channel that reports SUBSCRIBED twice inserts the command once', async () => {
   const w = fakeSb({ statuses: ['SUBSCRIBED', 'SUBSCRIBED'], readRow: { status: 'pending' } });
-  await commandRow(w.sb, 't', 'c', 'id1', { id: 'id1' }, done, 30, (m) => ({ failed: m }));
+  await commandRow(w.sb, 't', 'c', 'id1', { id: 'id1' }, done, 300, (m) => ({ failed: m }));
   assert.equal(w.inserts.length, 1);
 });
 
@@ -48,22 +48,32 @@ test('a refused insert is the answer', async () => {
 
 test('an answer the channel never delivered is read at the deadline, and reported', async () => {
   const w = fakeSb({ readRow: { id: 'id1', status: 'done' } });
-  const [row, said] = await quiet(() => commandRow(w.sb, 't', 'c', 'id1', { id: 'id1' }, done, 30, (m) => ({ failed: m })));
+  const [row, said] = await quiet(() => commandRow(w.sb, 't', 'c', 'id1', { id: 'id1' }, done, 300, (m) => ({ failed: m })));
   assert.deepEqual(row, { id: 'id1', status: 'done' });
   assert.match(said.join('\n'), /never arrived on the channel/);
 });
 
 test('still unfinished at the deadline: the row as it stands, nothing reported here', async () => {
   const w = fakeSb({ readRow: { id: 'id1', status: 'pending', claimed_by: 'pi' } });
-  const [row, said] = await quiet(() => commandRow(w.sb, 't', 'c', 'id1', { id: 'id1' }, done, 30, (m) => ({ failed: m })));
+  const [row, said] = await quiet(() => commandRow(w.sb, 't', 'c', 'id1', { id: 'id1' }, done, 300, (m) => ({ failed: m })));
   assert.deepEqual(row, { id: 'id1', status: 'pending', claimed_by: 'pi' });
   assert.deepEqual(said, []);
 });
 
 test('a channel that fails to join still sends the command, and says so', async () => {
   const w = fakeSb({ statuses: ['CHANNEL_ERROR'], readRow: { id: 'id1', status: 'done' } });
-  const [row, said] = await quiet(() => commandRow(w.sb, 't', 'c', 'id1', { id: 'id1' }, done, 30, (m) => ({ failed: m })));
+  const [row, said] = await quiet(() => commandRow(w.sb, 't', 'c', 'id1', { id: 'id1' }, done, 300, (m) => ({ failed: m })));
   assert.equal(w.inserts.length, 1);
   assert.equal(row.status, 'done');
   assert.match(said[0], /did not join \(CHANNEL_ERROR\)/);
+});
+
+test('a command given up on before the channel joined is never sent late', async () => {
+  const w = fakeSb({ readRow: null });
+  let join;
+  const sb = { ...w.sb, channel: () => ({ on() { return this; }, subscribe(f) { join = f; return this; } }) };
+  const [r] = await quiet(() => commandRow(sb, 't', 'c', 'id1', { id: 'id1' }, done, 20, (m) => ({ failed: m })));
+  assert.equal(r, null);
+  await join('SUBSCRIBED');
+  assert.equal(w.inserts.length, 0);
 });

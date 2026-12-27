@@ -4,15 +4,16 @@ import { test, describe, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeRest } from './fakeRest.mjs';
 
-const db = await fakeRest({ walmart_cart: 'item_id', walmart_orders: 'order_number' });
+const db = await fakeRest({ walmart_cart: 'item_id', walmart_orders: 'order_number', surf_alarms: 'day' });
 const { getClient } = await import('../dist/client.js');
 assert.match(getClient().supabaseUrl, /^http:\/\/127\.0\.0\.1/, 'never the live project');
 const { logSets, listWorkoutDays } = await import('../dist/workouts.js');
 const { saveRecipe } = await import('../dist/recipes.js');
 const { setCart, recordOrder } = await import('../dist/shopping.js');
 const { resolveListItemId } = await import('../dist/lists.js');
-const { retryDeadLetter } = await import('../dist/desk.js');
-const { claim, sweepMissed } = await import('../dist/realtime.js');
+const { retryDeadLetter, liveDeps } = await import('../dist/desk.js');
+const { setSurfAlarm } = await import('../dist/surf.js');
+const { claim, sweepMissed, taker } = await import('../dist/realtime.js');
 after(() => db.close());
 beforeEach(() => { db.tables = {}; db.log = []; db.refuse = null; });
 const invalid = { name: 'ValidationError' };
@@ -144,5 +145,71 @@ describe('claiming a row', () => {
     assert.equal(n, 1);
     assert.match(out.join('\n'), /lost .*never claimed/);
     assert.equal((await said(() => sweepMissed('tv_commands', now)))[0], 0);
+  });
+});
+
+describe('the primary and its fallback', () => {
+  const row = { id: 'r', op: 'power' };
+  beforeEach(() => { db.tables.tv_commands = [{ ...row, claimed_by: null }]; });
+  test('with the primary up, only it acts, and nothing is reported', async () => {
+    const acted = [];
+    const [, out] = await said(() => Promise.all([
+      taker('tv_commands', async () => { acted.push('fallback'); }, 100)(row), taker('tv_commands', async () => { acted.push('primary'); })(row)]));
+    assert.deepEqual(acted, ['primary']);
+    assert.deepEqual(out, []);
+  });
+  test('with the primary down, the fallback acts and reports it', async () => {
+    const acted = [];
+    const [, out] = await said(() => taker('tv_commands', async () => { acted.push('fallback'); }, 20)(row));
+    assert.deepEqual(acted, ['fallback']);
+    assert.match(out.join(), /the primary is not/);
+  });
+  test('a row this machine cannot answer is left unclaimed', async () => {
+    await taker('tv_commands', async () => assert.fail('acted'), 0, () => false)(row);
+    assert.equal(db.tables.tv_commands[0].claimed_by, null);
+  });
+});
+
+describe('taking a command back before it is sent elsewhere', () => {
+  const { cancel } = liveDeps();
+  test('one still pending is cancelled, and cannot be claimed after', async () => {
+    db.tables.desk_commands = [{ id: 'c', status: 'pending' }];
+    assert.deepEqual(await cancel('c', 'the Mac is asleep'), { cancelled: true });
+    assert.equal(db.tables.desk_commands[0].status, 'error');
+  });
+  test('one its machine already took is left with it', async () => {
+    db.tables.desk_commands = [{ id: 'c', status: 'claimed', detail: 'started' }];
+    assert.deepEqual(await cancel('c', 'slow'), { cancelled: false, status: 'claimed', detail: 'started' });
+  });
+  test('when it cannot be told, it throws rather than let two machines run it', async () => {
+    db.tables.desk_commands = [{ id: 'c', status: 'pending' }];
+    db.refuse = (m) => (m === 'PATCH' ? 'down' : null);
+    await assert.rejects(said(() => cancel('c', 'x')), /down/);
+  });
+});
+
+describe('set_surf_alarm', () => {
+  const day = '2027-01-05', rules = [{ hours: [7, 8], wake: '06:00' }];
+  // The hub decides as soon as it hears the write.
+  const hub = () => { db.refuse = (m, t) => { if (m === 'GET' && t === 'surf_alarms') for (const r of db.tables[t] || []) Object.assign(r, { decided: true, updated: '9999' }); return null; }; };
+  test('setting it stores the rules; turning it off keeps the row, disengaged', async () => {
+    hub();
+    await setSurfAlarm(day, rules, true);
+    assert.equal(db.tables.surf_alarms.length, 1);
+    assert.equal(db.tables.surf_alarms[0].rules[0].wake, '06:00');
+    await setSurfAlarm(day, undefined, false);
+    assert.equal(db.tables.surf_alarms[0].engaged, false);
+  });
+  test('set again after its alarm was deleted, the deleted alarm is forgotten so a new one is made', async () => {
+    db.tables.surf_alarms = [{ day, engaged: false, rules, state: { item: { id: 'i1' }, other: 1 } }];
+    db.tables.list_items = [{ id: 'i1', deleted: true, completed_at: null }];
+    hub();
+    await setSurfAlarm(day, rules, true);
+    assert.deepEqual(db.tables.surf_alarms[0].state, { other: 1 });
+  });
+  test('a bad day or rule changes nothing', async () => {
+    await assert.rejects(setSurfAlarm('2027-02-30', rules, true));
+    await assert.rejects(setSurfAlarm(day, [{ hours: [7], wake: '25:00' }], true));
+    assert.equal((db.tables.surf_alarms || []).length, 0);
   });
 });

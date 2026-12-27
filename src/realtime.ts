@@ -11,6 +11,21 @@ export async function claim(table: string, row: any): Promise<boolean> {
   return true;
 }
 
+/** What this machine does with one row it heard: leave it when it is not one it can answer, wait its turn when it
+ *  is the fallback, claim it, and only then act. */
+export function taker(table: string, handle: (row: any) => Promise<void>, deferMs: number | ((row: any) => number) = 0,
+  accept: (row: any) => boolean = () => true, heard = new Map<string, number>()): (row: any) => Promise<void> {
+  return async (row) => {
+    heard.set(row.id, Date.now());
+    if (!accept(row)) return;
+    const defer = typeof deferMs === 'function' ? deferMs(row) : deferMs;
+    if (defer) await new Promise((r) => setTimeout(r, defer));
+    if (!(await claim(table, row))) return;
+    if (defer) console.error(`[${table}] ${row.id} (${row.op || row.kind}) unclaimed after ${defer / 1000}s: answering it here, the primary is not`);
+    await handle(row);
+  };
+}
+
 /** Call `handle` for every INSERT on `table`, for the life of the process. A channel that errors or
  *  closes is replaced, with backoff doubling to a minute, so a Supabase outage costs one attempt a
  *  minute rather than a loop.
@@ -34,15 +49,7 @@ export function onInserts(table: string, handle: (row: any) => Promise<void>, de
   const heard = new Map<string, number>();
   let subscribedAt = 0;
   let recycle: (() => void) | null = null;
-  const take = async (row: any) => {
-    heard.set(row.id, Date.now());
-    if (!accept(row)) return;
-    const defer = typeof deferMs === 'function' ? deferMs(row) : deferMs;
-    if (defer) await new Promise((r) => setTimeout(r, defer));
-    if (!(await claim(table, row))) return;
-    if (defer) console.error(`[${table}] ${row.id} (${row.op || row.kind}) unclaimed after ${defer / 1000}s: answering it here, the primary is not`);
-    await handle(row);
-  };
+  const take = taker(table, handle, deferMs, accept, heard);
   // A row inserted while no channel was subscribed (the process starting, a reconnect) is never pushed
   // to it, and the sweep below is minutes away. Each SUBSCRIBED reads what arrived in that gap and is
   // still unclaimed, so it goes through the same claim as a pushed row.
@@ -171,7 +178,8 @@ export function commandRow(sb: any, table: string, channel: string, id: string, 
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table, filter: `id=eq.${id}` },
         (p: any) => { last = p.new; if (done(p.new)) finish(p.new); })
       .subscribe(async (status: string) => {
-        if (queued || status === 'CLOSED') return;
+        // Once given up on, never sent: the caller has been told nothing answered, and may send it again.
+        if (queued || settled || status === 'CLOSED') return;
         queued = true;
         if (status !== 'SUBSCRIBED') console.error(`[realtime] ${table} ${id}: the channel did not join (${status}); the command is sent and its answer read at the deadline`);
         const { error } = await sb.from(table).insert(row);
