@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Install or update this machine's scheduled half of the database backup (README § Backups), then show that it is loaded.
+# Run it from the checkout the job runs: ~/repos/data-layer on the MacBook, ~/data-layer on the Pi.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [ "$(uname)" = Darwin ]; then
+  plist=com.jaredgantt.supabase-backup.plist; to="$HOME/Library/LaunchAgents/$plist"
+  plutil -lint -s "launchd/$plist"
+  launchctl bootout "gui/$UID/${plist%.plist}" 2>/dev/null || true
+  cp "launchd/$plist" "$to"
+  for i in 1 2 3 4 5; do launchctl bootstrap "gui/$UID" "$to" 2>/dev/null && break; sleep 1; done
+  launchctl print "gui/$UID/${plist%.plist}" | grep -E 'path =|state =|"Hour"'
+else
+  sudo install -m 644 db-backup/supabase-backup.service db-backup/supabase-backup.timer /etc/systemd/system/
+  sudo systemd-analyze verify /etc/systemd/system/supabase-backup.service /etc/systemd/system/supabase-backup.timer
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now supabase-backup.timer
+  systemctl list-timers --no-pager supabase-backup.timer
+fi

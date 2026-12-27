@@ -1,0 +1,24 @@
+# The Pi's half of the daily database backup (README § Backups): makes the day's dump if the MacBook has not.
+# Installed with bin/install-db-backup. Failures reach the responder through ops-job, and through the service.d ops
+# drop-in if the unit itself dies.
+[Unit]
+Description=Supabase backup, if the MacBook has not made today's
+After=network-online.target
+Wants=network-online.target
+# A day of tries (below), then the next day's timer starts afresh.
+StartLimitIntervalSec=20h
+StartLimitBurst=18
+
+[Service]
+Type=oneshot
+User=jaredgantt
+ExecStart=/home/jaredgantt/repos/health/responder/bin/ops-job supabase-backup 86400 -- /bin/bash /home/jaredgantt/data-layer/backup.sh --fallback
+Restart=on-failure
+RestartSec=1h
+TimeoutStartSec=3h
+# Everything else on the Pi comes first.
+Nice=15
+IOSchedulingClass=idle
+CPUWeight=20
+MemoryHigh=300M
+MemoryMax=400M
