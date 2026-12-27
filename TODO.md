@@ -42,16 +42,9 @@
   Then delete this item.
 
 - **Audit of 2026-12-27, what is left in the code.**
-  - `restore.mjs` and `test/db/restore.test.mjs` are on branch `audit-1227` until the test has run
-    against a Postgres. Merge to main when it passes, and say so in README § Backups.
-  - `request_handoff` waits with no bound and no agent check (`handoff.ts` `requestHandoff`);
-    `handoffAgent.ts` `publish`/`opened` set an ended handoff back to `open`; actions on one handoff run
-    concurrently (`act`). `desk.ts` `awaitVerdict` answers `unconfirmed` at once when its channel does
-    not join.
-  - Outside fetches with no timeout: `appleMusic.ts`, `lastfm.ts`, `youtube*.ts`, `catalog.ts`.
-  - `tvGuide.ts` `restore`/`replace` delete before they insert. `tvHome.ts` logs a failed wake check
-    with console.log and writes nothing to the row.
-  - `mcpServer.ts`: `transfer_session` turns any machine but `mac` into `pi`; several session handlers
-    return a failure as ordinary text instead of throwing.
+  - Actions on one handoff run concurrently (`handoffAgent.ts` `act`). Running them one after another needs
+    each action checked against the screenshot it was made on (`handoff_actions.seq`), not the newest one,
+    or a second tap lands on a screen he had not seen.
+  - `mcpServer.ts`: several session handlers return a failure as ordinary text instead of throwing.
   - No tests yet for: `logSets`, `saveRecipe`, `setCart`/`recordOrder`, `setSurfAlarm`, the HTTP routes'
-    status codes, `awaitVerdict`, `cancelPending`, `retryDeadLetter`, `onInserts` claim and defer.
+    status codes, `cancelPending`, `retryDeadLetter`, `onInserts` claim and defer.

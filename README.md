@@ -1115,10 +1115,11 @@ automatically; it also means the Pi's copy is a mirror, not a second history.
 
 **Data only — no schema.** That is not an omission: the schema is `supabase/migrations/`, which is
 in git and better protected than a tarball. A restore is `./migrate.sh` to rebuild the schema, then
-load the rows. A plain insert of the rows does not work: triggers reject `list_items`, `sets` and
-`desk_commands`, and the rows the migrations seed collide with the backup's. The load has to empty each
-table, run with `session_replication_role = replica`, write ids with `overriding system value`, leave
-generated columns out, skip the two views, and move every sequence past the highest id loaded. Storage
+`node restore.mjs <tarball> <database url>`, which empties every table in the backup and loads it. A plain
+insert of the rows does not work: triggers reject `list_items`, `sets` and `desk_commands`, and the rows
+the migrations seed collide with the backup's; `restore.mjs`'s header lists what it does about each. It
+runs in one transaction, so a failure changes nothing, and it refuses a host that is not local unless
+the host is named again with `--into`. `test/db/restore.test.mjs` proves the round trip. Storage
 files, login passwords and anything created in the dashboard and never written as a migration are in
 no backup at all, which is why `bin/test-db` fails on a migration that depends on one.
 
