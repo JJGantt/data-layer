@@ -928,7 +928,15 @@ lasts, and a restarted scan is judged after a minute (`silence()`, `door/test_li
 
 `front door lock heard again` marks the recovery; a scan its restart cured before it was judged is the
 occurrence `front door lock heard again only after the Bluetooth scan was restarted`. The Pi's scan is filtered to the lock, so it hears nothing
-else and its silence is always the error; a dead lock battery shows up there.
+else and never judges itself out of range.
+
+**On the Pi the radio itself can stall**: BlueZ says `Discovering: yes` while the controller delivers no event
+(`hciconfig hci0`, `events:` stands still), and a new scan hears nothing or is refused with
+`org.bluez.Error.InProgress`. Only a new `bluetoothd` brings it back. So when a replaced scan is deaf or refused, the
+listener restarts `bluetooth.service` itself (`radio_stalled()`, `restart_radio()`; passwordless sudo), once until
+the lock is heard again, as the occurrence `Bluetooth radio stalled (…); restarting bluetoothd`. A silence or a
+refused scan that outlives that restart is the error, and a dead lock battery shows up there. The scale's listener
+registers itself again with the new `bluetoothd`. What stalls the controller is not known.
 
 `door_report(source, lock, door, …)` is the ONE writer of `door_events`, for every source: `ble` (the
 listeners), `command` (the hub's `POST /api/door`, the watch's toggle), `webhook` and `backstop` (the

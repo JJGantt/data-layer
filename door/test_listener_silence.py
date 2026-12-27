@@ -94,12 +94,13 @@ class Listen(unittest.TestCase):
         """One listen() per scanner, sharing `last` as main() does; each ends by asking for a restart, except
         the last, which is cut off. Returns the last scan's beats, as their `info`."""
         now = time.monotonic()
-        self.last = {"key": None, "heard": now, "any": now, "lost": None, "restarted": False}
+        self.last = {"key": None, "heard": now, "any": now, "lost": None, "restarted": False, "radio": None}
         beat = mock.Mock()
 
         async def go():
             with mock.patch.object(listener, "SILENT_S", 0.3), mock.patch.object(listener, "BEAT_S", 0.06), \
                     mock.patch.object(listener, "report", report or mock.Mock(return_value=[])), \
+                    mock.patch.object(listener, "BLUEZ", False), \
                     mock.patch.object(listener.ops, "beat", beat):
                 for i, s in enumerate(scanners):
                     beat.reset_mock()
@@ -185,6 +186,78 @@ class Listen(unittest.TestCase):
         self.assertIsNone(beats[-1])
         self.assertIsNone(self.last["lost"])
         self.assertTrue(any("heard again" in o for o in logs.output))
+
+
+class Refuses(FakeScanner):
+    """A scan the radio will not start."""
+    async def __aenter__(self):
+        raise RuntimeError("[org.bluez.Error.InProgress] Operation already in progress")
+
+    async def __aexit__(self, *_):
+        return False
+
+
+class StalledRadio(unittest.TestCase):
+    """The Pi's radio goes silent under a running scan; only a new bluetoothd brings it back."""
+    def run_radio(self, before, after, bluez=True, command=("true",), seconds=1.5):
+        """scan_forever() over `before` scans in turn, then `after` ones once bluetoothd has been restarted.
+        Returns the log records and how often it was restarted."""
+        now = time.monotonic()
+        last = {"key": None, "heard": now, "any": now, "lost": None, "restarted": False, "radio": None}
+        scans = itertools.chain(before, itertools.repeat(before[-1]))
+        restarts = []
+        real = listener.restart_radio
+
+        async def restart():
+            restarts.append(1)
+            await real()
+
+        def make(cb, **kw):
+            return (after if restarts else next(scans))(cb, **kw)
+
+        async def go():
+            with mock.patch.multiple(listener, SILENT_S=0.3, BEAT_S=0.06, RADIO_SETTLE_S=0, BLUEZ=bluez,
+                                     RADIO_RESTART=command, restart_radio=restart, BleakScanner=make,
+                                     report=mock.Mock(return_value=[])), mock.patch.object(listener.ops, "beat"):
+                try:
+                    await asyncio.wait_for(listener.scan_forever(asyncio.Queue(), last), seconds)
+                except asyncio.TimeoutError:
+                    pass
+        with self.assertLogs("door", "INFO") as logs:
+            asyncio.run(go())
+        return logs.records, len(restarts)
+
+    def levels(self, records):
+        return [r.levelname for r in records if r.levelname != "INFO"]
+
+    def test_a_deaf_radio_is_restarted_and_hearing_the_lock_again_is_no_error(self):
+        records, restarts = self.run_radio([scanner()], scanner(LOCK))
+        self.assertEqual((self.levels(records), restarts), (["WARNING"], 1))
+        self.assertTrue(any("heard again after bluetoothd" in r.getMessage() for r in records))
+
+    def test_a_radio_that_refuses_the_replacing_scan_is_restarted_at_once(self):
+        records, restarts = self.run_radio([scanner(), Refuses], scanner(LOCK))
+        self.assertEqual((self.levels(records), restarts), (["WARNING"], 1))
+
+    def test_still_deaf_after_the_restart_is_one_error_and_no_second_restart(self):
+        records, restarts = self.run_radio([scanner()], scanner())
+        self.assertEqual((self.levels(records), restarts), (["WARNING", "ERROR"], 1))
+
+    def test_scans_still_refused_after_the_restart_are_an_error(self):
+        records, restarts = self.run_radio([scanner(), Refuses], Refuses)
+        self.assertEqual((self.levels(records), restarts), (["WARNING", "ERROR"], 1))
+
+    def test_a_restart_that_fails_is_an_error(self):
+        records, _ = self.run_radio([scanner()], scanner(LOCK), command=("false",))
+        self.assertEqual(self.levels(records), ["WARNING", "ERROR"])
+
+    def test_a_scan_that_cannot_start_with_no_silence_before_it_is_an_error_not_a_restart(self):
+        records, restarts = self.run_radio([Refuses], Refuses, seconds=0.3)
+        self.assertEqual((self.levels(records), restarts), (["ERROR"], 0))
+
+    def test_the_mac_never_restarts_a_radio(self):
+        records, restarts = self.run_radio([scanner()], scanner(), bluez=False)
+        self.assertEqual((self.levels(records), restarts), (["ERROR"], 0))
 
 
 if __name__ == "__main__":

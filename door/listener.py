@@ -34,6 +34,10 @@ MACHINE = os.environ.get("OPS_MACHINE") or ("mac" if os.uname().sysname == "Darw
 # battery, or this machine's Bluetooth is not working.
 SILENT_S = 300
 BEAT_S = 60
+BLUEZ = sys.platform == "linux"
+RADIO_RESTART = ("sudo", "-n", "systemctl", "restart", "bluetooth")
+RADIO_RESTART_S = 30   # the restart takes under a second; a stuck one must not hold the listener
+RADIO_SETTLE_S = 3     # before the first scan on the new bluetoothd
 SLEPT_S = 2   # more sleep than this between two looks is a sleep; less is clock adjustment
 
 log = logging.getLogger("door")
@@ -110,8 +114,37 @@ def silence(gap, scan_age, others_gap, awake):
     return "deaf", restart
 
 
+def radio_stalled(last, why):
+    """Whether a silent scan is to be answered by restarting bluetoothd: on BlueZ, once until the lock is heard
+    again. The Pi's controller can stop delivering anything while BlueZ still says it is discovering, and then no
+    new scan helps. Only a silence that outlives that restart is reported as an error."""
+    if not BLUEZ or last["radio"]:
+        return False
+    last["radio"] = "stalled"
+    log.warning("Bluetooth radio stalled (%s); restarting bluetoothd", why)
+    return True
+
+
+async def restart_radio():
+    """Restart bluetoothd, with no scan of ours open. A failure is an error; the next scan is tried regardless."""
+    try:
+        p = await asyncio.create_subprocess_exec(*RADIO_RESTART, stdout=asyncio.subprocess.DEVNULL,
+                                                 stderr=asyncio.subprocess.PIPE)
+        try:
+            _, err = await asyncio.wait_for(p.communicate(), RADIO_RESTART_S)
+        except asyncio.TimeoutError:
+            p.kill()
+            raise RuntimeError(f"no answer in {RADIO_RESTART_S}s") from None
+        if p.returncode:
+            raise RuntimeError(err.decode(errors="replace").strip() or f"exit {p.returncode}")
+    except Exception as e:
+        log.error("could not restart bluetoothd: %s", e)
+        return
+    await asyncio.sleep(RADIO_SETTLE_S)
+
+
 async def listen(q, last):
-    """Scan until the scanner fails; adverts go on `q`. Returns only by raising."""
+    """Scan until the scanner fails (raises) or the scan is to be replaced (returns); adverts go on `q`."""
     def cb(device, adv):
         last["any"] = time.monotonic()
         m = adv.manufacturer_data.get(2409)
@@ -142,6 +175,8 @@ async def listen(q, last):
             asleep = slept()
             gap = now - last["heard"]
             state, restart = silence(gap, now - started, now - last["any"], now - awake_since)
+            if state == "deaf" and radio_stalled(last, f"no advertisement from the front door lock for {int(gap)}s"):
+                return
             if state == "unknown":
                 state = last["lost"]   # what the scan before this one found, until this one is judged
             elif state != last["lost"]:
@@ -152,10 +187,12 @@ async def listen(q, last):
                 else:
                     log.info("front door lock heard again")
                 last["lost"] = state
+            elif state is None and last["radio"]:
+                log.info("front door lock heard again after bluetoothd was restarted")
             elif state is None and last["restarted"]:
                 log.warning("front door lock heard again only after the Bluetooth scan was restarted")
             if state is None:
-                last["restarted"] = False
+                last["restarted"], last["radio"] = False, None
             # The beat says this listener works. The hub offers door commands to a beating listener unless
             # the beat says it is out of range (status-hub lib/doorcmd.js listenerReady).
             if gap <= SILENT_S:
@@ -181,15 +218,7 @@ async def listen(q, last):
                 last["key"] = None  # retry on the next advert
 
 
-async def main():
-    load_env()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    ops.install(machine=MACHINE, service="door-listener")
-    q: asyncio.Queue = asyncio.Queue()
-    last = {"key": None, "heard": time.monotonic(), "any": time.monotonic(), "lost": None, "restarted": False}
-    # Bluetooth lock / unlock commands from the hub, sharing this scanner's view of the lock.
-    commander = asyncio.create_task(Commander(MACHINE, last).run())
-    commander.add_done_callback(lambda t: t.cancelled() or (t.exception() and log.error("door commander stopped: %s", t.exception())))
+async def scan_forever(q, last):
     # Bluetooth off, or not granted to this process ("Bluetooth device is turned off" is also what
     # CoreBluetooth answers when the grant is missing): reported once per outage, retried with backoff
     # up to ten minutes, never a crash loop.
@@ -199,6 +228,11 @@ async def main():
         try:
             await listen(q, last)
         except Exception as e:
+            # A stalled radio can refuse the scan that replaces a silent one, or fail to close the silent one.
+            if last["radio"] == "stalled" or (last["restarted"] and radio_stalled(last, f"a new scan failed: {e}")):
+                await restart_radio()
+                last["radio"] = "restarted"
+                continue
             if time.monotonic() - started > 120:
                 delay, down_reported = 5, False   # it ran; this is a new outage
             if not down_reported:
@@ -208,6 +242,22 @@ async def main():
                 log.info("Bluetooth still unavailable (%s); next try in %ds", e, delay)
             await asyncio.sleep(delay)
             delay = min(delay * 2, 600)
+        else:
+            if last["radio"] == "stalled":
+                await restart_radio()
+                last["radio"] = "restarted"
+
+
+async def main():
+    load_env()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    ops.install(machine=MACHINE, service="door-listener")
+    q: asyncio.Queue = asyncio.Queue()
+    last = {"key": None, "heard": time.monotonic(), "any": time.monotonic(), "lost": None, "restarted": False, "radio": None}
+    # Bluetooth lock / unlock commands from the hub, sharing this scanner's view of the lock.
+    commander = asyncio.create_task(Commander(MACHINE, last).run())
+    commander.add_done_callback(lambda t: t.cancelled() or (t.exception() and log.error("door commander stopped: %s", t.exception())))
+    await scan_forever(q, last)
 
 
 if __name__ == "__main__":
