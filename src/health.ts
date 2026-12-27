@@ -58,7 +58,6 @@ export async function removeWeight(id: number): Promise<WeightEntry | null> {
  * taken, which is what tells a morning weigh-in from an evening one.
  */
 export async function updateWeight(id: number, patch: { weight_lbs?: number; date?: string }): Promise<WeightEntry | null> {
-  const sb = getClient();
   const upd: Record<string, unknown> = {};
   if (patch.weight_lbs !== undefined) {
     if (!Number.isFinite(patch.weight_lbs) || patch.weight_lbs <= 0) throw new ValidationError('weight_lbs must be a positive number');
@@ -66,7 +65,7 @@ export async function updateWeight(id: number, patch: { weight_lbs?: number; dat
   }
   if (patch.date !== undefined) upd.date = weighDay(patch.date);
   if (!Object.keys(upd).length) throw new ValidationError('nothing to change — pass weight_lbs, date, or both');
-  const { data } = await sb.from('weight_log').update(upd).eq('id', id).select().maybeSingle();
+  const { data } = await getClient().from('weight_log').update(upd).eq('id', id).select().maybeSingle();
   return (data ?? null) as WeightEntry | null;
 }
 
