@@ -8,9 +8,10 @@
 // the WEB player response return an empty body and the web transcript endpoint answers
 // FAILED_PRECONDITION, because both want a token only a real browser's player mints, while the
 // ANDROID client's caption URLs answer with the timed text, auto-generated tracks included.
-// YouTube refuses the player API to datacenter addresses (Fly's) with LOGIN_REQUIRED "confirm you're
-// not a bot", for every client, while the home connection (Pi, Mac) is answered: that refusal throws
-// BotBlocked, and homeRequests.transcript sends the request home on it.
+// YouTube refuses datacenter addresses (Fly's) with LOGIN_REQUIRED "confirm you're not a bot": the
+// player API for every client, and the watch page's player data (`video`) for some videos and not
+// others. The home connection (Pi, Mac) is answered. That refusal throws BotBlocked, and
+// homeRequests.transcript / homeRequests.video send the request home on it.
 // Comments (`comments`) come from the `next` endpoint the watch page itself calls as it scrolls; the
 // Data API's commentThreads would need the force-ssl OAuth scope, which the account grant lacks.
 import { find, items, render, txt } from './ytParse.js';
@@ -64,7 +65,12 @@ export async function video(id: string): Promise<string> {
   const html = await page(`https://www.youtube.com/watch?v=${v}&hl=en`);
   const player = embedded(html, 'ytInitialPlayerResponse');
   const d = player?.videoDetails;
-  if (!d) return `YouTube returned no details for ${v} (${player?.playabilityStatus?.status || 'no player data'}).`;
+  if (!d) {
+    if (!player) throw new Error(`YouTube's page for ${v} held no player data`);
+    const refusal = `YouTube returned no details for ${v}: ${why(player)}`;
+    if (botChecked(player)) throw new BotBlocked(refusal);
+    return refusal;
+  }
   const micro = player.microformat?.playerMicroformatRenderer || {};
   const chapters = [...find(embedded(html, 'ytInitialData'), 'chapterRenderer')]
     .map((c: any) => `${clock(Math.round(c.timeRangeStartMillis / 1000))} ${txt(c.title)}`);
@@ -101,6 +107,9 @@ export async function channel(channel: string, limit?: number): Promise<string> 
 /** YouTube's bot check refusing this machine's address, not the video: another address may be answered. */
 export class BotBlocked extends Error {}
 
+const botChecked = (player: any) => player.playabilityStatus?.status === 'LOGIN_REQUIRED' && /bot/i.test(player.playabilityStatus.reason || '');
+const why = (player: any) => `${player.playabilityStatus?.status} ${player.playabilityStatus?.reason || ''}`.trim();
+
 const ANDROID = { clientName: 'ANDROID', clientVersion: '20.10.38', androidSdkVersion: 34, hl: 'en' };
 
 const unescape = (s: string) => s.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
@@ -136,10 +145,9 @@ export async function transcript(id: string, lang = 'en', query?: string): Promi
   });
   if (!r.ok) throw new Error(`YouTube player API answered ${r.status} for ${v}`);
   const player: any = await r.json();
-  const status = player.playabilityStatus?.status;
-  const refusal = `YouTube will not play ${v} to the Android client: ${status} ${player.playabilityStatus?.reason || ''}`.trim();
-  if (status === 'LOGIN_REQUIRED' && /bot/i.test(player.playabilityStatus?.reason || '')) throw new BotBlocked(refusal);
-  if (status !== 'OK') throw new Error(refusal);
+  const refusal = `YouTube will not play ${v} to the Android client: ${why(player)}`;
+  if (botChecked(player)) throw new BotBlocked(refusal);
+  if (player.playabilityStatus?.status !== 'OK') throw new Error(refusal);
   const tracks: any[] = player.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
   if (!tracks.length) return `${v} has no captions, manual or auto-generated.`;
   const want = lang.toLowerCase();

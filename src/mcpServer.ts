@@ -782,7 +782,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
     if (name === 'get_sessions') {
       const rows = await desk.numberSessions(await desk.listSessions());
-      return text(desk.formatSessions(rows, await desk.turnSummaries(rows)));
+      return text(desk.formatSessions(rows, await desk.turnSummaries(desk.listedSessions(rows))));
     }
     if (name === 'bedroom_tv') {
       const op = String(a.op || '') as bedroomTv.Op;
@@ -861,7 +861,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const op = String(a.op || '');
       const limit = a.limit ? Number(a.limit) : undefined;
       if (op === 'search') return text(await youtube.search(String(a.query || ''), limit));
-      if (op === 'video') return text(await youtube.video(String(a.id || '')));
+      if (op === 'video') return text(await homeRequests.video(String(a.id || '')));
       if (op === 'related') return text(await youtube.related(String(a.id || ''), limit));
       if (op === 'channel') return text(await youtube.channel(String(a.id || ''), limit));
       if (op === 'transcript') return text(await homeRequests.transcript(String(a.id || ''), a.lang ? String(a.lang) : undefined, a.query ? String(a.query) : undefined));

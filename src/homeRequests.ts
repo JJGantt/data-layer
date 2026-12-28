@@ -1,5 +1,5 @@
 // Requests only a machine at home can answer (migration 00138): the owner's YouTube account, a
-// video's transcript when YouTube's bot check refuses the asking machine (Fly), the Roomba, the thermostat, the HomePods and edits to their queue (musicQueueEdit.ts), and
+// video's details or transcript when YouTube's bot check refuses the asking machine (Fly), the Roomba, the thermostat, the HomePods and edits to their queue (musicQueueEdit.ts), and
 // the image model behind the hub's /image-edit page (imageEdit.ts). `ask` is the caller's side, from any
 // machine; `start` is the answering side: data-http on the Pi (HOME_AGENT=1), and the Mac's home agent
 // (homeAgent.ts) as the fallback, which claims only what the Pi has not. Realtime both ways, like tv_commands.
@@ -69,17 +69,22 @@ export async function ask(kind: string, args: Record<string, unknown>, timeoutMs
 
 const NOT_CLAIMED = 'not claimed';
 
-/** A video's transcript, read here, or at home when YouTube's bot check refuses this machine's address
- *  (Fly's always is). Trying here first keeps Fly answering if YouTube lets it through again. */
-export async function transcript(id: string, lang?: string, query?: string,
-  deps = { local: youtube.transcript, home: ask }): Promise<string> {
-  try { return await deps.local(id, lang, query); }
+/** A YouTube read tried here, then asked of the home machines when YouTube's bot check refuses this
+ *  machine's address (Fly's). Trying here first keeps Fly answering whatever YouTube lets through. */
+async function orHome(local: () => Promise<string>, kind: string, args: Record<string, unknown>, home: typeof ask): Promise<string> {
+  try { return await local(); }
   catch (e: any) {
     if (!(e instanceof youtube.BotBlocked)) throw e;
     console.log(`[youtube] ${e.message}; asking the home machines`);
-    return deps.home('youtube_transcript', { id, lang, query });
+    return home(kind, args);
   }
 }
+
+export const transcript = (id: string, lang?: string, query?: string, deps = { local: youtube.transcript, home: ask }): Promise<string> =>
+  orHome(() => deps.local(id, lang, query), 'youtube_transcript', { id, lang, query }, deps.home);
+
+export const video = (id: string, deps = { local: youtube.video, home: ask }): Promise<string> =>
+  orHome(() => deps.local(id), 'youtube_video', { id }, deps.home);
 
 /** One request and its answer: the stored result and who answered it, or a string for an answer that
  *  is final as it stands (nothing answered in time, the insert failed). With `claimWithinMs`, a row no
@@ -205,6 +210,8 @@ async function answer(row: any, mac = false): Promise<void> {
     } else if (row.kind === 'youtube_transcript') {
       const a = row.args || {};
       result = { ok: true, text: await youtube.transcript(String(a.id || ''), a.lang ? String(a.lang) : undefined, a.query ? String(a.query) : undefined) };
+    } else if (row.kind === 'youtube_video') {
+      result = { ok: true, text: await youtube.video(String(row.args?.id || '')) };
     } else if (row.kind === 'roomba') {
       if (!roomba.OPS.includes(op as roomba.Op)) throw new Error(`unknown op ${op}`);
       result = { ok: true, text: await roomba.roomba(op as roomba.Op, row.args || {}) };
