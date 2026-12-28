@@ -1,4 +1,4 @@
-// Which exercise a watch set is logged as (migration 00408): the one armed when the set happened,
+// Which exercise a watch set is logged as (migrations 00408, 00418): the one armed when the set happened,
 // however long its report took to arrive.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -40,6 +40,39 @@ describe('a watch set is logged as what was armed when it happened', () => {
     for (const min of [55, 47, 39]) assert.ok(await w.logged(await w.report(10, min)), `the set ${min} minutes ago`);
     // Twenty minutes after the last one: the arming had lapsed by then.
     assert.equal(await w.logged(await w.report(10, 19)), null);
+  }));
+
+  test('sets kept offline are all logged whichever order they arrive in', () => world(async (w) => {
+    await w.arm('Late Press', 80, 60);
+    const ids = [];
+    for (const min of [31, 39, 47]) ids.push(await w.report(10, min));   // newest first; each needs the one before it
+    const lapsed = await w.report(6, 10);
+    for (const id of ids) assert.equal(await w.logged(id), null);
+    ids.push(await w.report(10, 55));   // the first one reaches the arming, and lets the rest in
+    for (const id of ids) assert.equal((await w.logged(id)).exercise, 'Late Press');
+    assert.equal(await w.logged(lapsed), null, 'twenty minutes after the last set is still too late');
+    const n = (await w.c.query("select count(*)::int n from sets where exercise = 'Late Press'")).rows[0].n;
+    assert.equal(n, 4, 'each logged once');
+  }));
+
+  test('a waiting set is not logged as another exercise, nor one removed while it waited', () => world(async (w) => {
+    await w.arm('Late Press', 80, 60);
+    await w.arm('Late Row', 100, 30);
+    const press = await w.report(8, 40), gone = await w.report(9, 39);
+    await w.c.query('update workset_reports set deleted = true where id = $1', [gone]);
+    assert.equal((await w.logged(await w.report(12, 25))).exercise, 'Late Row');
+    assert.equal(await w.logged(press), null);
+    await w.report(8, 55); await w.report(8, 47);
+    assert.equal((await w.logged(press)).exercise, 'Late Press');
+    assert.equal(await w.logged(gone), null);
+  }));
+
+  test('a logged set he deletes is not logged again by the next report', () => world(async (w) => {
+    await w.arm('Late Press', 80, 9);
+    const id = await w.report(8, 7);
+    await w.c.query('delete from sets where id = (select set_id from workset_reports where id = $1)', [id]);
+    assert.ok(await w.logged(await w.report(8, 3)));
+    assert.equal(await w.logged(id), null);
   }));
 
   test('a set from before another exercise was armed is logged as its own', () => world(async (w) => {

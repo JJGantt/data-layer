@@ -183,7 +183,8 @@ from the last two hours; a capture never overwrites.
 **A report is logged as whatever was armed when the set happened**, not when the report arrived, because the
 watch keeps reports until it has a connection (00408). `set_watcher` is the one row that is written; a trigger
 keeps each arming, with the time it covered, in `set_watcher_armings`, and `workset_report_to_set()` looks the
-set's own time up there.
+set's own time up there. The reports it kept arrive in no order, and an arming lapses ten minutes after its newest set, so one
+still out of reach is marked `waiting` and logged when the set before it is (00418).
 
 - **Failures reach the ops responder through it.** The app posts its failure lines to `POST log`
   (`ops.mjs` decides which are failures and forwards them as `client/workset`, as occurrences when
