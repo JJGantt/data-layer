@@ -12,16 +12,6 @@
   freeze comes back with a reading that shows memory short.
 
 - **Pruning old uploaded files** (transcripts and shared pictures grow about 2 GB a week): Jared is still deciding. Delete nothing until he has.
-- **Redeploy `jared-desk-fly` once it holds no session.** Sessions hosted there start their own copy of
-  this server from the image, which predates `start_session` taking `machine: 'fly'` (c015a2c) and the
-  2026-12-27 audit fixes. `voice-pipeline/fly-desk/deploy.sh`, only while `get_sessions` shows nothing
-  on Fly: a deploy restarts the machine and cuts off whatever runs there. It also ships voice-pipeline
-  234912e, which ends the false `launching on Fly despite a shortage` reports; after the deploy, make
-  those errors again: `~/repos/health/responder/bin/ops unwatch "fly|fly-desk|[pi-desk] launching on Fly despite a shortage: NMB free, need NMB (N for it, N for N running to reach their budgets, N reserve)"`.
-  Do the same for the four resume watches, the same line with `launching` replaced by `resuming <name>`, for
-  `hub-claude-config-myNqqN`, `hub-gmail-watcher-myNfqb`, `hub-litter-robot-myNkgb` and `hub-nutrition-track-myNuN`.
-  Then delete this item.
-
 - **Two watch fixes are in the repo and not live.** Both need Jared's approval to go to production.
   - Migration 00418: sets a watch kept offline are logged whatever order they arrive in. Its tests pass in CI
     (`test/db/workset-late.test.mjs`). Until it is applied, a set whose report lands before the earlier one it depends on
