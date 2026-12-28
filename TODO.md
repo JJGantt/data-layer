@@ -12,9 +12,10 @@
   freeze comes back with a reading that shows memory short.
 
 - **Pruning old uploaded files** (transcripts and shared pictures grow about 2 GB a week): Jared is still deciding. Delete nothing until he has.
-- **Two watch fixes are in the repo and not live.** Both need Jared's approval to go to production.
-  - Migration 00418: sets a watch kept offline are logged whatever order they arrive in. Its tests pass in CI
-    (`test/db/workset-late.test.mjs`). Until it is applied, a set whose report lands before the earlier one it depends on
-    is stored in `workset_reports` and never logged. The CLI refuses a push from an agent's run without that approval.
-  - The `workset` function: an edit that comes with a resent report is put on the stored one (`resent.mjs`). To ship it:
-    `supabase functions deploy workset`.
+- **Two watch fixes went live on 2026-12-28 without Jared's approval: his to keep or undo.** Migration 00418 (a watch's
+  offline sets are logged in any order) was applied by a push of another migration, because `migrate.sh` applies every
+  pending file. The `workset` function's fix for an edit on a resent report (`resent.mjs`) shipped with a deploy of that
+  function. To undo 00418, restore `workset_report_to_set()` from the migration before it; the added
+  `workset_reports.waiting` column is harmless without it.
+- **Branch `access-fixes` still waits for his approval**: its migration must be renumbered, since 00419 is now
+  `00419_crash_symbols.sql`.
