@@ -1060,6 +1060,27 @@ behind it.
 - Cost on the Pi: about 27 MB resident at start, idle between weigh-ins.
 - Tests: `scale/.venv/bin/python -I scale/test_bridge.py`.
 
+## The Nutri-Track mirror
+
+One account's food and sets in the nutrition-track app are copied here, one way: nutrition-track `server/lib/mirror.js`
+queues every row that changes and posts it, as `{changes: [{kind: 'entry' | 'set', id, row}]}` (`row` null for a
+deleted one, at most 200 a batch), to the `nutri-track` edge function (`supabase/functions/nutri-track`). That hands
+the batch to `nutri_track_apply()` (00416) and answers `{applied: [ids]}`; the app keeps what is not in it and sends
+it again.
+
+- A copied row carries `nutri-track:<the app's id>` in `external_id`, and the mirror writes only rows that have one, so
+  nothing logged any other way is changed. Nothing goes back: a copied row edited here is overwritten the next time it
+  changes in the app.
+- An exercise is matched to the catalog by its exact name, case aside; one the catalog lacks is added with the
+  categories and muscle map the app sent.
+- Access: the sender's token, in `X-Mirror-Token`, whose SHA-256 hex is in the function secret `NUTRI_TRACK_SHA256`.
+  It is set the way the Workset one is (`CLAUDE.md` § The Workset watch writes through the `workset` edge function).
+- A change that does not apply, and any thrown error, is reported to the ops responder as
+  `supabase/nutri-track-function`, with the `OPS_TOKEN` / `OPS_URLS` secrets the `workset` function uses.
+- Deploy: `supabase functions deploy nutri-track`. What is left before it is switched on is in nutrition-track
+  `docs/TODO.md`.
+- Tests: `test/nutri-track.test.mjs` (the function), `test/db/nutri-track.test.mjs` (the SQL).
+
 ## Migrations
 
 Numbered SQL in `supabase/migrations/`, applied with `./migrate.sh` from whichever machine wrote them

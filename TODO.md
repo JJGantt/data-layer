@@ -26,4 +26,3 @@
   - Only the MacBook makes the daily Supabase dump, so a day it is offline at 04:15 has none (2026-12-23).
   - The `workset` function answers a resent report with the row already stored and drops a `corrected_reps` or
     `deleted` that came with it. No pushed Workset build sends those with a report; fix it before one does.
-  - README has no section for the Nutri-Track mirror (00416, `supabase/functions/nutri-track`), which both point to.
