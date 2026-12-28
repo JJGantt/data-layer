@@ -138,8 +138,9 @@ Pi's Codex is signed in to a different ChatGPT account on the free plan, and the
 the hub withdraws it. To give it a second machine, sign Codex in to the Plus account on the Pi in the edit's own home
 (`~/.local/share/image-edit/codex-home`), leaving `~/.codex` as it is, and take `image_edit` out of `MAC_ONLY`. Codex
 runs in that home on the Mac too, with the login linked from `~/.codex`, and the home is emptied after every run. The
-edits draw on the same daily image allowance as non-local-frame's pictures and share nothing else with it: that repo's
-count of images made on this Mac does not see them.
+edits draw on the same plan allowance as non-local-frame's pictures and share nothing else with it: that repo's
+count of images made on this Mac does not see them. While that allowance is used up, and only then, the edit goes to
+OpenAI's API on his API credits (`viaApi`, key `~/.config/openai-api-key`).
 
 **The thermostat has a third answerer: the caller, through the meross cloud.** When a `thermostat` row
 is still unclaimed 8 s after it was written (past the Mac's 4 s), `ask` claims it itself as

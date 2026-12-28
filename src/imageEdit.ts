@@ -3,8 +3,9 @@
 // `home_requests` kind `image_edit` (homeRequests.ts), by the Mac only: its Codex is signed in to the ChatGPT Plus
 // account, and the Pi's is on a free one, whose Codex has no image tool.
 //
-// The model is reached through Codex's built-in image tool, on the ChatGPT plan, so an edit costs an image of
-// the plan's allowance and no money. Codex runs in a home of its own (HOME), never ~/.codex: it keeps every
+// The model is reached through Codex's built-in image tool, on the ChatGPT plan, so an edit costs part of the plan's
+// allowance and no money. When that allowance is used up, and only then, the edit goes to OpenAI's API instead, on
+// Jared's API credits (`viaApi`). Codex runs in a home of its own (HOME), never ~/.codex: it keeps every
 // image it makes several times over (a rollout, a generated_images folder, a sqlite history) and deletes none
 // of it, so this home is emptied after each run. The login is shared by symlink, since two copies of one
 // ChatGPT login break as soon as either refreshes its token.
@@ -160,13 +161,77 @@ export async function generate(bytes: Buffer, words: string, { home = HOME, code
   }
 }
 
+const API_URL = 'https://api.openai.com/v1/images/edits';
+const API_MODEL = 'gpt-image-2.6-sunburst';     // of OpenAI's two current ones, the one for precise edits
+const API_KEY_FILE = path.join(os.homedir(), '.config/openai-api-key');
+const API_MS = 4 * 60_000;
+const API_PIXELS = 1.5e6;                        // what Codex's answers come back with
+
+/** Width and height of a JPEG, from its frame header. */
+export function jpegSize(b: Buffer): [number, number] {
+  for (let i = 2; i + 9 < b.length && b[i] === 0xff;) {
+    const m = b[i + 1];
+    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return [b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)];
+    i += 2 + b.readUInt16BE(i + 2);
+  }
+  throw new Error('the picture is not a JPEG with a size');
+}
+
+/** The size asked of the API for a part of w x h: its shape, about API_PIXELS in all. The API takes edges in multiples of
+ *  16 and nothing longer than 3:1. */
+export function apiSize(w: number, h: number): string {
+  const by16 = (n: number) => Math.round(n / 16) * 16;
+  const ratio = Math.min(2.95, Math.max(1 / 2.95, w / h));
+  return `${by16(Math.sqrt(API_PIXELS * ratio))}x${by16(Math.sqrt(API_PIXELS / ratio))}`;
+}
+
+/** The same edit by OpenAI's API, paid from the API credits. */
+export async function viaApi(bytes: Buffer, words: string, { fetchImpl = fetch as typeof fetch, keyFile = API_KEY_FILE, timeoutMs = API_MS } = {}): Promise<Buffer> {
+  const key = fs.readFileSync(keyFile, 'utf8').trim();
+  const form = new FormData();
+  form.set('model', API_MODEL);
+  form.set('prompt', imagePrompt(words));
+  form.set('size', apiSize(...jpegSize(bytes)));
+  form.set('quality', 'high');
+  form.set('image', new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }), 'part.jpg');
+  const r = await fetchImpl(API_URL, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form, signal: AbortSignal.timeout(timeoutMs) });
+  const text = await r.text();
+  if (!r.ok) {
+    if (/credit_balance_exhausted|insufficient_quota/.test(text)) throw new NoEdit('limit', 'no API credits', null, { said: 'No API credits' });
+    if (text.includes('moderation_blocked')) throw new NoEdit('refused', 'the image model refused this edit', null, refusal(text));
+    throw new Error(`OpenAI's API answered ${r.status}: ${text.slice(0, 600)}`);
+  }
+  const answer = JSON.parse(text), made = answer.data?.[0]?.b64_json;
+  if (!made) throw new Error(`OpenAI's API answered without a picture: ${text.slice(0, 600)}`);
+  console.log(`[image_edit] made by the API, tokens in ${answer.usage?.input_tokens} out ${answer.usage?.output_tokens}`);
+  return Buffer.from(made, 'base64');
+}
+
+type Make = (bytes: Buffer, words: string) => Promise<Buffer>;
+
+/** An edit on the plan, or on the API credits while the plan's allowance is used up. Nothing else falls back: a refusal
+ *  would be refused again, and a broken Codex is reported rather than paid around. */
+export async function edit(bytes: Buffer, words: string, plan: Make = generate, api: Make = viaApi): Promise<Buffer> {
+  try { return await plan(bytes, words); }
+  catch (limit) {
+    if (!(limit instanceof NoEdit) || limit.code !== 'limit') throw limit;
+    try { return await api(bytes, words); }
+    catch (e: any) {
+      if (e instanceof NoEdit && e.code === 'refused') throw e;
+      // Out of credits is his to see on the page, beside when the plan is back; any other failure is a fault to report.
+      if (!(e instanceof NoEdit)) console.error(`[image_edit] the API fallback failed: ${e.message || e}`);
+      throw new NoEdit('limit', limit.message, limit.resetsAt, e instanceof NoEdit ? e.why : {});
+    }
+  }
+}
+
 // One run at a time: emptyHome would delete a second run's files from under it.
 let last: Promise<unknown> = Promise.resolve();
 
 const NAME = /^[0-9a-f-]{36}-in\.jpg$/;
 
 /** Answer one request: read the part from the bucket, edit it, store the result → its name there. */
-export function local(args: Record<string, unknown>, make: typeof generate = generate, sb: any = getClient()): Promise<string> {
+export function local(args: Record<string, unknown>, make: Make = edit, sb: any = getClient()): Promise<string> {
   const mine = last.then(async () => {
     const input = String(args.input || ''), words = String(args.prompt || '').trim();
     if (!NAME.test(input)) throw new ValidationError('no picture to edit');

@@ -107,3 +107,53 @@ test('a request reads its part, stores the edit beside it, and runs one at a tim
   await assert.rejects(ask(' '), ValidationError);
   assert.equal(await ask('c'), `${ID}-out.png`, 'a refused request does not block the next');
 });
+
+/** The start of a JPEG of w x h: an APP0 block, then the frame header. */
+const jpeg = (w, h) => Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 17, 8, h >> 8, h & 255, w >> 8, w & 255, 3, 0, 0, 0, 0]);
+const LIMIT = async () => { throw new ie.NoEdit('limit', 'image limit reached', 1000); };
+const keyFile = path.join(tmp(), 'key');
+fs.writeFileSync(keyFile, 'sk-test\n');
+const api = (status, body, seen = {}) => ({ keyFile, fetchImpl: async (url, init) => (Object.assign(seen, { url, init }), new Response(JSON.stringify(body), { status })) });
+
+test('the plan makes the edit while it can, and the API only once the plan is used up', async () => {
+  const paid = [];
+  const byApi = async (b, w) => { paid.push(w); return Buffer.from('API'); };
+  assert.equal(String(await ie.edit(jpeg(8, 8), 'a', async () => Buffer.from('PLAN'), byApi)), 'PLAN');
+  await assert.rejects(ie.edit(jpeg(8, 8), 'b', async () => { throw new ie.NoEdit('refused', 'no'); }, byApi), (e) => e.code === 'refused');
+  await assert.rejects(ie.edit(jpeg(8, 8), 'c', async () => { throw new Error('codex broke'); }, byApi), /codex broke/);
+  assert.deepEqual(paid, [], 'nothing was paid for');
+  assert.equal(String(await ie.edit(jpeg(8, 8), 'd', LIMIT, byApi)), 'API');
+  assert.deepEqual(paid, ['d']);
+});
+
+test('the API is sent the part, his words and a size of its shape, and its picture comes back', async () => {
+  const seen = {};
+  const out = await ie.viaApi(jpeg(1536, 1188), 'a red door', api(200, { data: [{ b64_json: Buffer.from('PIC').toString('base64') }] }, seen));
+  assert.equal(String(out), 'PIC');
+  const f = seen.init.body;
+  assert.equal(seen.init.headers.Authorization, 'Bearer sk-test');
+  assert.ok(f.get('prompt').startsWith('a red door\n\n'));
+  assert.deepEqual(Buffer.from(await f.get('image').arrayBuffer()), jpeg(1536, 1188));
+  assert.equal(f.get('size'), ie.apiSize(1536, 1188));
+});
+
+test('every shape of part gets a size the API takes', () => {
+  for (const [w, h] of [[1536, 1188], [1536, 530], [530, 1536], [1536, 1536], [1536, 400]]) {
+    const [a, b] = ie.apiSize(w, h).split('x').map(Number);
+    assert.ok(a % 16 === 0 && b % 16 === 0 && a / b <= 3 && b / a <= 3 && a * b >= 655360 && a * b <= 8294400, `${w}x${h} -> ${a}x${b}`);
+    if (w / h < 2.95 && h / w < 2.95) assert.ok(Math.abs(a / b / (w / h) - 1) < 0.025, `${w}x${h} -> ${a}x${b}`);
+  }
+});
+
+test('with the plan used up, no credits and a broken API both leave the limit and its time; a refusal is a refusal', async (t) => {
+  const said = t.mock.method(console, 'error', () => {});
+  const run = (status, body) => ie.edit(jpeg(800, 800), 'x', LIMIT, (b, w) => ie.viaApi(b, w, api(status, body)));
+  await assert.rejects(run(429, { error: { type: 'insufficient_quota', code: 'credit_balance_exhausted' } }),
+    (e) => e.code === 'limit' && e.resetsAt === 1000 && e.why.said === 'No API credits');
+  assert.equal(said.mock.callCount(), 0, 'shown on the page, so not a fault');
+  await assert.rejects(run(400, { error: { message: 'Your request was rejected by the safety system.', code: 'moderation_blocked', moderation_details: { moderation_stage: 'input', categories: ['other'] } } }),
+    (e) => e.code === 'refused' && e.why.stage === 'input' && e.why.categories[0] === 'other');
+  assert.equal(said.mock.callCount(), 0);
+  await assert.rejects(run(500, { error: { message: 'oops' } }), (e) => e.code === 'limit' && e.resetsAt === 1000 && !e.why.said);
+  assert.match(said.mock.calls[0].arguments[0], /API fallback failed.*500.*oops/);
+});
