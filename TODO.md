@@ -22,5 +22,12 @@
   `hub-claude-config-myNqqN`, `hub-gmail-watcher-myNfqb`, `hub-litter-robot-myNkgb` and `hub-nutrition-track-myNuN`.
   Then delete this item.
 
+- **Two watch fixes are in the repo and not live.** Both need Jared's approval to go to production.
+  - Migration 00418: sets a watch kept offline are logged whatever order they arrive in. Its tests pass in CI
+    (`test/db/workset-late.test.mjs`). Until it is applied, a set whose report lands before the earlier one it depends on
+    is stored in `workset_reports` and never logged. The CLI refuses a push from an agent's run without that approval.
+  - The `workset` function: an edit that comes with a resent report is put on the stored one (`resent.mjs`). To ship it:
+    `supabase functions deploy workset`.
+
 - **Failures and tests still missing.**
   - Only the MacBook makes the daily Supabase dump, so a day it is offline at 04:15 has none (2026-12-23).
