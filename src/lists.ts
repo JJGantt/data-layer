@@ -1,3 +1,4 @@
+import { allRows } from './paging.js';
 import { strictClient as getClient } from './client.js';
 import { now, toEastern, uuid, ValidationError } from './helpers.js';
 import { hubBase } from './images.js';
@@ -180,8 +181,7 @@ export async function createList(
     default_priority: clampPriority(opts.default_priority ?? 0), created: now(),
     parent_id: parent?.id ?? null,
   };
-  const { data, error } = await getClient().from('lists').insert(row).select().single();
-  if (error) throw new ValidationError(error.message);
+  const { data } = await getClient().from('lists').insert(row).select().single();
   return data as List;
 }
 
@@ -193,10 +193,15 @@ export async function createList(
 export async function setListParent(listId: string, parentId: string | null): Promise<List> {
   const list = await requireList(listId);
   const parent = parentId ? await requireList(parentId) : null;
-  const { data, error } = await getClient().from('lists')
-    .update({ parent_id: parent?.id ?? null }).eq('id', list.id).select().single();
-  if (error) throw new ValidationError(error.message);
-  return data as List;
+  try {
+    const { data } = await getClient().from('lists')
+      .update({ parent_id: parent?.id ?? null }).eq('id', list.id).select().single();
+    return data as List;
+  } catch (e: any) {
+    // The trigger's own refusal (a plpgsql raise) says what is wrong with the move; anything else is a failure.
+    if (e?.code === 'P0001') throw new ValidationError(e.message);
+    throw e;
+  }
 }
 
 /** A list's chain of ancestors, outermost first: ['Household needs'] for Tech inside it. */
@@ -264,18 +269,18 @@ export async function setListEmoji(listId: string, emoji: string | null): Promis
 }
 
 export async function listItems(listId: string): Promise<ListItem[]> {
-  const { data } = await getClient().from('list_items').select('*')
-    .eq('list_id', listId).eq('deleted', false).is('completed_at', null).order('created');
-  return (data ?? []) as ListItem[];
+  return allRows<ListItem>((from, to) => getClient().from('list_items').select('*')
+    .eq('list_id', listId).eq('deleted', false).is('completed_at', null).order('created').order('id').range(from, to));
 }
 
 /** What has been DONE, newest first. The calendar draws these; nothing else does. */
 export async function completedItems(sinceDate?: string): Promise<ListItem[]> {
-  let q = getClient().from('list_items').select('*')
-    .eq('deleted', false).not('completed_at', 'is', null);
-  if (sinceDate) q = q.gte('completed_at', sinceDate);
-  const { data } = await q.order('completed_at', { ascending: false });
-  return (data ?? []) as ListItem[];
+  return allRows<ListItem>((from, to) => {
+    let q = getClient().from('list_items').select('*')
+      .eq('deleted', false).not('completed_at', 'is', null);
+    if (sinceDate) q = q.gte('completed_at', sinceDate);
+    return q.order('completed_at', { ascending: false }).order('id').range(from, to);
+  });
 }
 
 /**
@@ -289,9 +294,8 @@ export async function completedItems(sinceDate?: string): Promise<ListItem[]> {
  * items are never bounded away — they are the ones that need attention.
  */
 export async function dueItems(withinDays?: number): Promise<ListItem[]> {
-  const { data } = await getClient().from('list_items').select('*')
-    .eq('deleted', false).is('completed_at', null).not('due', 'is', null).order('scheduled_at');
-  const all = (data ?? []) as ListItem[];
+  const all = await allRows<ListItem>((from, to) => getClient().from('list_items').select('*')
+    .eq('deleted', false).is('completed_at', null).not('due', 'is', null).order('scheduled_at').order('id').range(from, to));
   if (withinDays == null) return all;
   const cutoff = new Date(now().slice(0, 10) + 'T00:00:00');
   cutoff.setDate(cutoff.getDate() + withinDays + 1);
@@ -700,8 +704,7 @@ export async function removeSeries(seriesId: string): Promise<ListItem[]> {
  */
 export async function removeList(listId: string): Promise<List> {
   const list = await requireList(listId);
-  const moved = await getClient().from('lists').update({ parent_id: list.parent_id ?? null }).eq('parent_id', list.id);
-  if (moved.error) throw new ValidationError(moved.error.message);
+  await getClient().from('lists').update({ parent_id: list.parent_id ?? null }).eq('parent_id', list.id);
   await getClient().from('list_items').delete().eq('list_id', list.id);
   await getClient().from('lists').delete().eq('id', list.id);
   return list;

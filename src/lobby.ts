@@ -74,8 +74,10 @@ async function answer(race: any): Promise<void> {
   }
   try {
     await new Promise((r) => setTimeout(r, EMAIL_WAIT_MS));
-    if (await emailSent(race.id)) return event(race.id, { ok: false, skipped: true, error: 'the email went' });
-    console.error(`[lobby] ${race.id}: the hub's email was not sent within ${EMAIL_WAIT_MS / 1000}s; sending the iMessage instead`);
+    // Not knowing whether the email went counts as not: two messages open the door, none does not.
+    const went = await emailSent(race.id).catch((e: any) => { console.error(`[lobby] ${race.id}: ${e.message}; sending the iMessage`); return null; });
+    if (went) return event(race.id, { ok: false, skipped: true, error: 'the email went' });
+    if (went === false) console.error(`[lobby] ${race.id}: the hub's email was not sent within ${EMAIL_WAIT_MS / 1000}s; sending the iMessage instead`);
     const to = await setting('lobby_imessage_to');
     if (!to) {
       console.log(`[lobby] ${race.id} imessage skipped: app_settings.lobby_imessage_to not set`);

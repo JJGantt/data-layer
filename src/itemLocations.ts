@@ -4,6 +4,7 @@
 // is small enough for the model to read and pick the exact name, so a near miss is visible instead of
 // silently matched.
 
+import { allRows } from './paging.js';
 import { createHash } from 'node:crypto';
 import { strictClient as getClient } from './client.js';
 import { now, ValidationError } from './helpers.js';
@@ -22,10 +23,8 @@ export function rosterToken(rows: ItemLocation[]): string {
 }
 
 export async function all(): Promise<ItemLocation[]> {
-  const { data, error } = await getClient().from('item_locations')
-    .select('item,location,updated_at').order('item');
-  if (error) throw new Error(error.message);
-  return (data || []) as ItemLocation[];
+  return allRows<ItemLocation>((from, to) => getClient().from('item_locations')
+    .select('item,location,updated_at').order('item').range(from, to));
 }
 
 /** Set an item's location; returns the row and what it was before (null for a new item). */

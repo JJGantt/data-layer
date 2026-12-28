@@ -4,6 +4,7 @@
 // needs — no browsing, no clicking. Amazon has no working equivalent (its documented
 // /gp/aws/cart/add.html adds nothing), so an Amazon row saves the search but not the session.
 
+import { allRows } from './paging.js';
 import { strictClient as getClient } from './client.js';
 import { now, ValidationError } from './helpers.js';
 
@@ -13,13 +14,11 @@ export type ShoppingItem = {
 };
 
 export async function listItems(retailer?: string): Promise<ShoppingItem[]> {
-  let q = getClient().from('shopping_items')
-    .select('retailer,item_id,name,default_qty,category')
-    .order('retailer').order('category').order('name');
-  if (retailer) q = q.eq('retailer', retailer);
-  const { data, error } = await q;
-  if (error) throw new Error(error.message);
-  return (data || []) as ShoppingItem[];
+  return allRows<ShoppingItem>((from, to) => {
+    let q = getClient().from('shopping_items').select('retailer,item_id,name,default_qty,category');
+    if (retailer) q = q.eq('retailer', retailer);
+    return q.order('retailer').order('category').order('name').order('id').range(from, to);
+  });
 }
 
 export function formatItems(items: ShoppingItem[]): string {

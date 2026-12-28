@@ -1,3 +1,4 @@
+import { allRows } from './paging.js';
 import { getClient } from './client.js';
 import { ValidationError } from './helpers.js';
 import { placesFor, placeKey, placeText, type Place } from './places.js';
@@ -178,15 +179,10 @@ export async function location(q: LocationQuery = {}): Promise<string> {
     from = nyInstant(q.from); to = nyInstant(q.to);
     if (to <= from) throw new ValidationError('`to` must be after `from`');
   }
-  const rows: Fix[] = [];
-  for (let page = 0; ; page++) {
-    const { data, error } = await getClient().from('location_points').select('device,lat,lon,h_acc,at,source')
-      .gte('at', new Date(from).toISOString()).lte('at', new Date(to).toISOString())
-      .order('at', { ascending: true }).range(page * 1000, page * 1000 + 999);
-    if (error) throw new Error(error.message);
-    rows.push(...(data ?? []).map((r: any) => ({ device: r.device, lat: r.lat, lon: r.lon, acc: r.h_acc, at: r.at, source: r.source })));
-    if (!data || data.length < 1000) break;
-  }
+  const rows: Fix[] = (await allRows((a, b) => getClient().from('location_points').select('device,lat,lon,h_acc,at,source')
+    .gte('at', new Date(from).toISOString()).lte('at', new Date(to).toISOString())
+    .order('at', { ascending: true }).order('device').range(a, b)))
+    .map((r: any) => ({ device: r.device, lat: r.lat, lon: r.lon, acc: r.h_acc, at: r.at, source: r.source }));
   const segs = timeline(rows);
   const names = await placesFor(segs.map((g) => (g.kind === 'stay' ? g : g.fix)));
   return renderTimeline(segs, from, to, at, names) + (names ? '' : '\n(No place names: Apple Maps could not be reached; only coordinates.)');
@@ -222,11 +218,10 @@ export async function fixAt(at?: number): Promise<Fix | null> {
     const f = frontier(fixes);
     return f.length ? f[f.length - 1] : null;
   }
-  const { data, error } = await getClient().from('location_points').select('device,lat,lon,h_acc,at,source')
+  const data = await allRows((from, to) => getClient().from('location_points').select('device,lat,lon,h_acc,at,source')
     .gte('at', new Date(at - 12 * 3600e3).toISOString()).lte('at', new Date(at + 3600e3).toISOString())
-    .order('at', { ascending: true });
-  if (error) throw new Error(error.message);
-  const rows: Fix[] = (data ?? []).map((r: any) => ({ device: r.device, lat: r.lat, lon: r.lon, acc: r.h_acc, at: r.at, source: r.source }));
+    .order('at', { ascending: true }).order('device').range(from, to));
+  const rows: Fix[] = data.map((r: any) => ({ device: r.device, lat: r.lat, lon: r.lon, acc: r.h_acc, at: r.at, source: r.source }));
   return pickFixAt(rows, at);
 }
 

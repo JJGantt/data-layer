@@ -1,3 +1,4 @@
+import { allRows } from './paging.js';
 import { listItems, allLists, getList, dueItems, itemLabel, isExpired, type ListItem } from './lists.js';
 import { now } from './helpers.js';
 import { getClient } from './client.js';
@@ -10,9 +11,8 @@ export async function buildListReview(listId?: string): Promise<string> {
   const parts: string[] = [];
   for (const list of lists) {
     const name = list.name;
-    const { data: allItems } = await getClient().from('list_items').select('*')
-      .eq('list_id', list.id).eq('deleted', false).order('created');
-    const items = allItems ?? [];
+    const items = await allRows((from, to) => getClient().from('list_items').select('*')
+      .eq('list_id', list.id).eq('deleted', false).order('created').order('id').range(from, to));
     // Everything listed is outstanding by definition — clearing an item removes it.
     parts.push(`## ${name} (${items.length} items)\n`);
     for (const i of items) parts.push(`- ${i.text}  (added: ${i.created})  [id: ${i.id.slice(0, 8)}]`);

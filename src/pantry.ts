@@ -12,6 +12,7 @@
 // Every write answers with what changed and an instruction to tell Jared, because a pantry change
 // silently changes every later log of that food.
 
+import { allRows } from './paging.js';
 import { strictClient as getClient } from './client.js';
 import { ValidationError } from './helpers.js';
 import { distance, fixAt, nyInstant } from './location.js';
@@ -163,11 +164,11 @@ export function itemLine(i: PantryItem): string {
 }
 
 export async function listPantry(includeRetired = false): Promise<PantryItem[]> {
-  let q = getClient().from('pantry_items').select('*').order('id');
-  if (!includeRetired) q = q.is('retired_at', null);
-  const { data, error } = await q;
-  if (error) throw new Error(error.message);
-  return (data || []) as PantryItem[];
+  return allRows<PantryItem>((from, to) => {
+    let q = getClient().from('pantry_items').select('*');
+    if (!includeRetired) q = q.is('retired_at', null);
+    return q.order('id').range(from, to);
+  });
 }
 
 export function statusText(s: HomeStatus, at?: string): string {

@@ -1,4 +1,5 @@
 
+import { toolFailure } from './toolFailure.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -258,7 +259,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   // then does, so it is an occurrence: counted against its watch, not an incident each time.
   function failed(e: any, prefix = 'Error') {
     const msg = e?.message || String(e);
-    if (e?.name === 'ValidationError') console.warn(`[data-mcp] ${name} rejected: ${msg}`);
+    if (e?.name === 'ReportedError') console.log(`[data-mcp] ${name} failed, reported where it happened: ${msg}`);
+    else if (e?.name === 'ValidationError') console.warn(`[data-mcp] ${name} rejected: ${msg}`);
     else console.error(`[data-mcp] ${name} failed:`, e instanceof Error ? e : msg);
     return { content: [{ type: 'text' as const, text: `${prefix}: ${msg}` }], isError: true };
   }
@@ -281,7 +283,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
     if (name === 'texts') {
       const op = String(a.op || '') as texts.Op;
-      if (!texts.OPS.includes(op)) return text(`Unknown op ${op}.`);
+      if (!texts.OPS.includes(op)) throw new ValidationError(`Unknown op ${op}.`);
       return text(await texts.run(op, a as Record<string, any>));
     }
     if (name === 'get_surf') return text(await surf.surfReport(Number(a.days) || 2));
@@ -681,10 +683,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       if (op === 'update') return text(await sessionTabs.update(String(a.id || ''), a.title != null ? String(a.title) : undefined, c));
       if (op === 'close') return text(await sessionTabs.close(String(a.id || '')));
       if (op === 'list') return text(await sessionTabs.list());
-      return text('op must be open, update, close or list');
+      throw new ValidationError('op must be open, update, close or list');
     }
     if (name === 'share_image') {
-      if (!a.path && !a.url) return text('Nothing shared: give `path` (a file on this machine) or `url` (an image address).');
+      if (!a.path && !a.url) throw new ValidationError('Nothing shared: give `path` (a file on this machine) or `url` (an image address).');
       const line = await images.shareImage({ path: a.path ? String(a.path) : undefined, url: a.url ? String(a.url) : undefined }, String(a.caption || ''));
       return text(`Put this line in your reply, on its own line, exactly as is:\n${line}`);
     }
@@ -699,7 +701,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       // invents one, so an unlabelled row reads '(unnamed)' for good. Refusing is cheap because the
       // caller simply retries with a label, where a silent default would be wrong on every row.
       const label = String(a.label || '').trim();
-      if (!label) return text('No label. Pass `label`: three to six words naming the job — the product, the cart, the file it acts on.');
+      if (!label) throw new ValidationError('No label. Pass `label`: three to six words naming the job — the product, the cart, the file it acts on.');
       // A dispatched session handing its OWN request back to start_session would open a second session
       // for the same work: the words it was given can still say "start a session in X and have it...",
       // and that reads like an order. The launchers tell it otherwise; this is the guarantee.
@@ -723,7 +725,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       // DATA_CALLER=hub is set by the voice worker alone, so only a dispatch from the hub conversation
       // has its first reply relayed back into that thread; another agent's dispatch stays out of it.
       const r = await desk.startSession(a.repo ? String(a.repo) : undefined, String(a.prompt || ''), machine as desk.Machine, a.report === true, label, process.env.DATA_CALLER === 'hub', false, runAs, a.needs_read === true, model);
-      if (!r.ok) return text(r.error);
+      if (!r.ok) throw toolFailure(r);
       const where = r.repo === 'root' ? 'the home directory' : `**${r.repo}**`;
       const back = r.machine === 'rented' ? 'Its replies are read with read_session; none is posted into the hub conversation.'
         : process.env.DATA_CALLER === 'hub'
@@ -763,10 +765,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
     }
     if (name === 'follow_up') {
-      if (!a.session) return text('Which session? follow_up needs `session` — the one he means, from get_sessions.');
+      if (!a.session) throw new ValidationError('Which session? follow_up needs `session` — the one he means, from get_sessions.');
       const r = await desk.followUp(String(a.prompt || ''), String(a.session), process.env.DATA_CALLER === 'hub', true,
         { how: 'orchestrator', ...(currentVoiceRequest() ? { request: currentVoiceRequest()! } : {}) });
-      if (!r.ok) return text(r.error);
+      if (!r.ok) throw toolFailure(r);
       const sent = r.note ? `Sent for the ${r.repo} session — ${r.note}.`
         : r.confirmed ? `Delivered to the ${r.repo} session.`
         : `Sent to the ${r.repo} session; its machine took it but has not confirmed delivery yet.`;
@@ -784,14 +786,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
     if (name === 'bedroom_tv') {
       const op = String(a.op || '') as bedroomTv.Op;
-      if (!bedroomTv.OPS.includes(op)) return text(`Unknown op ${op}.`);
+      if (!bedroomTv.OPS.includes(op)) throw new ValidationError(`Unknown op ${op}.`);
       if (op === 'played') return text(await bedroomTv.played(a.limit ? Number(a.limit) : undefined));
       const args: Record<string, unknown> = {};
       if (a.value !== undefined) args.value = Number(a.value);
       if (op === 'open') { args.url = String(a.url || ''); if (a.app) args.package = bedroomTv.APPS[String(a.app)]; }
       if (op === 'launch') {
         const pkg = bedroomTv.APPS[String(a.app || '')];
-        if (!pkg) return text(`Unknown app ${a.app}.`);
+        if (!pkg) throw new ValidationError(`Unknown app ${a.app}.`);
         args.package = pkg;
       }
       if (op === 'sidebar' || op === 'power') args.on = a.on !== false;
@@ -799,20 +801,20 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       if (op === 'sidebar' && typeof a.content === 'string') args.content = a.content;
       if (op === 'sidebar' && a.font_size !== undefined) {
         const f = Number(a.font_size);
-        if (!(f >= 8 && f <= 48)) return text('font_size is in px, between 8 and 48.');
+        if (!(f >= 8 && f <= 48)) throw new ValidationError('font_size is in px, between 8 and 48.');
         args.font_size = f;
       }
       if (op === 'sidebar' && a.width !== undefined) {
         const w = Number(a.width);
-        if (!(w > 0.05 && w <= 1)) return text('width is a fraction of the screen, e.g. 0.35.');
+        if (!(w > 0.05 && w <= 1)) throw new ValidationError('width is a fraction of the screen, e.g. 0.35.');
         args.width = w;
       }
       if (op === 'overlay') { args.text = String(a.text || ''); if (a.seconds) args.seconds = Number(a.seconds); }
       if (op === 'media') {
-        if (!(bedroomTv.MEDIA_ACTIONS as readonly string[]).includes(String(a.action))) return text(`Unknown action ${a.action}.`);
+        if (!(bedroomTv.MEDIA_ACTIONS as readonly string[]).includes(String(a.action))) throw new ValidationError(`Unknown action ${a.action}.`);
         args.action = String(a.action);
       }
-      if (op === 'key') { if (!bedroomTv.KEYS[String(a.key)]) return text(`Unknown key ${a.key}.`); args.key = String(a.key); }
+      if (op === 'key') { if (!bedroomTv.KEYS[String(a.key)]) throw new ValidationError(`Unknown key ${a.key}.`); args.key = String(a.key); }
       if (op === 'input') args.hdmi = Number(a.hdmi);
       if (op === 'sleep' && a.minutes !== undefined) args.minutes = Number(a.minutes);
       const r = await bedroomTv.command(op, args);
@@ -823,13 +825,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (name === 'apple_music') {
       if (musicApp.OPS.includes(a.op as musicApp.Op)) return text(await musicApp.musicApp(a.op as musicApp.Op, a as Record<string, any>));
       const op = String(a.op || '') as appleMusic.Op;
-      if (!appleMusic.OPS.includes(op)) return text(`Unknown op ${op}.`);
+      if (!appleMusic.OPS.includes(op)) throw new ValidationError(`Unknown op ${op}.`);
       try { return text(await appleMusic.run(op, a as Record<string, any>)); }
       catch (e: any) { return failed(e, `apple_music ${op}`); }
     }
     if (name === 'front_door') {
       const op = String(a.op || '') as switchbot.Op;
-      if (!switchbot.OPS.includes(op)) return text(`Unknown op ${op}.`);
+      if (!switchbot.OPS.includes(op)) throw new ValidationError(`Unknown op ${op}.`);
       try { return text(await switchbot.run(op, a as Record<string, any>)); }
       catch (e: any) { return failed(e, `front_door ${op}`); }
     }
@@ -839,7 +841,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
     if (name === 'homepods') {
       const op = String(a.op || '') as homepods.Op;
-      if (!homepods.OPS.includes(op)) return text(`Unknown op ${op}.`);
+      if (!homepods.OPS.includes(op)) throw new ValidationError(`Unknown op ${op}.`);
       try { return text(await homepods.homepods(op, a as Record<string, any>)); }
       catch (e: any) { return failed(e, `homepods ${op}`); }
     }
@@ -851,7 +853,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
     if (name === 'roomba') {
       const op = String(a.op || '') as roomba.Op;
-      if (!roomba.OPS.includes(op)) return text(`Unknown op ${op}.`);
+      if (!roomba.OPS.includes(op)) throw new ValidationError(`Unknown op ${op}.`);
       if (op === 'rooms') return text(await roomba.roomba('rooms'));   // the saved list; no robot needed
       return text(await homeRequests.ask('roomba', { op, areas: a.areas, passes: a.passes, edge_clean: a.edge_clean, power: a.power, bin_full_pause: a.bin_full_pause }));
     }
@@ -874,11 +876,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
       if ((youtubeAccount.OPS as readonly string[]).includes(op))
         return text(await homeRequests.ask('youtube_account', { op, limit, id: a.id, shorts: a.shorts === true }));
-      return text(`Unknown op ${op}.`);
+      throw new ValidationError(`Unknown op ${op}.`);
     }
     if (name === 'tv_guide') {
       const op = String(a.op || '') as tvGuide.Op;
-      if (!tvGuide.OPS.includes(op)) return text(`Unknown op ${op}.`);
+      if (!tvGuide.OPS.includes(op)) throw new ValidationError(`Unknown op ${op}.`);
       try {
         if (op === 'show') return text(JSON.stringify(await bedroomTv.command('launch', { package: bedroomTv.APPS.guide })));
         return text(await tvGuide.run(op, a as Record<string, any>));
@@ -894,7 +896,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       if (op === 'popular') return text(await catalog.popular({ services: c.services, type: c.type, genres: c.genres, sort: c.sort,
         year_min: c.year_min, year_max: c.year_max, imdb_min: c.imdb_min, limit }));
       if (op === 'added') return text(await catalog.added({ services: c.services, days: c.days, type: c.type, limit }));
-      return text(`Unknown op ${op}.`);
+      throw new ValidationError(`Unknown op ${op}.`);
     }
     if (name === 'set_wall') {
       const raw = String(a.mode || '').toLowerCase();
@@ -907,21 +909,22 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       // 'home' is a second word for the default and normalises to 'standard' above, so it is never
       // stored — say the word the user used rather than the value written.
       const said = raw === 'home' || mode === 'standard' ? 'home' : mode === 'sessions' ? 'session' : mode;
-      return text(r.ok ? `TV switched to the ${said} wall.` : r.error);
+      if (!r.ok) throw toolFailure(r);
+      return text(`TV switched to the ${said} wall.`);
     }
     if (name === 'pin_session') {
       const r = await desk.pinSession(String(a.session || ''));
-      if (!r.ok) return text(r.error);
+      if (!r.ok) throw toolFailure(r);
       return text(`Pinned ${r.label || r.repo} (${r.session}). It is at the top of every session list and is the session the wall shows; other pins are unchanged.`);
     }
     if (name === 'unpin_session') {
       const r = await desk.unpinSession(String(a.session || ''));
-      if (!r.ok) return text(r.error);
+      if (!r.ok) throw toolFailure(r);
       return text(r.was ? `Unpinned ${r.label || r.repo} (${r.session}).` : `${r.label || r.repo} (${r.session}) was not pinned.`);
     }
     if (name === 'rename_session') {
       const r = await desk.renameSession(String(a.session || ''), String(a.name || ''));
-      if (!r.ok) return text(r.error);
+      if (!r.ok) throw toolFailure(r);
       return text(r.live ? `Renamed it to "${r.name}".`
                          : `Renamed it to "${r.name}" in the list — it is not running, so the session itself takes the name when it is resumed.`);
     }
@@ -929,7 +932,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const machine = String(a.machine || '').toLowerCase();
       if (machine !== 'mac' && machine !== 'pi') throw new ValidationError(`A session moves to 'pi' or 'mac', not '${a.machine ?? ''}'.`);
       const r = await desk.transferSession(String(a.session || ''), machine as desk.Machine, a.show === true);
-      if (!r.ok) return text(r.error);
+      if (!r.ok) throw toolFailure(r);
       const where = `the ${desk.machineName(r.machine)}`;
       const instead = r.rerouted ? ` It went to ${where} instead of the machine asked for, because ${r.rerouted}.` : '';
       const pending = r.confirmed ? '' : ' Its machine took the request but has not confirmed it yet.';
@@ -953,8 +956,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       // prompt went straight into the live session. Saying "resumed" there describes something that
       // did not happen.
       const already = r.ok && /already running/.test((r as any).detail || '');
-      return text(!r.ok ? r.error
-        : already ? (a.prompt ? 'That session was already running, so nothing was reopened — the words went straight to it.'
+      if (!r.ok) throw toolFailure(r);
+      return text(already ? (a.prompt ? 'That session was already running, so nothing was reopened — the words went straight to it.'
                               : 'That session was already running, so nothing was reopened.')
         : 'note' in r && r.note ? `${r.note.charAt(0).toUpperCase()}${r.note.slice(1)}.`
         : r.confirmed && r.handedOff ? `The ${desk.machineName(r.handedOff.from)} sent it on (${r.handedOff.why}), so that session resumed on the ${desk.machineName(r.machine)} with its full context.`
@@ -963,7 +966,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
     if (name === 'session_window') {
       const r = await desk.sessionWindow(String(a.session || ''), a.show !== false);
-      if (!r.ok) return text(r.error);
+      if (!r.ok) throw toolFailure(r);
       // Moved or resumed to be shown: the move's own note says what happened; otherwise the Mac's answer.
       const note = 'note' in r ? String((r as any).note || '') : '';
       return text(note ? `${note.charAt(0).toUpperCase()}${note.slice(1)}.` : String(r.detail || 'Done.'));
@@ -971,7 +974,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (name === 'end_session') {
       const r = await desk.sessionCommand('end_session', String(a.session));
       if (r.ok && 'self' in r) return text('That is this session: it closes as soon as this reply is posted. Write the reply as normal.');
-      return text(r.ok ? 'Closing that session.' : r.error);
+      if (!r.ok) throw toolFailure(r);
+      return text('Closing that session.');
     }
     if (name === 'delete_list') {
       const kids = (await lists.allLists()).filter((l) => l.parent_id === String(a.list_id));
@@ -982,7 +986,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       return text(`Deleted the '${deleted.name}' list and all its items.${kept}`);
     }
 
-    return text(`Unknown tool: ${name}`);
+    throw new ValidationError(`Unknown tool: ${name}`);
   } catch (err: any) {
     return failed(err);
   }

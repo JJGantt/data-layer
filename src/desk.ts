@@ -1,3 +1,5 @@
+import { toolFailure } from './toolFailure.js';
+import { allRows } from './paging.js';
 import { getClient } from './client.js';
 import { uuid, repeatShare, withoutContextNote, toEastern, currentVoiceRequest, ValidationError } from './helpers.js';
 import { signedRow } from './desksign.js';
@@ -304,18 +306,27 @@ export interface RouteDeps {
   newId(): string;
 }
 
+/** A command was sent and it could not be told whether it still stands, so a machine may be running it. */
+export class MayBeRunning extends Error {}
+
 /**
  * Take a pending command back. Only a row still `pending` can be taken: one a machine has claimed is
  * that machine's now, and its status comes back so the caller can see what became of it.
  */
-async function cancelPending(id: string, why: string): Promise<Cancel> {
+export async function cancelPending(id: string, why: string): Promise<Cancel> {
   const client = getClient();
+  const detail = `rerouted: ${why}`;
+  let row: any;
   // Unknown is not cancelled: a command still pending that is also sent on runs on two machines.
-  const data = await mustRead<any[] | null>(`cancelling ${id}`, () => client.from('desk_commands')
-    .update({ status: 'error', detail: `rerouted: ${why}`, updated: new Date().toISOString() })
-    .eq('id', id).eq('status', 'pending').select('id'));
-  if (data?.length) return { cancelled: true };
-  const row = await mustRead<any>(`reading ${id} after its cancel`, () => client.from('desk_commands').select('status,detail').eq('id', id).maybeSingle());
+  try {
+    const data = await mustRead<any[] | null>(`cancelling ${id}`, () => client.from('desk_commands')
+      .update({ status: 'error', detail, updated: new Date().toISOString() })
+      .eq('id', id).eq('status', 'pending').select('id'));
+    if (data?.length) return { cancelled: true };
+    row = await mustRead<any>(`reading ${id} after its cancel`, () => client.from('desk_commands').select('status,detail').eq('id', id).maybeSingle());
+  } catch (e: any) { throw new MayBeRunning(e.message); }
+  // The first try landed and only its answer was lost: the second found nothing pending because of it.
+  if (row?.status === 'error' && row.detail === detail) return { cancelled: true };
   return { cancelled: false, status: String(row?.status ?? 'missing'), detail: String(row?.detail || '') };
 }
 
@@ -453,6 +464,7 @@ export async function retryDeadLetter(id: string) {
   const p = row.payload || {};
   const machine = asMachine(row.machine);
   let r: { ok: true; id: string; machine?: Machine } | { ok: false; error: string };
+  try {
   if (row.kind === 'open_session') {
     const routed = await dispatchOpen(p, machine === 'fly' ? 'pi' : machine, p.agent === 'codex' ? 'codex' : 'claude');
     r = routed.ok ? { ok: true, id: routed.id, machine: routed.machine } : { ok: false, error: routed.why };
@@ -465,6 +477,11 @@ export async function retryDeadLetter(id: string) {
   } else {
     const routed = await routeCommand(row.kind, p, failoverOrder(machine), liveDeps(p.agent === 'codex' ? 'codex' : 'claude'));
     r = routed.ok ? { ok: true, id: routed.id, machine: routed.machine } : { ok: false, error: routed.why };
+  }
+  } catch (e) {
+    // Thrown before anything took it: put back, or it reads as retried and is never offered again.
+    if (!(e instanceof MayBeRunning)) await unclaim();
+    throw e;
   }
   if (!r.ok) { await unclaim(); return { ok: false as const, error: `${r.error} — leaving it saved` }; }
   const { error: noted } = await getClient().from('desk_dead_letters').update({ retry_command_id: r.id ?? null }).eq('id', id);
@@ -632,7 +649,7 @@ export async function redispatch(session: string | undefined, prompt: string) {
  */
 export async function pinSession(ref: string) {
   const found = await resolveSession(ref);
-  if (!found.ok) return { ok: false as const, error: found.error };
+  if (!found.ok) return { ok: false as const, input: true as const, error: found.error };
   const row = found.row;
   const { error } = await getClient().from('desk_pins')
     .upsert({ conv: conversationOf(row), pinned_at: new Date().toISOString() }, { onConflict: 'conv' });
@@ -642,7 +659,7 @@ export async function pinSession(ref: string) {
 
 export async function unpinSession(ref: string) {
   const found = await resolveSession(ref);
-  if (!found.ok) return { ok: false as const, error: found.error };
+  if (!found.ok) return { ok: false as const, input: true as const, error: found.error };
   const row = found.row;
   const { data, error } = await getClient().from('desk_pins').delete().eq('conv', conversationOf(row)).select('conv');
   if (error) return { ok: false as const, error: error.message };
@@ -670,7 +687,7 @@ async function unpinRow(sessionId: string) {
 /** What a follow-up came to. `note` is set when the words did not go where the session was: it says where. */
 export type FollowUpResult =
   | { ok: true; id: string; repo: string; session: string | null; confirmed: boolean; moved?: Machine; note?: string; repeat?: string }
-  | { ok: false; error: string; saved?: string | null };
+  | { ok: false; error: string; input?: true; saved?: string | null };
 
 /** How the words were captured, kept on the command (`payload.via`) so whoever reads it later knows rather
  *  than guesses: `how` (`orchestrator`, `dictated`, `typed`), and where from (`request`, the voice_requests
@@ -681,7 +698,7 @@ export type Via = Record<string, string>;
  *  Off for messages a program writes, which repeat by design (handoff notices, a dead letter's retry). */
 export async function followUp(prompt: string, ref: string, relay = false, checkRepeat = false, via?: Via): Promise<FollowUpResult> {
   const found = await resolveSession(ref);
-  if (!found.ok) return { ok: false as const, error: found.error };
+  if (!found.ok) return { ok: false as const, input: true as const, error: found.error };
   const row = found.row;
   const repeat = checkRepeat ? await earlierCopy(row, prompt) : null;
   const r = await followUpRow(row, prompt, relay, via);
@@ -915,8 +932,8 @@ export async function numberSessions(rows: DeskSession[]): Promise<(DeskSession 
 }
 
 export async function listSessions(): Promise<DeskSession[]> {
-  const data = await mustRead<any[] | null>('desk_sessions', () => getClient().from('desk_sessions').select('*').order('last_seen', { ascending: false }));
-  return (data ?? []) as DeskSession[];
+  return allRows<DeskSession>(async (from, to) => ({ data: await mustRead<any[] | null>('desk_sessions', () => getClient().from('desk_sessions').select('*')
+    .order('last_seen', { ascending: false }).order('id').range(from, to)) }));
 }
 
 /**
@@ -929,18 +946,18 @@ export async function listSessions(): Promise<DeskSession[]> {
  * sessions at random and then ending or moving it is not a recoverable mistake.
  */
 export async function resolveSession(ref: string, opts: { anyStatus?: boolean } = {}): Promise<
-  { ok: true; row: DeskSession & { n: number } } | { ok: false; error: string }> {
+  { ok: true; row: DeskSession & { n: number } } | { ok: false; input: true; error: string }> {
   const want = String(ref || '').trim();
-  if (!want) return { ok: false, error: 'which session?' };
+  if (!want) return { ok: false, input: true, error: 'which session?' };
   const all = await listSessions();
   const rows = await numberSessions(all);
-  if (!rows.length) return { ok: false, error: 'no sessions are running or parked' };
+  if (!rows.length) return { ok: false, input: true, error: 'no sessions are running or parked' };
 
   const low = want.toLowerCase();
   if (/^\d+$/.test(want)) {
     const hit = rows.find((r) => r.n === Number(want));
     return hit ? { ok: true, row: hit }
-               : { ok: false, error: `there is no session ${want} — there are ${rows.length}` };
+               : { ok: false, input: true, error: `there is no session ${want} — there are ${rows.length}` };
   }
   // A row id, or the conversation's id or its prefix (the handle is `s-` and eight of it).
   const hex = low.replace(/^s-/, '');
@@ -950,7 +967,7 @@ export async function resolveSession(ref: string, opts: { anyStatus?: boolean } 
     const conv = conversationOf(named);
     if (/^[0-9a-f-]{8,}$/.test(hex) && named.id !== want
         && new Set(all.filter((r) => (r.claude_session_id || '').startsWith(hex)).map(conversationOf)).size > 1) {
-      return { ok: false, error: `more than one session starts with ${want} — use more of its id` };
+      return { ok: false, input: true, error: `more than one session starts with ${want} — use more of its id` };
     }
     const hit = rows.find((r) => conversationOf(r) === conv);
     if (hit) return { ok: true, row: hit };
@@ -961,7 +978,7 @@ export async function resolveSession(ref: string, opts: { anyStatus?: boolean } 
       .sort((a, b) => String(b.started || '').localeCompare(String(a.started || '')))[0] || named;
     // A reader of the conversation (read_session) needs only the conversation, not a live row.
     if (opts.anyStatus) return { ok: true, row: { ...newest, n: 0 } };
-    return { ok: false, error: newest.status === 'transferred'
+    return { ok: false, input: true, error: newest.status === 'transferred'
       ? `${want} is being moved between machines and has not come up on the other side yet; try again in a minute`
       : `${want} is ${newest.status}, so it cannot be reached or resumed` };
   }
@@ -978,8 +995,8 @@ export async function resolveSession(ref: string, opts: { anyStatus?: boolean } 
   const live = rows.filter((r) => r.status === 'resident').filter(matches);
   const hits = live.length ? live : rows.filter(matches);
   if (hits.length === 1) return { ok: true, row: hits[0] };
-  if (!hits.length) return { ok: false, error: `nothing matches '${want}'` };
-  return { ok: false, error: `${hits.length} sessions match '${want}' — say the number: `
+  if (!hits.length) return { ok: false, input: true, error: `nothing matches '${want}'` };
+  return { ok: false, input: true, error: `${hits.length} sessions match '${want}' — say the number: `
     + hits.map((h) => `${h.n} (${(h as any).label || h.repo})`).join(', ') };
 }
 
@@ -997,19 +1014,19 @@ export async function resolveSession(ref: string, opts: { anyStatus?: boolean } 
 // `show`: on the Mac it comes up in a Terminal window as well; otherwise it runs there in the background.
 export async function transferSession(ref: string, machine: Machine, show = false) {
   const found = await resolveSession(ref);
-  if (!found.ok) return { ok: false as const, error: found.error };
+  if (!found.ok) return { ok: false as const, input: true as const, error: found.error };
   const row = found.row;
   const source = machineOf(row.worker);
   const where = (m: Machine) => `the ${NAME[m]}`;
-  if (source === machine) return { ok: false as const, error: `that session is already on ${where(machine)}` };
-  if (source === 'rented') return { ok: false as const, error: STAYS };
-  if (machine === 'rented') return { ok: false as const, error: `a session cannot be moved to ${where('rented')}; start one there` };
+  if (source === machine) return { ok: false as const, input: true as const, error: `that session is already on ${where(machine)}` };
+  if (source === 'rented') return { ok: false as const, input: true as const, error: STAYS };
+  if (machine === 'rented') return { ok: false as const, input: true as const, error: `a session cannot be moved to ${where('rented')}; start one there` };
   if (!row.claude_session_id) {
-    return { ok: false as const, error: 'that session has no transcript recorded, so there is nothing to move' };
+    return { ok: false as const, input: true as const, error: 'that session has no transcript recorded, so there is nothing to move' };
   }
   // A Codex rollout is not mirrored, and the receiving machine would resume it as a Claude conversation.
   if (row.agent === 'codex') {
-    return { ok: false as const, error: 'that is a Codex session, and Codex sessions stay on the machine that started them' };
+    return { ok: false as const, input: true as const, error: 'that is a Codex session, and Codex sessions stay on the machine that started them' };
   }
   // The machine named first, then the other one, then Fly — never back to where it already is.
   const order = failoverOrder(machine).filter((m) => m !== source);
@@ -1101,7 +1118,7 @@ export async function sessionCommand(kind: 'resume_session' | 'end_session', ses
   // Takes whatever the user said — a number, a repo, an id — because these are spoken commands and the
   // id is the one form nobody says aloud.
   const found = await resolveSession(session);
-  if (!found.ok) return { ok: false as const, error: found.error };
+  if (!found.ok) return { ok: false as const, input: true as const, error: found.error };
   const row = found.row;
   session = row.id;
   const machine = machineOf(row.worker);
@@ -1109,21 +1126,21 @@ export async function sessionCommand(kind: 'resume_session' | 'end_session', ses
   // its whole conversation, in a new tab or a new tmux session. Only one without a transcript is
   // genuinely gone — that is what the `ended` status means, as against `evicted`.
   if (kind === 'resume_session' && (row as any).status === 'ended') {
-    return { ok: false as const, error: 'that session has no transcript recorded, so there is nothing to resume' };
+    return { ok: false as const, input: true as const, error: 'that session has no transcript recorded, so there is nothing to resume' };
   }
   // Resumed on a NAMED machine that is not the one holding it ("pull it up on the Mac"). A running
   // session is moved there like transfer_session; a parked one is resumed there straight from its
   // mirror, which parking uploads, so no machine has to open it first only to close it again.
   if (kind === 'resume_session' && to && to !== machine) {
-    if (machine === 'rented' || to === 'rented') return { ok: false as const, error: machine === 'rented' ? STAYS : `a session cannot be moved to the ${NAME.rented}; start one there` };
+    if (machine === 'rented' || to === 'rented') return { ok: false as const, input: true as const, error: machine === 'rented' ? STAYS : `a session cannot be moved to the ${NAME.rented}; start one there` };
     if ((row as any).status === 'resident') {
       const t = await transferSession(row.id, to, show);
-      if (!t.ok) return { ok: false as const, error: t.error };
+      if (!t.ok) return t;
       return { ok: true as const, id: t.id, machine: t.machine, confirmed: t.confirmed, detail: '', handedOff: null, moved: t.machine,
                note: `it was running on the ${NAME[machine]}, so it is being moved to the ${NAME[t.machine]} with its whole conversation`
                  + (prompt ? '; the words were NOT sent, follow up once it is there' : '') };
     }
-    if (row.agent === 'codex') return { ok: false as const, error: 'that is a Codex session, and Codex sessions stay on the machine that started them' };
+    if (row.agent === 'codex') return { ok: false as const, input: true as const, error: 'that is a Codex session, and Codex sessions stay on the machine that started them' };
     const r = await resumeMirrored(row, machine, [to], { prompt, show });
     if (!r.ok) return { ok: false as const, error: `It was not resumed on the ${NAME[to]}: ${r.error}` };
     return { ok: true as const, id: r.id, machine: r.machine, confirmed: r.confirmed, detail: '', handedOff: null, moved: r.machine,
@@ -1200,7 +1217,7 @@ export async function sessionCommand(kind: 'resume_session' | 'end_session', ses
  */
 export async function sessionWindow(ref: string, show: boolean) {
   const found = await resolveSession(ref);
-  if (!found.ok) return { ok: false as const, error: found.error };
+  if (!found.ok) return { ok: false as const, input: true as const, error: found.error };
   const row = found.row;
   const machine = machineOf(row.worker);
   if (machine !== 'mac') {
@@ -1227,9 +1244,9 @@ export async function sessionWindow(ref: string, show: boolean) {
  */
 export async function renameSession(ref: string, name: string) {
   const clean = String(name || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 60);
-  if (!clean) return { ok: false as const, error: 'no name given' };
+  if (!clean) return { ok: false as const, input: true as const, error: 'no name given' };
   const found = await resolveSession(ref);
-  if (!found.ok) return { ok: false as const, error: found.error };
+  if (!found.ok) return { ok: false as const, input: true as const, error: found.error };
   const row = found.row;
   const machine = machineOf(row.worker);
 
@@ -1279,9 +1296,10 @@ export async function turnSummaries(rows: DeskSession[]): Promise<Map<string, st
   const out = new Map<string, string>();
   const withReply = rows.filter((r) => r.reply_at);
   if (!withReply.length) return out;
-  const { data } = await getClient().from('desk_turns').select('conversation,at,summary')
-    .in('conversation', [...new Set(withReply.map(conversationOf))]).not('summary', 'is', null);
-  const byTurn = new Map((data ?? []).map((t: any) => [`${t.conversation}@${new Date(t.at).getTime()}`, t.summary as string]));
+  const data = await allRows((from, to) => getClient().from('desk_turns').select('conversation,at,summary')
+    .in('conversation', [...new Set(withReply.map(conversationOf))]).not('summary', 'is', null)
+    .order('conversation').order('at').range(from, to));
+  const byTurn = new Map(data.map((t: any) => [`${t.conversation}@${new Date(t.at).getTime()}`, t.summary as string]));
   for (const r of withReply) {
     const summary = byTurn.get(`${conversationOf(r)}@${new Date(r.reply_at!).getTime()}`);
     if (summary) out.set(conversationOf(r), summary);
@@ -1297,7 +1315,7 @@ export async function turnSummaries(rows: DeskSession[]): Promise<Map<string, st
  */
 export async function sessionTurns(ref: string, limit = 3): Promise<string> {
   const r = await resolveSession(ref, { anyStatus: true });
-  if (!r.ok) return r.error;
+  if (!r.ok) throw toolFailure(r);
   const n = Math.min(Math.max(Math.trunc(limit) || 3, 1), 20);
   const conv = conversationOf(r.row);
   // One turn more than is shown: its time bounds which sent messages can belong to the shown ones.

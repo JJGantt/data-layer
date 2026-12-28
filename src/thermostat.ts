@@ -98,6 +98,17 @@ let ctl: Promise<{ controller: any; node: any; ic: any; clusters: any }> | null 
 
 function storage() { return process.env.MATTER_STORAGE || path.join(os.homedir(), 'data', 'matter'); }
 
+/** What the Matter library is told before it starts. This runs inside data-http and the home agent: the library
+ *  must not take over the process. By default it traps SIGTERM/SIGINT (closing itself and leaving the process
+ *  running, so systemd has to SIGKILL it and every later request fails), sets the exit code and catches
+ *  unhandled errors. */
+export function matterVars(vars: { set(name: string, value: any): void }): void {
+  vars.set('storage.path', storage());
+  vars.set('runtime.signals', false);
+  vars.set('runtime.exitcode', false);
+  vars.set('runtime.unhandlederrors', false);
+}
+
 async function controller() {
   const { Environment, Logger } = await import('@matter/main');
   // The library's warnings and errors reach console.warn / console.error, which the ops reporter
@@ -108,13 +119,7 @@ async function controller() {
   Logger.facilityLevels = { BasicInformationServer: 'error' };
   const { CommissioningController } = await import('@project-chip/matter.js');
   const env = Environment.default;
-  env.vars.set('storage.path', storage());
-  // This runs inside data-http and the home agent: the library must not take over the process. By
-  // default it traps SIGTERM/SIGINT (closing itself and leaving the process running, so systemd has to
-  // SIGKILL it and every later request fails), sets the exit code and catches unhandled errors.
-  env.vars.set('runtime.signals', false);
-  env.vars.set('runtime.exitcode', false);
-  env.vars.set('runtime.unhandlederrors', false);
+  matterVars(env.vars);
   const c = new CommissioningController({ environment: { environment: env, id: 'home' }, autoConnect: false, adminFabricLabel: `Home system (${os.hostname().split('.')[0]})` });
   await c.start();
   return c;

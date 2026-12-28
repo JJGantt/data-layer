@@ -1,3 +1,4 @@
+import { allRows } from './paging.js';
 import { strictClient as getClient } from './client.js';
 import { now, today, toEastern, fmtWeight, ValidationError } from './helpers.js';
 
@@ -72,8 +73,8 @@ export interface CatalogExercise { id: number; name: string; categories: string[
 /** Categories + muscle map keyed by exercise name, loaded once per operation. */
 async function catalogMaps(): Promise<{ cats: Map<string, string[]>; muscles: Map<string, { muscle: string; contribution: number }[]> }> {
   const sb = getClient();
-  const { data: catRows } = await sb.from('exercise_catalog').select('name, categories');
-  const { data: muscleRows } = await sb.from('exercise_muscles').select('name, muscle, contribution');
+  const catRows = await allRows((from, to) => sb.from('exercise_catalog').select('name, categories').order('name').range(from, to));
+  const muscleRows = await allRows((from, to) => sb.from('exercise_muscles').select('name, muscle, contribution').order('name').order('muscle').range(from, to));
   const cats = new Map<string, string[]>();
   for (const c of (catRows ?? [])) cats.set(c.name.toLowerCase(), (c.categories ?? []) as string[]);
   const muscles = new Map<string, { muscle: string; contribution: number }[]>();
@@ -87,8 +88,8 @@ async function catalogMaps(): Promise<{ cats: Map<string, string[]>; muscles: Ma
 
 export async function getCatalog(): Promise<{ categories: string[]; muscles: string[]; exercises: CatalogExercise[] }> {
   const sb = getClient();
-  const { data: catRows } = await sb.from('exercise_catalog').select('id, name, categories');
-  const { data: muscleRows } = await sb.from('exercise_muscles').select('exercise_id, muscle, contribution');
+  const catRows = await allRows((from, to) => sb.from('exercise_catalog').select('id, name, categories').order('id').range(from, to));
+  const muscleRows = await allRows((from, to) => sb.from('exercise_muscles').select('exercise_id, muscle, contribution').order('exercise_id').order('muscle').range(from, to));
   const byId = new Map<number, Record<string, number>>();
   for (const m of (muscleRows ?? [])) {
     if (!byId.has(m.exercise_id)) byId.set(m.exercise_id, {});
@@ -114,8 +115,8 @@ type CatalogRow = { id: number; name: string; categories: string[] };
  * that association.
  */
 async function loadCatalog(): Promise<CatalogRow[]> {
-  const { data } = await getClient().from('exercise_catalog').select('id, name, categories');
-  return (data ?? []).map((r) => ({ id: r.id as number, name: r.name as string, categories: (r.categories ?? []) as string[] }));
+  const data = await allRows((from, to) => getClient().from('exercise_catalog').select('id, name, categories').order('id').range(from, to));
+  return data.map((r) => ({ id: r.id as number, name: r.name as string, categories: (r.categories ?? []) as string[] }));
 }
 
 /** Resolve an id to its catalog row, or throw naming what is actually on offer. */

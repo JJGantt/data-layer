@@ -2,7 +2,7 @@
 // cloud route's reading of the device's own ModeC message as the state the Matter route reads.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { plan, toCenti, toF, fromModeC, describe } from '../dist/thermostat.js';
+import { plan, toCenti, toF, fromModeC, describe, matterVars } from '../dist/thermostat.js';
 
 // As the MTS300 reports itself: limits 5-34 °C heat, 6-35 °C cool, dead band 1.0 °C (10 = 0.1 °C units).
 const base = { running: {}, local: 2400, humidity: 5800, fan: 0, heat: 1800, cool: 2450,
@@ -46,4 +46,26 @@ test('a ModeC reading from the cloud is the same state the Matter route reads', 
     'Mode heat, heat to 64°F. Now heating (with aux heat).');
   // The same limits the Matter route reads, so `plan` refuses the same things on either route.
   assert.throws(() => plan(s, { temp: 99 }), /outside what the thermostat allows/);
+});
+
+test('the Matter library started with our settings leaves SIGTERM, SIGINT and unhandled errors to the process', async () => {
+  const { Environment, RuntimeService } = await import('@matter/main');
+  const { ProcessManager } = await import('@matter/nodejs');
+  const events = ['SIGTERM', 'SIGINT', 'SIGUSR2', 'uncaughtExceptionMonitor', 'unhandledRejection', 'exit'];
+  const count = () => events.map((e) => process.listenerCount(e));
+  // Run as the library does: a manager made over the settings, then the runtime starting work.
+  const started = async (configure) => {
+    const env = new Environment('test', Environment.default);
+    configure(env.vars);
+    const before = count(), manager = new ProcessManager(env), runtime = env.get(RuntimeService);
+    runtime.started?.emit?.();
+    const added = count().map((n, i) => n - before[i]);
+    manager.close?.();
+    return added;
+  };
+  const quiet = await started(matterVars);
+  assert.deepEqual(quiet, events.map(() => 0));
+  // And the same start with the settings on does trap them, so the reading above means something.
+  const loud = await started((v) => { for (const k of ['signals', 'exitcode', 'unhandlederrors']) v.set(`runtime.${k}`, true); });
+  assert.ok(loud[0] > 0, `SIGTERM not trapped with runtime.signals on: ${loud}`);
 });

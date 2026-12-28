@@ -7,6 +7,7 @@
 //
 // The parent row's calories/protein/carbs/fat are a CACHED ROLLUP, never an input. Same rule as
 // nutrition_entries: the ingredients are the truth and every write re-derives the totals from them.
+import { allRows } from './paging.js';
 import { strictClient as getClient } from './client.js';
 import { now, uuid, ValidationError } from './helpers.js';
 import { applyPantry } from './pantry.js';
@@ -42,10 +43,10 @@ async function assemble(rows: any[]): Promise<Recipe[]> {
   if (!rows.length) return [];
   const sb = getClient();
   const ids = rows.map(r => r.id);
-  const [{ data: tagRows }, { data: ingRows }, { data: stepRows }] = await Promise.all([
-    sb.from('recipe_tags').select('recipe_id, tag').in('recipe_id', ids).order('tag'),
-    sb.from('recipe_ingredients').select('*').in('recipe_id', ids).order('sort_order'),
-    sb.from('recipe_steps').select('recipe_id, instruction').in('recipe_id', ids).order('step_num'),
+  const [tagRows, ingRows, stepRows] = await Promise.all([
+    allRows((from, to) => sb.from('recipe_tags').select('recipe_id, tag').in('recipe_id', ids).order('tag').order('recipe_id').range(from, to)),
+    allRows((from, to) => sb.from('recipe_ingredients').select('*').in('recipe_id', ids).order('sort_order').order('id').range(from, to)),
+    allRows((from, to) => sb.from('recipe_steps').select('recipe_id, instruction').in('recipe_id', ids).order('step_num').order('id').range(from, to)),
   ]);
 
   return rows.map((row) => {
@@ -119,33 +120,37 @@ export async function saveRecipe(args: {
   const id = existing?.id || uuid();
   const parent = { name: recipeName, notes: args.notes || '', ...totals, updated: n };
 
-  if (existing) await sb.from('recipes').update(parent).eq('id', id);
-  else await sb.from('recipes').insert({ id, ...parent, created: n });
-
   // Children are replaced wholesale — a save states the recipe as it now is, so a removed ingredient
   // has to actually disappear rather than linger from the previous version. The old ones are read first
   // and put back if the new ones do not go in: a recipe left with no ingredients cannot be read at all.
   const CHILDREN = ['recipe_tags', 'recipe_ingredients', 'recipe_steps'] as const;
-  const wipe = () => Promise.all(CHILDREN.map((t) => sb.from(t).delete().eq('recipe_id', id)));
+  // Every write settles before a failure is acted on, or one still in flight would land after the undo.
+  const settled = async (writes: (PromiseLike<unknown> | null)[]) => {
+    const failed = (await Promise.allSettled(writes)).find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
+    if (failed) throw failed.reason;
+  };
+  const wipe = () => settled(CHILDREN.map((t) => sb.from(t).delete().eq('recipe_id', id)));
   const old = existing ? await Promise.all(CHILDREN.map(async (t) => (await sb.from(t).select('*').eq('recipe_id', id)).data ?? [])) : [];
-  await wipe();
   const tags = [...new Set((args.tags || []).map(t => t.trim()).filter(Boolean))];
   const rawNotes = (args.ingredients as any[]).map(g => (g?.notes || '').trim() || null);
   try {
+    if (existing) await sb.from('recipes').update(parent).eq('id', id);
+    else await sb.from('recipes').insert({ id, ...parent, created: n });
+    await wipe();
     await writeChildren();
   } catch (e) {
-    await wipe();
+    // Put back as much as will go: a table whose rows would not delete still holds them, and refuses copies.
+    await wipe().catch((x: any) => console.warn(`[recipes] undoing the save of '${recipeName}': ${x.message}`));
     if (existing) {
-      await sb.from('recipes').update(existing).eq('id', id);
-      await Promise.all(CHILDREN.map((t, i) => (old[i].length ? sb.from(t).insert(old[i]) : null)));
+      await settled([sb.from('recipes').update(existing).eq('id', id), ...CHILDREN.map((t, i) => (old[i].length ? sb.from(t).insert(old[i]) : null))])
+        .catch((x: any) => console.warn(`[recipes] undoing the save of '${recipeName}': ${x.message}`));
     } else await sb.from('recipes').delete().eq('id', id);
     throw e;
   }
   return { recipe: (await getRecipe(recipeName, true))!, action: existing ? 'Updated' : 'Saved', warnings };
 
-  // Every write settles before a failure is acted on, or one still in flight would land after the undo.
   async function writeChildren() {
-    const failed = (await Promise.allSettled([
+    await settled([
     tags.length ? sb.from('recipe_tags').insert(tags.map(tag => ({ recipe_id: id, tag }))) : null,
     sb.from('recipe_ingredients').insert(ingredients.map((g, i) => ({
       recipe_id: id, food: g.food, amount: g.amount, unit: g.unit || null, notes: rawNotes[i],
@@ -155,8 +160,7 @@ export async function saveRecipe(args: {
     (args.steps || []).length
       ? sb.from('recipe_steps').insert((args.steps || []).map((instruction, i) => ({ recipe_id: id, step_num: i + 1, instruction })))
       : null,
-    ])).find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
-    if (failed) throw failed.reason;
+    ]);
   }
 }
 

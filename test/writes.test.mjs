@@ -8,6 +8,7 @@ const db = await fakeRest({ walmart_cart: 'item_id', walmart_orders: 'order_numb
 const { getClient } = await import('../dist/client.js');
 assert.match(getClient().supabaseUrl, /^http:\/\/127\.0\.0\.1/, 'never the live project');
 const { logSets, listWorkoutDays, setWatcher, clearWatcher, getWatcher } = await import('../dist/workouts.js');
+const { setListParent } = await import('../dist/lists.js');
 const { saveRecipe } = await import('../dist/recipes.js');
 const { setCart, recordOrder } = await import('../dist/shopping.js');
 const { resolveListItemId } = await import('../dist/lists.js');
@@ -88,6 +89,13 @@ describe('save_recipe', () => {
     const before = structuredClone(db.tables);
     let refused = 0;
     db.refuse = (m, t) => (m === 'POST' && t === 'recipe_ingredients' && !refused++ ? 'down' : null);
+    await assert.rejects(saveRecipe({ name: 'Oats', ingredients: [ing('rye')], tags: ['new'] }), /down/);
+    assert.deepEqual(db.tables, before);
+  });
+  test('when an old part will not delete, the recipe keeps its old totals and every old part', async () => {
+    await saveRecipe({ name: 'Oats', ingredients: [ing('oats'), ing('milk')], tags: ['breakfast'], steps: ['stir'] });
+    const before = structuredClone(db.tables);
+    db.refuse = (m, t) => (m === 'DELETE' && t === 'recipe_steps' ? 'down' : null);
     await assert.rejects(saveRecipe({ name: 'Oats', ingredients: [ing('rye')], tags: ['new'] }), /down/);
     assert.deepEqual(db.tables, before);
   });
@@ -231,5 +239,15 @@ describe('set_surf_alarm', () => {
     await assert.rejects(setSurfAlarm('2027-02-30', rules, true));
     await assert.rejects(setSurfAlarm(day, [{ hours: [7], wake: '25:00' }], true));
     assert.equal((db.tables.surf_alarms || []).length, 0);
+  });
+});
+
+describe('move_list', () => {
+  beforeEach(() => { db.tables.lists = [{ id: 'l_a', name: 'A', parent_id: null }, { id: 'l_b', name: 'B', parent_id: 'l_a' }]; });
+  test('the move the database refuses is the caller\'s to correct; any other failure is ours', async () => {
+    db.refuse = (m) => (m === 'PATCH' ? { message: 'a list cannot be nested inside itself', code: 'P0001' } : null);
+    await assert.rejects(setListParent('l_a', 'l_b'), { name: 'ValidationError', message: /nested inside itself/ });
+    db.refuse = (m) => (m === 'PATCH' ? 'down' : null);
+    await assert.rejects(setListParent('l_a', 'l_b'), (e) => e.name !== 'ValidationError' && /down/.test(e.message));
   });
 });

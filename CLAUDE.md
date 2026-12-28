@@ -86,7 +86,8 @@ exercise's muscle map) reads the old rows first and puts them back when the new 
 ## A query returns at most 1000 rows
 
 Supabase's cap applies whatever `.limit()` says, and nothing marks the answer as cut. A read that can grow
-past it pages with `.range()` until an empty page (`workouts.setsForDays`).
+past it goes through `allRows` (`src/paging.ts`), which pages with `.range()` until an empty page, over a query
+ordered down to a unique column (without that, rows move between pages).
 
 ## Upserts null what they omit
 
@@ -228,4 +229,7 @@ anything from `dist`, or the client is built for the live project.
 with `isError: true` and reported to the responder. A `ValidationError` (a bad argument whose message
 says how to fix the call, which the model then does) is reported as an occurrence, counted against its
 watch; anything else is an error. Throw `ValidationError` only for input the caller can correct, never
-for a failure of ours. Never catch inside a tool to turn a failure into a normal-looking answer.
+for a failure of ours. Never catch inside a tool to turn a failure into a normal-looking answer. `desk.ts`
+answers `{ ok: false, error }` instead of throwing, and its tools throw `toolFailure(r)` (`src/toolFailure.ts`) on one:
+a refusal the caller can correct carries `input: true`, one with `saved` was already reported where it was dead-lettered
+(so it is answered with `isError` and not reported twice), and anything else is an error.

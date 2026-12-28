@@ -4,6 +4,7 @@
 // similarity to what he asked for, Apple's popularity order within an artist (a moderate boost, never a
 // ban), and skips (a penalty that builds up). Nothing is penalised for having been played. Every knob
 // is a row in music_settings, read on each build.
+import { allRows } from './paging.js';
 import { getClient } from './client.js';
 import * as appleMusic from './appleMusic.js';
 import * as lastfm from './lastfm.js';
@@ -131,13 +132,8 @@ async function libraryRows(): Promise<LibRow[]> {
   const stamp = last?.[0]?.synced_at;
   if (!stamp) throw new Error('music_library is empty: run the library sync (musicLibrary.sync) first');
   if (libCache && libCache.stamp === stamp) return libCache.rows;
-  const out: LibRow[] = [];
-  for (let from = 0; ; from += 1000) {
-    const { data, error } = await sb.from('music_library').select('catalog_id,name,artist,favorite,genre_names,media_kind').range(from, from + 999);
-    if (error) throw new Error(`music_library: ${error.message}`);
-    out.push(...(data as LibRow[]));
-    if (!data || data.length < 1000) break;
-  }
+  const out = await allRows<LibRow>((from, to) => sb.from('music_library')
+    .select('catalog_id,name,artist,favorite,genre_names,media_kind').order('catalog_id').range(from, to));
   libCache = { stamp, rows: out };
   return out;
 }
@@ -146,9 +142,8 @@ async function libraryRows(): Promise<LibRow[]> {
  *  time, so a build never waits on a cold artist. Answers with how many it fetched. */
 export async function warm(concurrency = 6): Promise<string> {
   const names = [...new Map((await libraryRows()).map((r) => [key(r.artist), r.artist])).values()];
-  const { data, error } = await getClient().from('music_artists').select('key,ranking_at');
-  if (error) throw new Error(`music_artists: ${error.message}`);
-  const fresh = new Set((data || []).filter((r: any) => r.ranking_at && Date.now() - Date.parse(r.ranking_at) < STALE_MS).map((r: any) => r.key));
+  const data = await allRows((from, to) => getClient().from('music_artists').select('key,ranking_at').order('key').range(from, to));
+  const fresh = new Set(data.filter((r: any) => r.ranking_at && Date.now() - Date.parse(r.ranking_at) < STALE_MS).map((r: any) => r.key));
   const todo = names.filter((n) => !fresh.has(key(n)));
   let i = 0, missing = 0;
   await Promise.all(Array.from({ length: concurrency }, async () => {
@@ -158,9 +153,9 @@ export async function warm(concurrency = 6): Promise<string> {
 }
 
 async function skipCounts(): Promise<Map<string, number>> {
-  const { data, error } = await getClient().from('music_skips').select('catalog_id,skips').gt('skips', 0);
-  if (error) throw new Error(`music_skips: ${error.message}`);
-  return new Map((data || []).map((r: any) => [r.catalog_id, r.skips]));
+  const data = await allRows((from, to) => getClient().from('music_skips').select('catalog_id,skips').gt('skips', 0)
+    .order('catalog_id').range(from, to));
+  return new Map(data.map((r: any) => [r.catalog_id, r.skips]));
 }
 
 async function artistRow(name: string): Promise<any> {

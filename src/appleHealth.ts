@@ -1,3 +1,4 @@
+import { allRows } from './paging.js';
 import { getClient } from './client.js';
 import { today } from './helpers.js';
 
@@ -42,9 +43,7 @@ export async function catalogue(): Promise<string> {
 
 /** Nights, keyed by the wake date. */
 export async function sleep(from: string, to: string): Promise<string> {
-  const { data, error } = await getClient().rpc('sleep_nights', { p_from: from, p_to: to });
-  if (error) throw new Error(error.message);
-  const rows = (data || []) as { night: string; bed_at: string; up_at: string; asleep_min: number; core_min: number;
+  const rows = await allRows((a, b) => getClient().rpc('sleep_nights', { p_from: from, p_to: to }).order('night').range(a, b)) as { night: string; bed_at: string; up_at: string; asleep_min: number; core_min: number;
     deep_min: number; rem_min: number; awake_min: number }[];
   if (!rows.length) return `No sleep recorded ${from} to ${to}.`;
   return 'woke\tbed → up\tasleep\tcore\tdeep\trem\tawake\n' + rows.map((r) =>
@@ -53,9 +52,7 @@ export async function sleep(from: string, to: string): Promise<string> {
 
 /** One type rolled up per calendar day. */
 export async function daily(type: string, from: string, to: string): Promise<string> {
-  const { data, error } = await getClient().rpc('health_daily', { p_type: type, p_from: from, p_to: to });
-  if (error) throw new Error(error.message);
-  const rows = (data || []) as { day: string; samples: number; avg: number; min: number; max: number; sum: number; unit: string | null }[];
+  const rows = await allRows((a, b) => getClient().rpc('health_daily', { p_type: type, p_from: from, p_to: to }).order('day').order('unit').range(a, b)) as { day: string; samples: number; avg: number; min: number; max: number; sum: number; unit: string | null }[];
   if (!rows.length) return `No ${type} recorded ${from} to ${to}. get_health_data with no type lists what exists.`;
   const unit = rows.find((r) => r.unit)?.unit ?? 'category value';
   return `${type} (${unit}), per day\nday\tsamples\tavg\tmin\tmax\tsum\n` + rows.map((r) =>
@@ -64,14 +61,13 @@ export async function daily(type: string, from: string, to: string): Promise<str
 
 /** Individual readings in a window — heart rate across a workout, every HRV reading this week. */
 export async function samples(type: string, from: string, to: string, limit: number): Promise<string> {
-  const { data, error } = await getClient().from('health_samples')
+  // `limit` goes up to 2000, past what one answer holds: pages, each asking only for what is still wanted.
+  const rows = await allRows((a, b) => a >= limit ? Promise.resolve({ data: [] }) : getClient().from('health_samples')
     .select('start_at, end_at, value, unit, label, source, metadata')
     .eq('type', type)
     .gte('start_at', nyMidnight(from))
     .lt('start_at', nyMidnight(addDays(to, 1)))
-    .order('start_at').limit(limit);
-  if (error) throw new Error(error.message);
-  const rows = data || [];
+    .order('start_at').order('id').range(a, Math.min(b, limit - 1)));
   if (!rows.length) return `No ${type} readings ${from} to ${to}.`;
   const head = rows.length === limit ? `First ${limit} readings — narrow the window for the rest.\n` : '';
   if (type === 'workout') {
