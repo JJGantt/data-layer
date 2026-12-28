@@ -28,6 +28,3 @@
     is stored in `workset_reports` and never logged. The CLI refuses a push from an agent's run without that approval.
   - The `workset` function: an edit that comes with a resent report is put on the stored one (`resent.mjs`). To ship it:
     `supabase functions deploy workset`.
-
-- **Failures and tests still missing.**
-  - Only the MacBook makes the daily Supabase dump, so a day it is offline at 04:15 has none (2026-12-23).

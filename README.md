@@ -1180,7 +1180,10 @@ read until an empty page, so a server row cap under the page size cannot cut it 
 insert of the rows does not work: triggers reject `list_items`, `sets` and `desk_commands`, and the rows
 the migrations seed collide with the backup's; `restore.mjs`'s header lists what it does about each. It
 runs in one transaction, so a failure changes nothing, and it refuses a host that is not local unless
-the host is named again with `--into`. `test/db/restore.test.mjs` proves the round trip. The files
+the host is named again with `--into`. `test/db/restore.test.mjs` proves the round trip. A dump the Pi
+made (2026-12-27, 1,335,772 rows in 172 tables) restored into a disposable local database in a minute and a half, and its contents matched
+the dump. The migrations' `cron.schedule` jobs run in a restored database too: `frame-slot-tick` can rewrite the
+one `frame_display` row within a minute, so expect that row to differ from the dump. Quit Docker once a local restore is checked: the MacBook is short of memory. The files
 in Storage are not in it: they have copies of their own (§ The uploaded files' backups). Login passwords and anything created in the dashboard and never written as a migration are in
 no backup at all either, which is why `bin/test-db` fails on a migration that depends on one.
 
@@ -1207,6 +1210,9 @@ a second copy on the rented Mac (next section).
 - **The MacBook takes over**: `com.jaredgantt.storage-cloud-backup` there, at 8 AM or its next wake, finds the last good run
   (`due.mjs`); if it began before the latest 10:00 UTC, it reports that Fly did not make the copy and makes it. Files pass through
   its temp folder one at a time, so it needs no room. A run only adds objects under names of its own, so both at once is harmless.
+- **Shown to work, 2026-12-27**: after Fly's first full copy (31,399 files), no file older than that run was missing and 118 sampled files, from
+  every bucket that had any in the copy, matched Supabase byte for byte. The MacBook's takeover then ran for real, told by `STORAGE_BACKUP_NOW` that the day's copy was
+  still due: it copied 493 new or changed files (371 MB) in under six minutes.
 - **What is kept, and the checks** are those of the rented Mac's copy below: every version and every deleted file stay for good.
   Files disappearing from `voice-clips`, `voice-attachments` and `rented-desk` raise nothing, since those are emptied on purpose.
 - **Reports** as `fly/storage-cloud-backup` (a beat every hour) and `mac/storage-cloud-backup` (daily), through `ops-job`.
