@@ -53,11 +53,33 @@ export async function storeImage(src: { path?: string; url?: string }): Promise<
   if (!bytes.length) throw new ValidationError('the image is empty');
   if (bytes.length > MAX_BYTES) throw new ValidationError(`the image is ${(bytes.length / 1048576).toFixed(1)} MB; the limit is 15 MB — shrink it first`);
   const name = uuid() + EXT[type];
-  await putWithRetry(name, () => getClient().storage.from(BUCKET).upload(name, bytes, { contentType: type, upsert: false }));
+  await putWithRetry(name, () => getClient().storage.from(BUCKET).upload(name, bytes, { contentType: type, upsert: false }), undefined, bytes.length);
   return name;
 }
 
-type PutError = { name?: string; message: string; status?: number | string } | null;
+type PutError = { name?: string; message: string; status?: number | string; originalError?: unknown } | null;
+
+/** What an upload failed with, down to the socket: `fetch failed` alone says only that no answer came, and
+ *  the reason (a reset, a name that did not resolve, a timeout) is in the causes under it. The HTTP status when
+ *  there was an answer, and how long the try ran and how much it was sending, which tell a dropped connection
+ *  from a slow one. */
+export function putFailure(e: NonNullable<PutError>, ms?: number, bytes?: number): string {
+  const parts: string[] = [];
+  const seen = new Set<unknown>();
+  const add = (x: any) => {
+    if (!x || typeof x !== 'object' || seen.has(x)) return;
+    seen.add(x);
+    const text = [x.code, x.message].filter((v) => v && v !== e.message).join(' ');
+    if (text && !parts.includes(text)) parts.push(text);
+    if (Array.isArray(x.errors)) x.errors.forEach(add);   // every address tried (AggregateError)
+    add(x.cause);
+  };
+  add(e.originalError);
+  if (Number(e.status)) parts.push(`HTTP ${e.status}`);
+  if (ms != null) parts.push(`after ${ms} ms`);
+  if (bytes != null) parts.push(`sending ${bytes} bytes`);
+  return parts.length ? `${e.message}: ${parts.join(', ')}` : e.message;
+}
 
 /** A failure the network or the server may not repeat: no answer at all (the Mac's link stalls for a
  *  few seconds at a time) or a 5xx. A 4xx is the request itself and is never retried. */
@@ -69,17 +91,20 @@ function transient(e: NonNullable<PutError>): boolean {
 /** Upload, retrying a transient failure after each of `delays` ms. A retry answered 409 means the
  *  earlier attempt landed and only its answer was lost, which is success. A failure the retry heals is
  *  an occurrence (console.warn); one that outlasts every retry is thrown, and the tool reports it. */
-export async function putWithRetry(name: string, put: () => Promise<{ error: PutError }>, delays = [1000, 3000]): Promise<void> {
+export async function putWithRetry(name: string, put: () => Promise<{ error: PutError }>, delays = [1000, 3000], bytes?: number): Promise<void> {
   let first: NonNullable<PutError> | null = null;
+  let why = '';   // the first failure in full
   for (let attempt = 0; ; attempt++) {
+    const began = Date.now();
     const { error } = await put();
     if (!error || (first && Number(error.status) === 409)) {
-      if (first) console.warn(`[images] storing ${name} failed (${first.message}); stored on try ${attempt + 1}`);
+      if (first) console.warn(`[images] storing ${name} failed (${why}); stored on try ${attempt + 1}`);
       return;
     }
-    first ??= error;
+    const failure = putFailure(error, Date.now() - began, bytes);
+    if (!first) { first = error; why = failure; }
     if (!transient(error) || attempt >= delays.length) {
-      throw new Error(`could not store the image: ${error.message}${attempt ? ` (after ${attempt + 1} tries)` : ''}`);
+      throw new Error(`could not store the image: ${failure}${attempt ? ` (after ${attempt + 1} tries)` : ''}`);
     }
     await new Promise((r) => setTimeout(r, delays[attempt]));
   }

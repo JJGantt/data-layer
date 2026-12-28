@@ -22,7 +22,7 @@ import WebSocket from 'ws';
 import { getClient } from './client.js';
 import { onInserts } from './realtime.js';
 import { uuid } from './helpers.js';
-import { BUCKET } from './images.js';
+import { BUCKET, putFailure } from './images.js';
 import { cropPng, diffFraction } from './pngDiff.js';
 import { activityMessage, agentWorker, failureIsError, MAC_LOCKED, screenLocked, AGENT_BEAT_MS, ASK_EXPIRE_MS, ASK_EXPIRED_ERROR, askExpired, bannerText, beatFailureLevel, endedMessage, HisInput, inUseRefusal, NO_SUCH_TAB, updateLive } from './handoff.js';
 import { followUp } from './desk.js';
@@ -716,10 +716,12 @@ async function publish(h: Ask, extra: Record<string, unknown> = {}): Promise<voi
   const store = async (png: Buffer) => {
     const name = `${uuid()}.png`;
     for (let attempt = 1; ; attempt++) {
+      const began = Date.now();
       const { error: up } = await getClient().storage.from(BUCKET).upload(name, png, { contentType: 'image/png', upsert: true });
       if (!up) return name;
-      if (attempt >= 3) throw new Error(`could not store the screenshot: ${up.message}`);
-      console.warn(`[handoff] ${handoff}: storing the screenshot failed (${up.message}); trying again`);
+      const why = putFailure(up, Date.now() - began, png.length);
+      if (attempt >= 3) throw new Error(`could not store the screenshot: ${why}`);
+      console.warn(`[handoff] ${handoff}: storing the screenshot failed (${why}); trying again`);
       await new Promise((r) => setTimeout(r, attempt === 1 ? 1000 : 3000));
     }
   };
