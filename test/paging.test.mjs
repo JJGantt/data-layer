@@ -7,7 +7,7 @@ import { fakeRest } from './fakeRest.mjs';
 const db = await fakeRest({ music_artists: 'key', music_skips: 'catalog_id' });
 const { allRows } = await import('../dist/paging.js');
 const lists = await import('../dist/lists.js');
-const { listSessions, turnSummaries } = await import('../dist/desk.js');
+const { listSessions, turnSummaries, listedSessions, formatSessions } = await import('../dist/desk.js');
 const { fixAt } = await import('../dist/location.js');
 const { samples } = await import('../dist/appleHealth.js');
 const { listRecipes } = await import('../dist/recipes.js');
@@ -48,6 +48,15 @@ test('the last answer of every session, of more sessions than one URL can name',
   const got = await turnSummaries(rows);
   assert.equal(got.size, 700);
   assert.equal(got.get(id(699)), 'did 699');
+});
+
+test('the session listing: every running and pinned one, 15 parked, the rest counted', () => {
+  const rows = many(60, (i) => ({ id: pad(i), n: i + 1, repo: 'r', worker: 'mac-desk', status: i < 20 ? 'resident' : 'parked', pinned: i >= 58 }));
+  const listed = listedSessions(rows);
+  assert.deepEqual(listed.map((r) => r.n), [...many(35, (i) => i + 1), 59, 60]);
+  const text = formatSessions(rows);
+  assert.equal(text.match(/^- \*\*/gm).length, listed.length);
+  assert.match(text, /and 23 older parked/);
 });
 
 test('where he was at a moment is the last fix before it, however many the hours before hold', async () => {
