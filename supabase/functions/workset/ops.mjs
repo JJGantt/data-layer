@@ -16,6 +16,9 @@ const OWN_500 = /^HTTP 500\b/;
 export const SERVICE = 'workset';
 export const MAX_LINES = 50;
 
+// The largest `diagnostic` passed on: the app's CrashReport (errors, steps, a crash's stack), about 20 KB at most.
+const MAX_DIAGNOSTIC = 200e3;
+
 const clip = (v, n = 160) => String(v == null ? '' : v).slice(0, n);
 
 /** One of the app's log lines → `{ kind: 'error' | 'occurrence', item }` for the responder, or null. */
@@ -26,13 +29,15 @@ export function lineFailure(l, now = new Date()) {
   const why = l.error ?? l.why ?? '';
   if (OWN_500.test(String(why))) return null;
   // Every other field the line carried goes with it: it is what the watch knew at that moment.
-  const { ev, t, build, level: _l, error: _e, why: _w, ...fields } = l;
+  const { ev, t, build, level: _l, error: _e, why: _w, diagnostic, ...fields } = l;
   const context = { at: t, build, look: 'Workset README § Failure reporting' };
   if (Object.keys(fields).length) context.fields = fields;
+  // Passed on unmarked as trusted: the token is in every copy of the app, so the responder rebuilds it by shape.
+  const knew = !occurrence && diagnostic && typeof diagnostic === 'object' && JSON.stringify(diagnostic).length <= MAX_DIAGNOSTIC;
   return {
     kind: occurrence ? 'occurrence' : 'error',
     item: { machine: 'client', service: SERVICE, message: `${SERVICE} ${clip(ev, 60)}${why ? `: ${clip(why)}` : ''}`,
-      at: now.toISOString(), context },
+      at: now.toISOString(), context, ...(knew ? { diagnostic } : {}) },
   };
 }
 

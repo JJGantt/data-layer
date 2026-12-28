@@ -17,6 +17,13 @@ describe('workset app lines', () => {
         fields: { reps: '8' } } });
   });
 
+  test('what the app knew goes beside the context, never marked trusted, and not when it is too big', () => {
+    const diagnostic = { kind: 'crash', signal: 5, threads: [] };
+    const { item } = lineFailure({ ev: 'app-crash', level: 'error', diagnostic, trusted: true }, now);
+    assert.deepEqual([item.diagnostic, item.trusted, item.context.fields], [diagnostic, undefined, { trusted: true }]);
+    assert.equal(lineFailure({ ev: 'app-crash', level: 'error', diagnostic: { x: 'y'.repeat(300e3) } }, now).item.diagnostic, undefined);
+  });
+
   test('a line named -failed or -broken is a failure without a level', () => {
     assert.equal(lineFailure({ ev: 'workout-start-failed' }, now).kind, 'error');
     assert.equal(lineFailure({ ev: 'motion-broken' }, now).kind, 'error');
