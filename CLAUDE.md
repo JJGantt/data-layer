@@ -177,7 +177,7 @@ to `supabase/functions/workset`, which accepts a token whose SHA-256 hex is in t
 (00160), so the function is the only way in and its rules are the access rules: a report takes only
 `reps, occurred_at, session, algorithm` (and `corrected_reps` / `deleted`, when the wrist edited it before it
 could be sent), and one with the same `occurred_at` and `reps` as a stored
-report is answered with that row instead of stored again (the app resends what it never heard back about); an amendment only `corrected_reps` / `deleted`, on a report
+report is answered with that row instead of stored again (the app resends what it never heard back about), with an edit the stored row lacks put on it (`resent.mjs`); an amendment only `corrected_reps` / `deleted`, on a report
 from the last two hours; a capture never overwrites.
 
 **A report is logged as whatever was armed when the set happened**, not when the report arrived, because the

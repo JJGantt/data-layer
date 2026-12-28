@@ -26,6 +26,7 @@
 // supabase/workset-function, with the OPS_TOKEN / OPS_URLS function secrets (ops.mjs).
 //
 // No JWT check (config.toml): the watch holds no Supabase JWT.
+import { lateEdit } from "./resent.mjs";
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import { deviceAuthorised } from "./auth.mjs";
 import { batchFailures, forward, ownFailure, responderUrls } from "./ops.mjs";
@@ -52,6 +53,14 @@ const json = (body: unknown, status = 200) =>
 const isInt = (v: unknown) => Number.isInteger(v);
 const optText = (v: unknown) => v === undefined || v === null || typeof v === "string";
 
+async function withEdit(row: Record<string, unknown>, sent: Record<string, unknown>) {
+  const patch = lateEdit(row, sent);
+  if (!patch) return row;
+  const { data, error } = await db.from("workset_reports").update(patch).eq("id", row.id).select();
+  if (error) throw new Error(`edit of resent report ${row.id}: ${error.message}`);
+  return data[0] ?? row;
+}
+
 async function fileReport(req: Request): Promise<Response> {
   const b = await req.json().catch(() => null);
   if (!b || !isInt(b.reps) || b.reps <= 0 || typeof b.occurred_at !== "string"
@@ -61,12 +70,12 @@ async function fileReport(req: Request): Promise<Response> {
     return json({ error: "bad report" }, 400);
   }
   // The app resends a report whose answer it never got (its queue), so one already stored for the same
-  // moment and count is answered with that row rather than stored twice.
+  // moment and count is answered with that row rather than stored twice, with any edit made since put on it.
   const stored = () => db.from("workset_reports").select()
     .eq("occurred_at", b.occurred_at).eq("reps", b.reps).limit(1);
   const prior = await stored();
   if (prior.error) throw new Error(`lookup: ${prior.error.message}`);
-  if (prior.data.length) return json(prior.data, 200);
+  if (prior.data.length) return json([await withEdit(prior.data[0], b)], 200);
   const { data, error } = await db.from("workset_reports")
     .insert({ reps: b.reps, occurred_at: b.occurred_at, session: b.session ?? null, algorithm: b.algorithm ?? null,
               corrected_reps: b.corrected_reps ?? null, deleted: b.deleted ?? false })
@@ -75,7 +84,7 @@ async function fileReport(req: Request): Promise<Response> {
   if (error?.code === "23505") {
     const twin = await stored();
     if (twin.error) throw new Error(`lookup: ${twin.error.message}`);
-    if (twin.data.length) return json(twin.data, 200);
+    if (twin.data.length) return json([await withEdit(twin.data[0], b)], 200);
   }
   if (error) throw new Error(`insert: ${error.message}`);
   return json(data, 201);
