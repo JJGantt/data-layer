@@ -106,7 +106,8 @@ of the screen or page) or, on the Pi, `selector` (that element plus a 24 px marg
 page changes), as fractions of it. The phone frames `full_image` on `focus`. `image` is the focus
 cropped out (`cropPng` in `src/pngDiff.ts`) for the watch, whose Full/Crop toggle is the `view` action,
 flipping `handoffs.whole`. A tap carries `full` when it was measured on `full_image`; it is placed in
-the rectangle the newest screenshot showed, which the agent keeps in memory. It takes a fresh screenshot of every open handoff
+the rectangle the screenshot it was made on showed: the agent keeps each handoff's last 8 in memory, by `seq`
+(`src/handoffShots.ts`). It takes a fresh screenshot of every open handoff
 when it starts, and an action on one with no screenshot held is dropped and answered with the screen as
 it is now, so a restart never ends a handoff. A share asked while the agent restarts (nobody subscribed) is claimed and answered at start if it is under 20 s old. A restart does end every live screen share (its helper
 dies with the agent), so restart it with `bin/restart-handoff-agent`, which waits until no share is open. A bare `launchctl kickstart` of it is refused on the Mac by claude-config `mac/bin/restart-guard`.
@@ -171,7 +172,13 @@ agent captures the screen again first; if the window moved or resized, or more t
 `HANDOFF_CHANGED_FRACTION` (5%) of its pixels changed (`src/pngDiff.ts`), nothing is done, the action
 is marked `the screen changed`, and he is sent the screen as it is now. The tolerance passes a blinking
 caret or a small animation; a scrolled, navigated or covered page is stopped. On the Mac the window is
-brought to the front before every action, since another app may have come forward since the screenshot.
+brought to the front before every action, since another app may have come forward since the screenshot; when
+that fails and another app is in front, the action fails rather than going to it.
+
+**Actions on one handoff run one at a time, in the order they arrive**, each checked against the screenshot
+it was made on (`handoff_actions.seq`), not the newest: a second quick tap on a screen the first one
+replaced is dropped, and quick taps on a screen that stays the same are all done. An action with no `seq`
+is checked against the newest. Endings wait their turn too, so text sent just before Done is typed first.
 
 A screen exists on one machine, so there is no fallback: a handoff whose machine is down is never
 claimed, and `sweepMissed` reports it. A `drive_screen` open that waits out its 30 s already raised

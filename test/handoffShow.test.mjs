@@ -94,3 +94,13 @@ test('the session is told what is really in front, without the address query, an
   assert.equal(describeShowing({ app: 'NoMachine' }), 'NoMachine');
   assert.doesNotMatch(linkLine('h', false), /live view of the Mac/);
 });
+
+test('an ask that cannot be put up leaves the one it displaced in front, and an expired one expired', async () => {
+  const deps = { ...mac([W('a', '7', '1', '7')]), publish: async () => { throw new Error('the Mac is locked'); } };
+  const h = row({ status: 'queued' }); db.tables.handoffs = [h, row({ id: 'other', session: 's2' })];
+  await assert.rejects(showAsk({ ...h }, false, deps), /locked/);
+  assert.equal(status('h'), 'queued'); assert.equal(status('other'), 'open');
+  const old = row({ status: 'cancelled', error: ASK_EXPIRED_ERROR }); db.tables.handoffs = [old, row({ id: 'other', session: 's2' })];
+  await assert.rejects(showAsk({ ...old }, false, deps), /locked/);
+  assert.equal(status('h'), 'cancelled'); assert.equal(old.error, ASK_EXPIRED_ERROR); assert.equal(status('other'), 'open');
+});

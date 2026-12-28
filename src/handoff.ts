@@ -306,7 +306,7 @@ export async function requestHandoff(target: string, note: string, f: Framing = 
   }
   const { data, error } = await getClient().from('handoffs')
     .insert({ target, note: note.slice(0, 300), session: sid || null,
-      app: f.app || null, region: reg || null, selector: f.selector || null, ...outcome })
+      app: f.app || null, region: reg || null, selector: f.selector || null, tab: f.tab || null, ...outcome })
     .select('id').single();
   if (error) throw new Error(`could not open the handoff: ${error.message}`);
   if (!sid) return { text: endedMessage(await until(data.id, ended)) };

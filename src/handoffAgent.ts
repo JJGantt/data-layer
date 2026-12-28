@@ -26,6 +26,7 @@ import { BUCKET } from './images.js';
 import { cropPng, diffFraction } from './pngDiff.js';
 import { activityMessage, agentWorker, failureIsError, MAC_LOCKED, screenLocked, AGENT_BEAT_MS, ASK_EXPIRE_MS, ASK_EXPIRED_ERROR, askExpired, bannerText, beatFailureLevel, endedMessage, HisInput, inUseRefusal, NO_SUCH_TAB, updateLive } from './handoff.js';
 import { followUp } from './desk.js';
+import { inOrder, Shots } from './handoffShots.js';
 import { judgeShot, pauseVerdict, type Look } from './handoffOutcome.js';
 import { CHROME_SCRIPT, chromeShowing, onShow, tabToShow, type ChromeWin, type Showing } from './handoffFront.js';
 import { signedRow } from './desksign.js';
@@ -193,6 +194,13 @@ export async function alreadyUp<W>(app: string, d: { front(): Promise<string | n
   return (await d.front()) === app ? d.window() : null;
 }
 
+/** After a raise that failed: a click or typing goes ahead only when the app is in front all the same. Anything else
+ *  in front would take input meant for this app. A screenshot needs no such check: it shows what is there. */
+export async function mustBeFront(app: string, why: string, front: () => Promise<string | null>): Promise<void> {
+  const now = await front();
+  if (now !== app) throw new Error(`could not bring ${app} to the front (${why}; ${now ?? 'an unknown app'} is there), so nothing was done`);
+}
+
 // AN APP AT A PASSWORD PROMPT KEEPS THE FRONT. While the app in front holds secure keyboard input (Terminal
 // at a `sudo` Password: prompt turns it on by itself), macOS refuses every activation a background process
 // asks for: `hands activate` (Accessibility's frontmost), NSRunningApplication.activate and AppleScript's
@@ -276,7 +284,7 @@ const raiseOrQuit = appRaiser(appRunning);
 /** The app brought to the front so what he taps on is its window, and the screen area its windows cover. The app is the owner name
  *  `hands windows` lists ('Google Chrome' for mac-chrome). */
 function macWindow(fixedApp?: string): Screen {
-  const front = async (h: Ask): Promise<(Rect & { dialog?: boolean }) | null> => {
+  const front = async (h: Ask, acting = false): Promise<(Rect & { dialog?: boolean }) | null> => {
     // A SYSTEM DIALOG ON SCREEN WINS (an authentication sheet, or a privacy prompt like "node wants access
     // to control Music"), with or without an app named. It floats above every app, so it is what he sees and
     // taps on whatever the handoff named, and raising that app beneath it moves the keyboard focus to the
@@ -288,9 +296,9 @@ function macWindow(fixedApp?: string): Screen {
       return '';
     })).trim();
     if (dialog) return { ...JSON.parse(dialog), dialog: true } as Rect & { dialog?: boolean };
-    return raiseApp(h);
+    return raiseApp(h, acting);
   };
-  const raiseApp = async (h: Ask): Promise<Rect | null> => {
+  const raiseApp = async (h: Ask, acting = false): Promise<Rect | null> => {
     const app = fixedApp || h.app;
     if (!app) throw new Error('mac-screen needs the app whose window to show (no system dialog is on screen)');
     if (h.target === 'mac-chrome') {
@@ -320,6 +328,7 @@ function macWindow(fixedApp?: string): Screen {
       // Apple Events) is killed with no stderr, so it is named rather than left as a bare 'Command failed'.
       const why = e.killed ? 'no answer in 10 s' : (String(e.stderr || '').trim() || String(e.message).split('\n')[0]);
       console.warn(`[handoff] could not bring ${app} to the front: ${why}`);
+      if (acting) await mustBeFront(app, why, frontName);
     }
     // An app on another Space has no window on screen until the switch to it finishes, so the window is
     // looked for again for a few seconds. An app with none at all (Keychain Access between its password
@@ -351,22 +360,22 @@ function macWindow(fixedApp?: string): Screen {
     async tap(h, rect, fx, fy, how = {}) {
       // Another app may have come to the front since the screenshot (he went to the Mac): the click is
       // meant for this app, so it is brought back first.
-      await front(h);
+      await front(h, true);
       await hands(['click', String(rect.x + fx * rect.w), String(rect.y + fy * rect.h), how.button || 'left',
         String(how.clicks || 1), (how.modifiers || []).join('+')].filter(Boolean));
     },
-    async hover(h, rect, fx, fy) { await front(h); await hands(['move', String(rect.x + fx * rect.w), String(rect.y + fy * rect.h)]); },
+    async hover(h, rect, fx, fy) { await front(h, true); await hands(['move', String(rect.x + fx * rect.w), String(rect.y + fy * rect.h)]); },
     async scroll(h, rect, fx, fy, direction, amount) {
-      await front(h);
+      await front(h, true);
       const [dx, dy] = scrollDelta(rect, direction, amount);
       await hands(['scroll', String(rect.x + fx * rect.w), String(rect.y + fy * rect.h), String(dx), String(dy)]);
     },
     async drag(h, rect, fx, fy, fx2, fy2) {
-      await front(h);
+      await front(h, true);
       await hands(['drag', String(rect.x + fx * rect.w), String(rect.y + fy * rect.h), String(rect.x + fx2 * rect.w), String(rect.y + fy2 * rect.h)]);
     },
-    async type(h, text) { await front(h); await hands(['type'], text); },
-    async key(h, combo) { await front(h); await hands(['key', combo]); },
+    async type(h, text) { await front(h, true); await hands(['type'], text); },
+    async key(h, combo) { await front(h, true); await hands(['key', combo]); },
   };
 }
 
@@ -532,16 +541,16 @@ function piBrowser(): Screen {
 const SCREENS: Record<string, () => Screen> = {
   'mac-screen': () => macWindow(), 'mac-chrome': () => macWindow('Google Chrome'), 'pi-browser': piBrowser,
 };
-const screens = new Map<string, Screen>();
+export const screens = new Map<string, Screen>();   // exported so a test can put a fake screen under a target
 const screenFor = (target: string) => {
   if (!screens.has(target)) screens.set(target, SCREENS[target]());
   return screens.get(target)!;
 };
-/** Each handoff's newest screenshot of the whole screen and the rectangle it shows, and the rectangle of
- *  `image` (the cropped picture the watch shows): what his next tap is measured in (the phone taps on
- *  the whole screen, the watch on `image`), and what the screen is checked against before anything is
- *  done there. */
-const shown = new Map<string, { full: Rect; rect: Rect; png: Buffer }>();
+/** Each handoff's recent screenshots of the whole screen, by `seq`, with the rectangle each shows, and the
+ *  rectangle of `image` (the cropped picture the watch shows): what a tap made on it is measured in (the
+ *  phone taps on the whole screen, the watch on `image`), and what the screen is checked against before
+ *  anything is done there. */
+const shown = new Shots<{ full: Rect; rect: Rect; png: Buffer }>();
 
 // AN ASK TO JARED EXPIRES ASK_EXPIRE_MS after its last activity (handoff.ts `askExpired`), quietly: a step he left
 // alone that long is one he did another way or is done with, and waking its session about it (to say it expired,
@@ -621,7 +630,7 @@ const ASK = 'id,target,app,region,selector,whole,session,driver,requested,tab,sh
 // targets are one screen; a session's own drives (driver 'session') are not asks and never queue.
 const screenOf = (target: string) => (target.startsWith('mac-') ? 'mac' : target);
 const sameScreen = (target: string) => Object.keys(SCREENS).filter((t) => screenOf(t) === screenOf(target));
-let answering: string[] = [];
+export const answering: string[] = [];   // filled by `start`
 
 async function frontAsk(target: string, except?: string): Promise<string | null> {
   let q = getClient().from('handoffs').select('id').is('driver', null).eq('status', 'open').in('target', sameScreen(target));
@@ -700,8 +709,8 @@ async function publish(h: Ask, extra: Record<string, unknown> = {}): Promise<voi
   // watch has no room for that: `image` is the focus alone (or everything, after his Full toggle).
   const crop = f.focus && !h.whole ? cropPng(f.png, f.focus) : null;
   const fo = crop ? f.focus! : null;
-  shown.set(handoff, { full: f.rect, png: f.png, rect: fo
-    ? { x: f.rect.x + fo.x * f.rect.w, y: f.rect.y + fo.y * f.rect.h, w: fo.w * f.rect.w, h: fo.h * f.rect.h } : f.rect });
+  const held = { full: f.rect, png: f.png, rect: fo
+    ? { x: f.rect.x + fo.x * f.rect.w, y: f.rect.y + fo.y * f.rect.h, w: fo.w * f.rect.w, h: fo.h * f.rect.h } : f.rect };
   // A dropped request on the Mac's network (`fetch failed`) is tried again twice, 1 s then 3 s later,
   // each retry counted; only a third failure fails the handoff.
   const store = async (png: Buffer) => {
@@ -732,11 +741,14 @@ async function publish(h: Ask, extra: Record<string, unknown> = {}): Promise<voi
   const size = crop ? pngSize(crop) : { width: f.width, height: f.height };
   const { data: cur, error: seqErr } = await getClient().from('handoffs').select('seq').eq('id', handoff).single();
   if (seqErr) throw new Error(`could not read the handoff: ${seqErr.message}`);
-  const live = await updateLive(handoff, { image, ...size, full_image: full, focus: f.focus, typing_into, ...(showing ? { showing } : {}), seq: (cur?.seq || 0) + 1, ...extra })
+  const seq = (cur?.seq || 0) + 1;
+  shown.put(handoff, seq, held);   // before the row says so: an action on it can arrive the moment it does
+  const live = await updateLive(handoff, { image, ...size, full_image: full, focus: f.focus, typing_into, ...(showing ? { showing } : {}), seq, ...extra })
     .catch((e) => { throw new Error(`could not record the screenshot: ${e.message}`); });
   if (!live) {
     console.log(`[handoff] ${handoff} ended while its screenshot was being taken; left ended`);
-    shown.delete(handoff);
+    // Whoever ended it did not come through here: its banner, its window and the next ask in line are seen to now.
+    await tellSession(handoff, true);
     return;
   }
   if (!expiries.has(handoff)) arm(handoff);
@@ -862,7 +874,7 @@ function lookAt(h: Ask): Look {
     },
     async shot() {
       if (h.target.startsWith('mac-')) {
-        const full = shown.get(h.id)?.full || JSON.parse(await hands(['screen', '1', '1'])) as Rect;
+        const full = shown.at(h.id)?.full || JSON.parse(await hands(['screen', '1', '1'])) as Rect;
         return captureRect(full);
       }
       return (await screenFor(h.target).shot(h)).png;
@@ -885,7 +897,7 @@ async function tellSession(handoff: string, bySession = false): Promise<void> {
 async function told(handoff: string, bySession: boolean): Promise<void> {
   await closeTerminalOf(handoff);
   hideBanner(handoff);
-  shown.delete(handoff);
+  shown.drop(handoff);
   clearTimeout(expiries.get(handoff)); expiries.delete(handoff); drives.delete(handoff);
   clearTimeout(nudges.get(handoff)); nudges.delete(handoff);
   clearTimeout(askTimers.get(handoff)); askTimers.delete(handoff);
@@ -980,7 +992,23 @@ export async function showAsk(h: any, soft: boolean, d: ShowDeps = macShow): Pro
     const { error } = await sb.from('handoffs').update({ status: 'queued', error: null, updated_at: new Date().toISOString() }).eq('id', h.id).eq('status', 'cancelled');
     if (error) throw new Error(`could not reopen the expired ask: ${error.message}`);
   }
-  if (what !== 'show') await takeFront(h.target, h.id, true);
+  const front = what === 'show' ? null : await frontAsk(h.target, h.id);
+  try {
+    if (what !== 'show') await takeFront(h.target, h.id, true);
+    return await putUp(h, soft, d, what);
+  } catch (e) {
+    // It could not be shown: the ask it displaced is in front again, and an expired one is expired again.
+    // `promote` is no help here: on a locked Mac it would fail every queued ask in turn.
+    const back = async (id: string, was: string, to: Record<string, unknown>) => {
+      const { error } = await sb.from('handoffs').update({ ...to, updated_at: new Date().toISOString() }).eq('id', id).eq('status', was);
+      if (error) console.error(`[handoff] ${id}: not put back after ${h.id} could not be shown: ${error.message}`);
+    };
+    if (what === 'revive') await back(h.id, 'queued', { status: 'cancelled', error: ASK_EXPIRED_ERROR });
+    if (front) await back(front, 'queued', { status: 'open' });
+    throw e;
+  }
+}
+async function putUp(h: any, soft: boolean, d: ShowDeps, what: string): Promise<null> {
   const was = await d.front();
   let tab = '';
   if (h.target === 'mac-chrome' && h.showing?.tab) {
@@ -996,7 +1024,14 @@ export async function showAsk(h: any, soft: boolean, d: ShowDeps = macShow): Pro
   return null;
 }
 
-async function act(a: any): Promise<void> {
+// ONE ACTION AT A TIME ON ONE HANDOFF, in the order they arrived. Two at once each check the screen before either
+// has changed it, and the second then lands on whatever the first brought up. An action waiting its turn is
+// checked against the screenshot it was made on (`seq`), never the one the action before it made: he had not
+// seen that one. A small change (a counter, a typed letter) still lets quick taps on one button through.
+const turn = inOrder();
+export const act = (a: any): Promise<void> => turn(a.handoff, () => perform(a));
+
+async function perform(a: any): Promise<void> {
   const sb = getClient();
   const { data: h, error: herr } = await sb.from('handoffs').select(`${ASK},status,taps,typed,error`).eq('id', a.handoff).single();
   if (herr) console.error(`[handoff] action ${a.id}: could not read handoff ${a.handoff}: ${herr.message}`);
@@ -1040,9 +1075,9 @@ async function act(a: any): Promise<void> {
   // and so is every tap, whose spot means something only on the screenshot it was measured on.
   const pointed = ['tap', 'hover', 'scroll', 'drag'].includes(a.kind);
   const checked = pointed || ((a.kind === 'text' || a.kind === 'key') && h.driver !== 'session');
+  const before = shown.at(h.id, a.seq);
   if (checked) {
-    const before = shown.get(h.id);
-    // No screenshot held for it here (this agent restarted while it was open): the action could not be
+    // No screenshot held for it here (this agent restarted while it was open, or many newer ones since): the action could not be
     // checked against what he saw, so nothing is done and he gets the screen as it is now, as when the
     // screen changed. Ending the handoff for it would wake the session over the agent's own restart.
     if (!before) {
@@ -1068,11 +1103,10 @@ async function act(a: any): Promise<void> {
       return;
     }
   }
-  const perform = async () => {
+  const input = async () => {
     if (pointed) {
       if (!(a.x >= 0 && a.x <= 1 && a.y >= 0 && a.y <= 1)) throw new Error(`${a.kind} outside the screenshot`);
-      const s = shown.get(h.id)!;
-      const rect = a.full ? s.full : s.rect, p = a.params || {};
+      const rect = a.full ? before!.full : before!.rect, p = a.params || {};
       if (a.kind === 'tap') await screen.tap(h, rect, a.x, a.y, { button: p.button, clicks: p.clicks, modifiers: p.modifiers });
       else if (a.kind === 'hover') await screen.hover(h, rect, a.x, a.y);
       else if (a.kind === 'scroll') await screen.scroll(h, rect, a.x, a.y, String(p.direction), Number(p.amount));
@@ -1084,17 +1118,19 @@ async function act(a: any): Promise<void> {
       await sb.from('handoffs').update({ whole: h.whole }).eq('id', h.id);
     }
   };
+  let acted = false;
   try {
     // A session's input on the Mac is marked as its own; his taps on a handoff are his.
-    if (h.driver === 'session' && h.target.startsWith('mac-') && (pointed || a.kind === 'text' || a.kind === 'key')) await hisInput.own(perform);
-    else await perform();
+    if (h.driver === 'session' && h.target.startsWith('mac-') && (pointed || a.kind === 'text' || a.kind === 'key')) await hisInput.own(input);
+    else await input();
+    acted = true;
     await finish({});
   } catch (e: any) {
     console.error(`[handoff] ${a.kind} on ${h.target} failed: ${e.message}`);
     await finish({ error: String(e.message).slice(0, 300) });
   }
   if (a.kind !== 'refresh' && a.kind !== 'view') await new Promise((r) => setTimeout(r, SETTLE_MS));
-  const count = pointed || a.kind === 'key' ? { taps: h.taps + 1 } : a.kind === 'text' ? { typed: h.typed + 1 } : {};
+  const count = !acted ? {} : pointed || a.kind === 'key' ? { taps: h.taps + 1 } : a.kind === 'text' ? { typed: h.typed + 1 } : {};
   try { await publish(h, count); }
   catch (e: any) { await fail(h.id, `could not screenshot ${h.target} after a ${a.kind}: ${e.message}`); }
 }
@@ -1104,7 +1140,7 @@ export function start(targets: string[]): void {
   const unknown = targets.filter((t) => !SCREENS[t]);
   if (unknown.length) throw new Error(`unknown handoff target(s): ${unknown.join(', ')}`);
   if (!targets.length) throw new Error('no handoff targets to answer');
-  answering = targets;
+  answering.splice(0, answering.length, ...targets);
   const mine = (row: any) => targets.includes(row.target);
   onInserts('handoffs', opened, 0, mine);
   // A handoff left open across a restart has no screenshot held here: one is taken now, so his next tap
@@ -1168,7 +1204,7 @@ export function start(targets: string[]): void {
         const last = await lastActivity(h.id, h.created_at, h.active_at);
         if (h.driver === 'session' && Date.now() - last >= EXPIRE_MS) { expire(h.id).catch((e: any) => console.error(`[handoff] ${h.id}: expiring failed: ${e.message}`)); continue; }
         arm(h.id, last);
-        publish(h).catch((e: any) => console.error(`[handoff] ${h.id}: fresh screenshot at start failed: ${e.message}`));
+        turn(h.id, () => publish(h)).catch((e: any) => console.error(`[handoff] ${h.id}: fresh screenshot at start failed: ${e.message}`));
       }
       // One that ended while this agent was down left the next in line queued.
       for (const t of new Set(targets.map(screenOf))) {

@@ -19,18 +19,19 @@ function matches(row, key, expr) {
 }
 
 /** { tables, log, refuse, close }: `tables` is the data (name -> rows), `log` every write as 'METHOD table',
- *  `refuse` a function (method, table, body) that returns a message to fail that request with. */
+ *  `refuse` a function (method, table, body) that returns a message (or a { message, code }) to fail that request with. */
 export async function fakeRest(keys = {}) {
   const db = { tables: {}, log: [], refuse: null, nextId: 1 };
   const server = createServer(async (req, res) => {
     let body = ''; for await (const c of req) body += c;
     const url = new URL(req.url, 'http://x'), table = url.pathname.split('/').pop();
     const answer = (status, v) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(v === undefined ? '' : JSON.stringify(v)); };
+    if (url.pathname.startsWith('/storage/')) return answer(200, { Key: url.pathname, Id: 'x' });   // an upload: accepted, not kept
     try {
       const sent = body ? JSON.parse(body) : null;
       if (req.method !== 'GET') db.log.push(`${req.method} ${table}`);
       const no = db.refuse?.(req.method, table, sent);
-      if (no) return answer(400, { message: no, code: 'TEST' });
+      if (no) return answer(400, no.message ? no : { message: no, code: 'TEST' });
       const rows = (db.tables[table] ??= []);
       const hit = (r) => [...url.searchParams].every(([k, v]) => NOT_FILTERS.has(k) || matches(r, k, v));
       let out;
