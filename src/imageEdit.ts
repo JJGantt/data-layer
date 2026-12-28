@@ -1,11 +1,11 @@
 // One edit of one picture by the image model, for the hub's /image-edit page (status-hub docs/IMAGE-EDIT.md).
-// The page sends only the part of the photo that was selected; this never sees the rest. Answered as
+// The page sends only the part of the photo that was selected, and any reference photos added; this never sees the rest.
+// The hub writes the whole prompt (status-hub server/lib/imageapi.js), so it is passed through as it comes. Answered as
 // `home_requests` kind `image_edit` (homeRequests.ts), by the Mac only: its Codex is signed in to the ChatGPT Plus
 // account, and the Pi's is on a free one, whose Codex has no image tool.
 //
 // The model is reached through Codex's built-in image tool, on the ChatGPT plan, so an edit costs part of the plan's
-// allowance and no money. When that allowance is used up, and only then, the edit goes to OpenAI's API instead, on
-// Jared's API credits (`viaApi`). Codex runs in a home of its own (HOME), never ~/.codex: it keeps every
+// allowance and no money. When that is used up the row ends as `limit`, and the hub makes the edit by OpenAI's API. Codex runs in a home of its own (HOME), never ~/.codex: it keeps every
 // image it makes several times over (a rollout, a generated_images folder, a sqlite history) and deletes none
 // of it, so this home is emptied after each run. The login is shared by symlink, since two copies of one
 // ChatGPT login break as soon as either refreshes its token.
@@ -51,18 +51,14 @@ function refusal(log: string): Why {
   return why;
 }
 
-/** What the image model is asked: his words, and what makes the answer fit back where the crop came from. */
-export function imagePrompt(words: string): string {
-  return `${words.trim()}
-
-The attached image is a rectangle cut out of a larger photo, and the result is put back in exactly the same place. Keep the framing, the scale and the position of everything the same as in the attached image, and return the whole rectangle in the same shape. Change only what is asked for above. Everything else stays as it is, with the same lighting, colours, sharpness and grain, and whatever reaches the edges of the image still meets them at the same points.`;
-}
-
-/** What Codex is told: call the tool once, with the prompt passed through unchanged. */
-export function wrapper(prompt: string): string {
-  return 'Call the image_gen tool exactly once, editing the attached image. Its prompt must be the text between '
+/** What Codex is told: call the tool once, with the prompt passed through unchanged. The first picture is the one
+ *  edited; `refs` more after it are only seen. */
+export function wrapper(prompt: string, refs = 0): string {
+  return `Call the image_gen tool exactly once, editing the ${refs ? 'first ' : ''}attached image. Its prompt must be the text between `
     + '<<<IMAGE_PROMPT and IMAGE_PROMPT>>> below, character for character: do not reword, shorten, extend, restructure or '
-    + 'add to it. Call it with num_last_images_to_include set to 1, so the attached image is the one edited. Do not load '
+    + `add to it. Call it with num_last_images_to_include set to ${refs + 1}, so ${refs
+      ? `the first attached image is the one edited and the ${refs} after it ${refs > 1 ? 'are' : 'is'} seen for reference`
+      : 'the attached image is the one edited'}. Do not load `
     + 'any skill, run no command, and do nothing after it returns: do not save, copy or describe the image.'
     + `\n\n<<<IMAGE_PROMPT\n${prompt}\nIMAGE_PROMPT>>>`;
 }
@@ -131,16 +127,19 @@ function run(cmd: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: num
 
 const EXTRA_PATH = ['/usr/local/bin', '/opt/homebrew/bin', '/usr/bin', '/bin'];
 
-/** Edit the picture `bytes` (a JPEG) as `words` ask → the picture the model made, a PNG of its own size. */
-export async function generate(bytes: Buffer, words: string, { home = HOME, codex = process.env.CODEX_BIN || 'codex', timeoutMs = RUN_MS } = {}): Promise<Buffer> {
+/** Edit the first of `pictures` (JPEGs; the rest are references) as `prompt` asks → the picture the model made, a PNG of its own size. */
+export async function generate(pictures: Buffer[], prompt: string, { home = HOME, codex = process.env.CODEX_BIN || 'codex', timeoutMs = RUN_MS } = {}): Promise<Buffer> {
   prepareHome(home);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'image-edit-'));
   try {
-    const src = path.join(dir, 'part.jpg');
-    fs.writeFileSync(src, bytes);
+    const files = pictures.map((bytes, i) => {
+      const f = path.join(dir, i ? `reference-${i}.jpg` : 'part.jpg');
+      fs.writeFileSync(f, bytes);
+      return f;
+    });
     // The prompt goes before -i, which takes every argument after it as an image.
     const args = ['exec', '--enable', 'image_generation', '--skip-git-repo-check', '--sandbox', 'read-only', '--cd', dir,
-      wrapper(imagePrompt(words)), '-i', src];
+      wrapper(prompt, files.length - 1), '-i', ...files];
     const env = { ...process.env, CODEX_HOME: home, PATH: [process.env.PATH, ...EXTRA_PATH].filter(Boolean).join(':') };
     const { code, log, out } = await run(codex, args, env, timeoutMs);
     const why = noEdit(log);
@@ -161,85 +160,25 @@ export async function generate(bytes: Buffer, words: string, { home = HOME, code
   }
 }
 
-const API_URL = 'https://api.openai.com/v1/images/edits';
-const API_MODEL = 'gpt-image-2.6-sunburst';     // of OpenAI's two current ones, the one for precise edits
-const API_KEY_FILE = path.join(os.homedir(), '.config/openai-api-key');
-const API_MS = 4 * 60_000;
-const API_PIXELS = 1.5e6;                        // what Codex's answers come back with
-
-/** Width and height of a JPEG, from its frame header. */
-export function jpegSize(b: Buffer): [number, number] {
-  for (let i = 2; i + 9 < b.length && b[i] === 0xff;) {
-    const m = b[i + 1];
-    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return [b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)];
-    i += 2 + b.readUInt16BE(i + 2);
-  }
-  throw new Error('the picture is not a JPEG with a size');
-}
-
-/** The size asked of the API for a part of w x h: its shape, about API_PIXELS in all. The API takes edges in multiples of
- *  16 and nothing longer than 3:1. */
-export function apiSize(w: number, h: number): string {
-  const by16 = (n: number) => Math.round(n / 16) * 16;
-  const ratio = Math.min(2.95, Math.max(1 / 2.95, w / h));
-  return `${by16(Math.sqrt(API_PIXELS * ratio))}x${by16(Math.sqrt(API_PIXELS / ratio))}`;
-}
-
-/** The same edit by OpenAI's API, paid from the API credits. */
-export async function viaApi(bytes: Buffer, words: string, { fetchImpl = fetch as typeof fetch, keyFile = API_KEY_FILE, timeoutMs = API_MS } = {}): Promise<Buffer> {
-  const key = fs.readFileSync(keyFile, 'utf8').trim();
-  const form = new FormData();
-  form.set('model', API_MODEL);
-  form.set('prompt', imagePrompt(words));
-  form.set('size', apiSize(...jpegSize(bytes)));
-  form.set('quality', 'high');
-  form.set('image', new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }), 'part.jpg');
-  const r = await fetchImpl(API_URL, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form, signal: AbortSignal.timeout(timeoutMs) });
-  const text = await r.text();
-  if (!r.ok) {
-    if (/credit_balance_exhausted|insufficient_quota/.test(text)) throw new NoEdit('limit', 'no API credits', null, { said: 'No API credits' });
-    if (text.includes('moderation_blocked')) throw new NoEdit('refused', 'the image model refused this edit', null, refusal(text));
-    throw new Error(`OpenAI's API answered ${r.status}: ${text.slice(0, 600)}`);
-  }
-  const answer = JSON.parse(text), made = answer.data?.[0]?.b64_json;
-  if (!made) throw new Error(`OpenAI's API answered without a picture: ${text.slice(0, 600)}`);
-  console.log(`[image_edit] made by the API, tokens in ${answer.usage?.input_tokens} out ${answer.usage?.output_tokens}`);
-  return Buffer.from(made, 'base64');
-}
-
-type Make = (bytes: Buffer, words: string) => Promise<Buffer>;
-
-/** An edit on the plan, or on the API credits while the plan's allowance is used up. Nothing else falls back: a refusal
- *  would be refused again, and a broken Codex is reported rather than paid around. */
-export async function edit(bytes: Buffer, words: string, plan: Make = generate, api: Make = viaApi): Promise<Buffer> {
-  try { return await plan(bytes, words); }
-  catch (limit) {
-    if (!(limit instanceof NoEdit) || limit.code !== 'limit') throw limit;
-    try { return await api(bytes, words); }
-    catch (e: any) {
-      if (e instanceof NoEdit && e.code === 'refused') throw e;
-      // Out of credits is his to see on the page, beside when the plan is back; any other failure is a fault to report.
-      if (!(e instanceof NoEdit)) console.error(`[image_edit] the API fallback failed: ${e.message || e}`);
-      throw new NoEdit('limit', limit.message, limit.resetsAt, e instanceof NoEdit ? e.why : {});
-    }
-  }
-}
-
 // One run at a time: emptyHome would delete a second run's files from under it.
 let last: Promise<unknown> = Promise.resolve();
 
-const NAME = /^[0-9a-f-]{36}-in\.jpg$/;
+const NAME = /^[0-9a-f-]{36}-in\.jpg$/, REF = /^[0-9a-f-]{36}-ref\d\.jpg$/;
 
-/** Answer one request: read the part from the bucket, edit it, store the result → its name there. */
-export function local(args: Record<string, unknown>, make: Make = edit, sb: any = getClient()): Promise<string> {
+/** Answer one request: read the part and its references from the bucket, edit it, store the result → its name there. */
+export function local(args: Record<string, unknown>, make: typeof generate = generate, sb: any = getClient()): Promise<string> {
   const mine = last.then(async () => {
     const input = String(args.input || ''), words = String(args.prompt || '').trim();
-    if (!NAME.test(input)) throw new ValidationError('no picture to edit');
+    const refs = Array.isArray(args.refs) ? args.refs.map(String) : [];
+    if (!NAME.test(input) || !refs.every((n) => REF.test(n))) throw new ValidationError('no picture to edit');
     if (!words) throw new ValidationError('no edit was asked for');
     const files = sb.storage.from(BUCKET);
-    const got = await files.download(input);
-    if (got.error) throw new Error(`reading the picture failed: ${got.error.message}`);
-    const out = await make(Buffer.from(await got.data.arrayBuffer()), words);
+    const pictures = await Promise.all([input, ...refs].map(async (n) => {
+      const got = await files.download(n);
+      if (got.error) throw new Error(`reading ${n} failed: ${got.error.message}`);
+      return Buffer.from(await got.data.arrayBuffer()) as Buffer;
+    }));
+    const out = await make(pictures, words);
     const name = input.replace(/-in\.jpg$/, '-out.png');
     const put = await files.upload(name, out, { contentType: 'image/png', upsert: true });
     if (put.error) throw new Error(`storing the edit failed: ${put.error.message}`);
