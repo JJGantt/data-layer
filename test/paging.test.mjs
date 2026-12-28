@@ -7,7 +7,7 @@ import { fakeRest } from './fakeRest.mjs';
 const db = await fakeRest({ music_artists: 'key', music_skips: 'catalog_id' });
 const { allRows } = await import('../dist/paging.js');
 const lists = await import('../dist/lists.js');
-const { listSessions } = await import('../dist/desk.js');
+const { listSessions, turnSummaries } = await import('../dist/desk.js');
 const { fixAt } = await import('../dist/location.js');
 const { samples } = await import('../dist/appleHealth.js');
 const { listRecipes } = await import('../dist/recipes.js');
@@ -39,6 +39,15 @@ test('list items: open, dated and completed', async () => {
 test('sessions', async () => {
   db.tables.desk_sessions = many(1300, (i) => ({ id: pad(i), last_seen: '2026-12-01', status: 'evicted' }));
   assert.equal((await listSessions()).length, 1300);
+});
+
+test('the last answer of every session, of more sessions than one URL can name', async () => {
+  const at = '2026-12-01T10:00:00+00:00', id = (i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+  const rows = many(700, (i) => ({ id: pad(i), claude_session_id: id(i), reply_at: at }));
+  db.tables.desk_turns = rows.map((r, i) => ({ conversation: r.claude_session_id, at, summary: `did ${i}` }));
+  const got = await turnSummaries(rows);
+  assert.equal(got.size, 700);
+  assert.equal(got.get(id(699)), 'did 699');
 });
 
 test('where he was at a moment is the last fix before it, however many the hours before hold', async () => {

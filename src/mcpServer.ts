@@ -781,8 +781,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       return text(await desk.sessionTurns(String(a.session || ''), a.turns === undefined ? 3 : Number(a.turns)));
     }
     if (name === 'get_sessions') {
-      const rows = await desk.listSessions();
-      return text(desk.formatSessions(await desk.numberSessions(rows), await desk.turnSummaries(rows)));
+      const rows = await desk.numberSessions(await desk.listSessions());
+      return text(desk.formatSessions(rows, await desk.turnSummaries(rows)));
     }
     if (name === 'bedroom_tv') {
       const op = String(a.op || '') as bedroomTv.Op;

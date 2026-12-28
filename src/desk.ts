@@ -1296,9 +1296,13 @@ export async function turnSummaries(rows: DeskSession[]): Promise<Map<string, st
   const out = new Map<string, string>();
   const withReply = rows.filter((r) => r.reply_at);
   if (!withReply.length) return out;
-  const data = await allRows((from, to) => getClient().from('desk_turns').select('conversation,at,summary')
-    .in('conversation', [...new Set(withReply.map(conversationOf))]).not('summary', 'is', null)
-    .order('conversation').order('at').range(from, to));
+  // The ids travel in the URL, and the gateway answers a bare 400 to one of about 15 KB (400 ids).
+  const ids = [...new Set(withReply.map(conversationOf))], data: any[] = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    data.push(...await allRows((from, to) => getClient().from('desk_turns').select('conversation,at,summary')
+      .in('conversation', ids.slice(i, i + 100)).not('summary', 'is', null)
+      .order('conversation').order('at').range(from, to)));
+  }
   const byTurn = new Map(data.map((t: any) => [`${t.conversation}@${new Date(t.at).getTime()}`, t.summary as string]));
   for (const r of withReply) {
     const summary = byTurn.get(`${conversationOf(r)}@${new Date(r.reply_at!).getTime()}`);

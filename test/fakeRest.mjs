@@ -26,6 +26,7 @@ export async function fakeRest(keys = {}) {
     let body = ''; for await (const c of req) body += c;
     const url = new URL(req.url, 'http://x'), table = url.pathname.split('/').pop();
     const answer = (status, v) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(v === undefined ? '' : JSON.stringify(v)); };
+    if (req.url.length > 12_000) { res.writeHead(400); return res.end('Bad Request'); }   // the gateway refuses a long URL
     if (url.pathname.startsWith('/storage/')) return answer(200, { Key: url.pathname, Id: 'x' });   // an upload: accepted, not kept
     try {
       const sent = body ? JSON.parse(body) : null;
