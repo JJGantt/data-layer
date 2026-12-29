@@ -51,6 +51,9 @@ to him or something on his phone (`linkLine`). Two things keep that true:
   selects it; an id Chrome does not have fails the ask.
   Chrome is read and moved through ScriptingBridge (`CHROME_SCRIPT`), which reaches the process named. With two Chromes
   running, a script's `Application(<pid>)` can be answered by the other one: do not go back to it.
+  macOS now and then says a running Chrome is not there; `chromeWins` asks again twice, each counted, and only a third
+  miss is an error. Try the script only from the Mac's desktop session (the agent, or a session there): over plain SSH
+  the lookup always fails, and `tell application "Google Chrome"` puts a permission prompt on his screen.
 - **When he opens it, it is put in front again** (`showAsk`, `src/handoffFront.ts`). He often comes minutes or hours
   later, and other sessions, his own use of the Mac and dialogs all move what is in front in between. The ask records
   what it was showing (`handoffs.showing`), and the hub sends a `show` action when he taps the link, the push, or the

@@ -14,6 +14,9 @@ export type Showing = { app: string | null; title?: string; url?: string; tab?: 
   /** Every Chrome tab open when it went up: one in front that is not among these opened since. */
   known?: string[] };
 
+/** How CHROME_SCRIPT's error starts when macOS did not give it the process. Nothing has been moved then, so it can be asked again. */
+export const NOT_REACHED = 'macOS did not reach Chrome pid';
+
 /**
  * Reads one Chrome's windows (argv: pid), or puts one tab in front within it (argv: pid, window id, tab id); either way
  * it prints the windows afterwards. Through ScriptingBridge because it reaches the process named: with two Chromes
@@ -22,7 +25,12 @@ export type Showing = { app: string | null; title?: string; url?: string; tab?: 
 export const CHROME_SCRIPT = `function run(argv) {
   ObjC.import('ScriptingBridge');
   const app = $.SBApplication.applicationWithProcessIdentifier(Number(argv[0]));
-  if (app.isNil() || !app.isRunning) throw new Error('no Chrome with pid ' + argv[0]);
+  if (app.isNil() || !app.isRunning) {
+    ObjC.import('AppKit');
+    const seen = !$.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(argv[0])).isNil();
+    throw new Error('${NOT_REACHED} ' + argv[0] + ': ScriptingBridge ' + (app.isNil() ? 'has no application for it' : 'says it is not running')
+      + ', AppKit ' + (seen ? 'lists it' : 'does not list it'));
+  }
   const list = (o, k) => { const a = o.valueForKey(k).get, out = []; for (let i = 0, n = a.isNil() ? 0 : a.count; i < n; i++) out.push(a.objectAtIndex(i)); return out; };
   const v = (o, k) => ObjC.unwrap(o.valueForKey(k));
   const id = (o) => String(v(o, 'id'));
@@ -39,6 +47,14 @@ export const CHROME_SCRIPT = `function run(argv) {
     return { id: id(w), active: (tabs[v(w, 'activeTabIndex') - 1] || {}).id || '', tabs };
   }));
 }`;
+
+/** Why an `osascript` run failed, in one line: Node's own message is the whole script, with the reason after it. */
+export function scriptFailure(e: any, seconds: number): string {
+  if (e?.killed) return `osascript gave no answer in ${seconds} s`;
+  const said = String(e?.stderr || '').trim().split('\n').map((l) => l.trim()).filter(Boolean);
+  const why = said.find((l) => l.includes('execution error:')) || said.at(-1);
+  return why ? why.replace(/^.*?execution error: (Error: )*/, '') : `osascript exited ${e?.code ?? '?'} and said nothing`;
+}
 
 /** What Chrome has in front, as an ask records it. */
 export function chromeShowing(app: string | null, wins: ChromeWin[]): Showing {

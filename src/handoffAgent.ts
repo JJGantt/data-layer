@@ -28,7 +28,7 @@ import { activityMessage, agentWorker, failureIsError, MAC_LOCKED, screenLocked,
 import { followUp } from './desk.js';
 import { inOrder, Shots } from './handoffShots.js';
 import { judgeShot, pauseVerdict, type Look } from './handoffOutcome.js';
-import { CHROME_SCRIPT, chromeShowing, onShow, tabToShow, type ChromeWin, type Showing } from './handoffFront.js';
+import { CHROME_SCRIPT, chromeShowing, NOT_REACHED, onShow, scriptFailure, tabToShow, type ChromeWin, type Showing } from './handoffFront.js';
 import { signedRow } from './desksign.js';
 import { appEnv } from './appEnv.js';
 
@@ -139,23 +139,39 @@ async function mainChromePid(): Promise<number | null> {
   return null;
 }
 
-const askChrome = {
+type ChromeDeps = { pid(): Promise<number | null>; script(args: string[]): Promise<string>; sleep?(ms: number): Promise<void> };
+const askChrome: ChromeDeps = {
   pid: mainChromePid,
-  script: async (args: string[]) => (await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', CHROME_SCRIPT, ...args], { timeout: 15_000, maxBuffer: 8 << 20 })).stdout,
+  script: async (args: string[]) => {
+    try { return (await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', CHROME_SCRIPT, ...args], { timeout: 15_000, maxBuffer: 8 << 20 })).stdout; }
+    catch (e) { throw new Error(scriptFailure(e, 15)); }
+  },
 };
+const CHROME_WAITS = [300, 1000];
 
 /** His own Chrome's windows, front first, asked of that process by pid. Given a window and tab, that tab is put in
- *  front of them first, and it is an error when it did not come. */
-export async function chromeWins(show: [win: string, tab: string] | [] = [], d = askChrome): Promise<ChromeWin[]> {
-  const pid = await d.pid();
-  if (!pid) throw new Error('his Chrome is not running');
-  const wins = JSON.parse(await d.script([String(pid), ...show])) as ChromeWin[];
+ *  front of them first, and it is an error when it did not come. macOS now and then does not reach a Chrome that is
+ *  running and answered a second before, so that one failure is tried again (each retry counted), the pid read afresh. */
+export async function chromeWins(show: [win: string, tab: string] | [] = [], d: ChromeDeps = askChrome): Promise<ChromeWin[]> {
+  let out: string | undefined;
+  for (let attempt = 0; out === undefined; attempt++) {
+    const pid = await d.pid();
+    if (!pid) throw new Error('his Chrome is not running');
+    try { out = await d.script([String(pid), ...show]); }
+    catch (e: any) {
+      if (!String(e.message).includes(NOT_REACHED)) throw e;
+      if (attempt >= CHROME_WAITS.length) throw new Error(`${e.message} (${attempt + 1} tries)`);
+      console.warn(`[handoff] ${e.message}; trying again`);
+      await (d.sleep || macRaise.sleep)(CHROME_WAITS[attempt]);
+    }
+  }
+  const wins = JSON.parse(out) as ChromeWin[];
   if (show.length && wins[0]?.active !== show[1]) throw new Error('Chrome did not bring the tab forward');
   return wins;
 }
 
 /** The address of the page in front in his Chrome. */
-export async function chromeAddress(d = askChrome): Promise<string | null> {
+export async function chromeAddress(d: ChromeDeps = askChrome): Promise<string | null> {
   const front = (await chromeWins([], d))[0];
   if (!front) throw new Error('his Chrome has no window');
   return front.tabs.find((t) => t.id === front.active)?.url || null;
