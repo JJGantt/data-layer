@@ -25,9 +25,9 @@ const URL_ = env.SUPABASE_URL;
 if (!URL_ || (CLOUD && !env.SUPABASE_KEY)) { console.error('need SUPABASE_URL and SUPABASE_KEY'); process.exit(2); }
 const store = CLOUD ? cloudStore() : folderStore(WHERE);
 const REREAD_DAYS = 30;      // every stored file's bytes are read back and checked once in this many days
-// Emptied on purpose within days (pi-desk's sweep of voice audio; the rented Mac's handed-over commits), so files
-// disappearing from these is not a sign of anything.
-const SWEPT = new Set(['voice-clips', 'voice-attachments', 'rented-desk']);
+// Emptied on purpose within days (pi-desk's sweep of voice audio; the rented Mac's handed-over commits; the hub's image
+// edits, deleted a day old), so files disappearing from these is not a sign of anything.
+const SWEPT = new Set(['voice-clips', 'voice-attachments', 'rented-desk', 'image-edits']);
 const at = new Date().toISOString();
 const failures = [];
 const fail = (msg) => { failures.push(msg); console.log(`FAILED ${msg}`); };

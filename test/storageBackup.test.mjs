@@ -328,6 +328,16 @@ describe('the cloud copy', () => {
     store = kept; buckets = ['voice-clips'];
     assert.match((await toCloud()).err, /pics: the bucket itself is no longer/); ok(await toCloud());
   });
+  test('most of a bucket deleted fails the run, except in one swept on purpose', async () => {
+    const swept = ['voice-clips', 'voice-attachments', 'rented-desk', 'image-edits'];
+    three(); buckets = ['pics', ...swept];
+    for (const b of buckets) for (let i = 0; i < 7; i++) put(`s${i}.jpg`, `${b}${i}`, {}, b);
+    ok(await toCloud());
+    for (const b of swept) for (let i = 0; i < 6; i++) store.delete(`${b}/s${i}.jpg`);
+    ok(await toCloud());
+    for (let i = 0; i < 6; i++) store.delete(`pics/s${i}.jpg`);
+    const r = await toCloud(); assert.equal(r.code, 1); assert.match(r.err, /pics: 6 of its \d+ files were deleted/);
+  });
   test('bin/restore-storage puts back from it', async () => {
     three(); ok(await toCloud()); store.delete('pics/a/1.jpg');
     writeFileSync(path.join(root, 'key.env'), `SUPABASE_URL=${base}\nSUPABASE_KEY=key\n`);

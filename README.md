@@ -1216,7 +1216,8 @@ a second copy on the rented Mac (next section).
   every bucket that had any in the copy, matched Supabase byte for byte. The MacBook's takeover then ran for real, told by `STORAGE_BACKUP_NOW` that the day's copy was
   still due: it copied 493 new or changed files (371 MB) in under six minutes.
 - **What is kept, and the checks** are those of the rented Mac's copy below: every version and every deleted file stay for good.
-  Files disappearing from `voice-clips`, `voice-attachments` and `rented-desk` raise nothing, since those are emptied on purpose.
+  Files disappearing from `voice-clips`, `voice-attachments`, `rented-desk` and `image-edits` raise nothing, since those are
+  emptied on purpose. A new bucket whose files are deleted on a schedule goes in `SWEPT` in `backup.mjs`, or its first sweep fails the run.
 - **Reports** as `fly/storage-cloud-backup` (a beat every hour) and `mac/storage-cloud-backup` (daily), through `ops-job`.
 
 **Restoring**, on the MacBook or the Pi (they hold the key). It uploads what the bucket no longer has:
