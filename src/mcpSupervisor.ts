@@ -15,7 +15,7 @@
  * requests answered with an error; one that keeps dying is restarted with a growing delay.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { statSync, watch, type FSWatcher } from 'node:fs';
+import { readFileSync, statSync, statfsSync, watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
@@ -54,6 +54,18 @@ function parse(line: string): any {
   try { return JSON.parse(line); } catch { return null; }
 }
 
+/** What a SIGKILL's report adds on Linux, where the usual sender is the kernel out of memory: the memory, swap and
+ * /tmp (memory too, on the Pi) at that moment. Empty where there is no meminfo. */
+export function memoryNow(meminfo = '/proc/meminfo', tmp = '/tmp'): string {
+  try {
+    const text = readFileSync(meminfo, 'utf8');
+    const mb = (k: string) => Math.round(Number(text.match(new RegExp(`^${k}:\\s+(\\d+)`, 'm'))?.[1]) / 1024);
+    const t = statfsSync(tmp);
+    return `; ${mb('MemAvailable')} MB memory available, ${mb('SwapFree')} MB swap free, `
+      + `${Math.round((t.blocks - t.bfree) * t.bsize / 2 ** 20)} MB in ${tmp}`;
+  } catch { return ''; }
+}
+
 const key = (id: unknown) => JSON.stringify(id);
 
 export function supervise(o: SuperviseOpts): { reload(): void; close(): void } {
@@ -89,7 +101,7 @@ export function supervise(o: SuperviseOpts): { reload(): void; close(): void } {
     c.stdin!.on('error', (e) => log('error', `writing to the server failed: ${e.message}`));
     c.on('exit', (code, signal) => {
       if (c !== child || closed) return;
-      log('error', `the server exited by itself (${signal || `code ${code}`}); restarting it`);
+      log('error', `the server exited by itself (${signal || `code ${code}`}${signal === 'SIGKILL' ? memoryNow() : ''}); restarting it`);
       // Its unanswered requests never will be: answer them, so the session is not left waiting.
       for (const id of inflight) toSession({ jsonrpc: '2.0', id: JSON.parse(id), error: { code: -32603, message: 'the data MCP server restarted mid-call; call again' } });
       inflight.clear();

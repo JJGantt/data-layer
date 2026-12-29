@@ -3,11 +3,11 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
-import { chmodSync, copyFileSync, mkdtempSync, utimesSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { supervise, REPLAY_ID } from '../dist/mcpSupervisor.js';
+import { supervise, memoryNow, REPLAY_ID } from '../dist/mcpSupervisor.js';
 
 const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/fakeMcpServer.mjs');
 
@@ -142,4 +142,12 @@ test('any other failure writing to the session is reported as an error', async (
   await h.init();
   h.outputStream.emit('error', Object.assign(new Error('write EIO'), { code: 'EIO' }));
   assert.deepEqual(h.logs.filter(([l]) => l !== 'info'), [['error', 'writing to the session failed: write EIO']]);
+});
+
+test("a SIGKILL's report carries the memory state, and nothing where there is none to read", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'mcpsup-'));
+  const meminfo = path.join(dir, 'meminfo');
+  writeFileSync(meminfo, 'MemTotal:  4146176 kB\nMemAvailable:  1048576 kB\nSwapFree:   56320 kB\n');
+  assert.match(memoryNow(meminfo, dir), /^; 1024 MB memory available, 55 MB swap free, \d+ MB in /);
+  assert.equal(memoryNow(path.join(dir, 'missing'), dir), '');
 });
