@@ -767,7 +767,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (name === 'follow_up') {
       if (!a.session) throw new ValidationError('Which session? follow_up needs `session` — the one he means, from get_sessions.');
       const r = await desk.followUp(String(a.prompt || ''), String(a.session), process.env.DATA_CALLER === 'hub', true,
-        { how: 'orchestrator', ...(currentVoiceRequest() ? { request: currentVoiceRequest()! } : {}) });
+        // Another session's message is not his words, and says so: his answer to an incident moves it to his list (00424).
+        callerSessionId() ? { how: 'session', from: callerSessionId()! }
+          : { how: 'orchestrator', ...(currentVoiceRequest() ? { request: currentVoiceRequest()! } : {}) });
       if (!r.ok) throw toolFailure(r);
       const sent = r.note ? `Sent for the ${r.repo} session — ${r.note}.`
         : r.confirmed ? `Delivered to the ${r.repo} session.`

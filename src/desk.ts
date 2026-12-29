@@ -469,9 +469,9 @@ export async function retryDeadLetter(id: string) {
     const routed = await dispatchOpen(p, machine === 'fly' ? 'pi' : machine, p.agent === 'codex' ? 'codex' : 'claude');
     r = routed.ok ? { ok: true, id: routed.id, machine: routed.machine } : { ok: false, error: routed.why };
   } else if (row.kind === 'follow_up' && p.session) {
-    r = await followUp(String(p.prompt || ''), String(p.session));
+    r = await followUp(String(p.prompt || ''), String(p.session), false, false, p.via);
   } else if ((row.kind === 'resume_session' || row.kind === 'end_session') && p.session) {
-    r = await sessionCommand(row.kind, String(p.session), p.prompt ? String(p.prompt) : undefined);
+    r = await sessionCommand(row.kind, String(p.session), p.prompt ? String(p.prompt) : undefined, false, undefined, false, p.via);
   } else if (row.kind === 'transfer_session' && p.session) {
     r = await transferSession(String(p.session), asMachine(p.to));
   } else {
@@ -690,7 +690,7 @@ export type FollowUpResult =
   | { ok: false; error: string; input?: true; saved?: string | null };
 
 /** How the words were captured, kept on the command (`payload.via`) so whoever reads it later knows rather
- *  than guesses: `how` (`orchestrator`, `dictated`, `typed`), and where from (`request`, the voice_requests
+ *  than guesses: `how` (`orchestrator`, `dictated`, `typed`, `session`), and where from (`from`, the session that sent it; `request`, the voice_requests
  *  row the orchestrator was answering, whose `source` names the device; `device`). The hub's phone route writes the same field (status-hub routes/sessions.js). */
 export type Via = Record<string, string>;
 

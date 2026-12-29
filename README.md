@@ -489,7 +489,7 @@ answered with that time so the orchestrator tells him. The usual cause is one sp
 stray Mac recording hears words he also said into the phone. Only the MCP tool checks; handoff notices
 and dead-letter retries repeat by design and call `followUp` without it.
 
-Every follow-up command carries `payload.via`, how its words were captured: the tool writes
+A follow-up command that carries his words has `payload.via`, how they were captured (`session` for another session's message; his own words move an incident session onto his list, status-hub `docs/SESSIONS.md` § 11): the tool writes
 `{how: 'orchestrator', request}` (the voice_requests row it was answering, whose `source` names the
 device), and the hub's phone route `{how: 'typed'|'dictated', device}`. Read it there before saying how a
 message arrived.
