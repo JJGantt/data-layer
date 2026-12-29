@@ -15,6 +15,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { getClient } from './client.js';
 import { ValidationError } from './helpers.js';
+import { getWithRetry, putWithRetry } from './images.js';
 
 export const BUCKET = 'image-edits';
 const HOME = path.join(os.homedir(), '.local/share/image-edit/codex-home');
@@ -166,22 +167,18 @@ let last: Promise<unknown> = Promise.resolve();
 const NAME = /^[0-9a-f-]{36}-in\.jpg$/, REF = /^[0-9a-f-]{36}-ref\d\.jpg$/;
 
 /** Answer one request: read the part and its references from the bucket, edit it, store the result → its name there. */
-export function local(args: Record<string, unknown>, make: typeof generate = generate, sb: any = getClient()): Promise<string> {
+export function local(args: Record<string, unknown>, make: typeof generate = generate, sb: any = getClient(), delays?: number[]): Promise<string> {
   const mine = last.then(async () => {
     const input = String(args.input || ''), words = String(args.prompt || '').trim();
     const refs = Array.isArray(args.refs) ? args.refs.map(String) : [];
     if (!NAME.test(input) || !refs.every((n) => REF.test(n))) throw new ValidationError('no picture to edit');
     if (!words) throw new ValidationError('no edit was asked for');
     const files = sb.storage.from(BUCKET);
-    const pictures = await Promise.all([input, ...refs].map(async (n) => {
-      const got = await files.download(n);
-      if (got.error) throw new Error(`reading ${n} failed: ${got.error.message}`);
-      return Buffer.from(await got.data.arrayBuffer()) as Buffer;
-    }));
+    const pictures = await Promise.all([input, ...refs].map((n) => getWithRetry(n, () => files.download(n), delays)));
     const out = await make(pictures, words);
     const name = input.replace(/-in\.jpg$/, '-out.png');
-    const put = await files.upload(name, out, { contentType: 'image/png', upsert: true });
-    if (put.error) throw new Error(`storing the edit failed: ${put.error.message}`);
+    // Retried because this is the only copy: generate has already emptied the home it was made in.
+    await putWithRetry(name, () => files.upload(name, out, { contentType: 'image/png', upsert: true }), delays, out.length);
     return name;
   });
   last = mine.catch(() => {});

@@ -86,7 +86,7 @@ test('a login Codex refreshed in its own home goes back to the machine, and the 
 
 function bucket(files) {
   return { storage: { from: (b) => (assert.equal(b, 'image-edits'), {
-    download: async (n) => (n in files ? { data: new Blob([files[n]]) } : { error: { message: 'not found' } }),
+    download: async (n) => (n in files ? { data: new Blob([files[n]]) } : { error: { message: 'not found', status: 404 } }),
     upload: async (n, bytes) => { files[n] = bytes; return {}; },
   }) } };
 }
@@ -107,6 +107,33 @@ test('a request reads its part, stores the edit beside it, and runs one at a tim
   await assert.rejects(ie.local({ input: '../x', prompt: 'a' }, make, bucket(files)), ValidationError);
   await assert.rejects(ask(' '), ValidationError);
   assert.equal(await ask('c'), `${ID}-out.png`, 'a refused request does not block the next');
+});
+
+test('a dropped connection does not lose the edit: the read and the store are tried again, the model run once', async () => {
+  const net = { message: 'fetch failed', originalError: { cause: { code: 'UND_ERR_SOCKET', message: 'other side closed' } } };
+  const files = { [`${ID}-in.jpg`]: 'part' };
+  const real = bucket(files).storage.from('image-edits');
+  const drops = (down, up) => ({ storage: { from: () => ({
+    download: async (n) => (down-- > 0 ? { data: null, error: net } : real.download(n)),
+    upload: async (n, bytes) => (up-- > 0 ? { data: null, error: net } : real.upload(n, bytes)),
+  }) } });
+  let runs = 0;
+  const make = async (pictures) => { runs++; return Buffer.from(`${pictures.join('+')}:edited`); };
+  const ask = (sb) => ie.local({ input: `${ID}-in.jpg`, prompt: 'x' }, make, sb, [0, 0]);
+  const warns = [], realWarn = console.warn;
+  console.warn = (...a) => warns.push(a.join(' '));
+  try {
+    assert.equal(await ask(drops(1, 2)), `${ID}-out.png`);
+    assert.equal(files[`${ID}-out.png`].toString(), 'part:edited');
+    assert.equal(runs, 1);
+    assert.equal(warns.length, 2);
+    assert.match(warns[0], /reading .*-in\.jpg failed \(fetch failed: UND_ERR_SOCKET other side closed, after \d+ ms\); read on try 2/);
+    assert.match(warns[1], /storing .*-out\.png failed \(fetch failed: UND_ERR_SOCKET .*sending 11 bytes\); stored on try 3/);
+    // One that lasts fails with the socket's own error, which is what reaches the responder.
+    await assert.rejects(ask(drops(0, 3)), /could not store the image: fetch failed: UND_ERR_SOCKET other side closed, .*sending 11 bytes \(after 3 tries\)/);
+    await assert.rejects(ask(drops(3, 0)), /could not read .*-in\.jpg: fetch failed: UND_ERR_SOCKET/);
+    assert.equal(runs, 2, 'nothing is made from a picture that could not be read');
+  } finally { console.warn = realWarn; }
 });
 
 test('references go with the part, in order, and only by a reference\'s name', async () => {

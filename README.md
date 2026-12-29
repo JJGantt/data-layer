@@ -140,7 +140,8 @@ row. To give it a second machine, sign Codex in to the Plus account on the Pi in
 runs in that home on the Mac too, with the login linked from `~/.codex`, and the home is emptied after every run. The
 edits draw on the same plan allowance as non-local-frame's pictures and share nothing else with it: that repo's
 count of images made on this Mac does not see them. When it is used up, or the Mac is away, the hub makes the edit
-itself by OpenAI's API (status-hub `server/lib/imageapi.js`).
+itself by OpenAI's API (status-hub `server/lib/imageapi.js`). The picture exists only in memory once
+the home is emptied, so reading the parts and storing the edit are each tried three times (`src/images.ts` `withRetry`).
 
 **The thermostat has a third answerer: the caller, through the meross cloud.** When a `thermostat` row
 is still unclaimed 8 s after it was written (past the Mac's 4 s), `ask` claims it itself as

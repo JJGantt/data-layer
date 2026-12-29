@@ -88,26 +88,40 @@ function transient(e: NonNullable<PutError>): boolean {
   return !status || status >= 500;
 }
 
-/** Upload, retrying a transient failure after each of `delays` ms. A retry answered 409 means the
- *  earlier attempt landed and only its answer was lost, which is success. A failure the retry heals is
- *  an occurrence (console.warn); one that outlasts every retry is thrown, and the tool reports it. */
-export async function putWithRetry(name: string, put: () => Promise<{ error: PutError }>, delays = [1000, 3000], bytes?: number): Promise<void> {
+/** One storage request, tried again after each of `delays` ms when it fails in a transient way. A retry answered
+ *  409 means the earlier attempt landed and only its answer was lost, which is success. A failure the retry heals
+ *  is an occurrence (console.warn); one that outlasts every retry is thrown as `failed`, for the caller to report. */
+async function withRetry<R extends { error: PutError }>(doing: string, failed: string, healed: string, run: () => Promise<R>, delays: number[], bytes?: number): Promise<R> {
   let first: NonNullable<PutError> | null = null;
   let why = '';   // the first failure in full
   for (let attempt = 0; ; attempt++) {
     const began = Date.now();
-    const { error } = await put();
+    const got = await run();
+    const { error } = got;
     if (!error || (first && Number(error.status) === 409)) {
-      if (first) console.warn(`[images] storing ${name} failed (${why}); stored on try ${attempt + 1}`);
-      return;
+      if (first) console.warn(`[images] ${doing} failed (${why}); ${healed} on try ${attempt + 1}`);
+      return got;
     }
     const failure = putFailure(error, Date.now() - began, bytes);
     if (!first) { first = error; why = failure; }
     if (!transient(error) || attempt >= delays.length) {
-      throw new Error(`could not store the image: ${failure}${attempt ? ` (after ${attempt + 1} tries)` : ''}`);
+      throw new Error(`${failed}: ${failure}${attempt ? ` (after ${attempt + 1} tries)` : ''}`);
     }
     await new Promise((r) => setTimeout(r, delays[attempt]));
   }
+}
+
+const DELAYS = [1000, 3000];
+
+/** Upload, with withRetry's retries. */
+export async function putWithRetry(name: string, put: () => Promise<{ error: PutError }>, delays = DELAYS, bytes?: number): Promise<void> {
+  await withRetry(`storing ${name}`, 'could not store the image', 'stored', put, delays, bytes);
+}
+
+/** Download, with withRetry's retries → the file's bytes. */
+export async function getWithRetry(name: string, get: () => Promise<{ data: Blob | null; error: PutError }>, delays = DELAYS): Promise<Buffer> {
+  const { data } = await withRetry(`reading ${name}`, `could not read ${name}`, 'read', get, delays);
+  return Buffer.from(await data!.arrayBuffer());
 }
 
 /** Upload one image → the markdown line that shows it. */
