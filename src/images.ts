@@ -36,7 +36,14 @@ async function load(src: { path?: string; url?: string }): Promise<{ bytes: Buff
   if (src.path) {
     const type = TYPES[path.extname(src.path).toLowerCase()];
     if (!type) throw new ValidationError(`not an image file this can share (jpg, png, webp, gif — render an svg to png first): ${src.path}`);
-    return { bytes: await readFile(src.path), type };
+    try {
+      return { bytes: await readFile(src.path), type };
+    } catch (e: any) {
+      // The caller's to correct, so an occurrence, not an error. The path goes on its own line because the
+      // responder counts a report by its first line: every missing file is then one count, not one per name.
+      if (e?.code === 'ENOENT') throw new ValidationError(`there is no image file at that path on this machine; make it first, then share it:\n${src.path}`);
+      throw e;
+    }
   }
   const url = String(src.url || '');
   if (!/^https?:\/\//i.test(url)) throw new ValidationError('give `path` (a file on this machine) or `url` (an http(s) image address)');

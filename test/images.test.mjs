@@ -3,7 +3,10 @@ import { createServer } from 'node:net';
 import { StorageClient } from '@supabase/storage-js';
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { putFailure, putWithRetry } from '../dist/images.js';
+import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { putFailure, putWithRetry, storeImage } from '../dist/images.js';
 
 const net = { name: 'StorageUnknownError', message: 'fetch failed' };
 const answers = (...list) => { let i = 0; const calls = []; return { calls, put: async () => { calls.push(i); return { error: list[i++] ?? null }; } }; };
@@ -91,5 +94,24 @@ describe('putFailure', () => {
 
   test('an answer from the server gives its status', () => {
     assert.equal(putFailure({ message: 'bad gateway', status: 502 }), 'bad gateway: HTTP 502');
+  });
+});
+
+describe('an image given by path', () => {
+  let dir;
+  beforeEach(() => { dir = mkdtempSync(path.join(tmpdir(), 'images-')); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  test('a file that is not there is the caller\'s to correct, and every such miss has the same first line', async () => {
+    const miss = (name) => storeImage({ path: path.join(dir, name) }).then(() => assert.fail('stored'), (e) => e);
+    const [a, b] = [await miss('one.png'), await miss('two.png')];
+    assert.equal(a.name, 'ValidationError');
+    assert.ok(a.message.includes(path.join(dir, 'one.png')));
+    assert.equal(a.message.split('\n')[0], b.message.split('\n')[0]);
+  });
+
+  test('a file that is there and cannot be read stays an error', async () => {
+    mkdirSync(path.join(dir, 'folder.png'));
+    await assert.rejects(storeImage({ path: path.join(dir, 'folder.png') }), (e) => e.name !== 'ValidationError' && e.code === 'EISDIR');
   });
 });
