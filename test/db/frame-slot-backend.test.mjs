@@ -106,7 +106,7 @@ describe('frame_slot_pick', () => {
     }
   }));
 
-  test('a date with versions plays its play order in holiday slots, a photo sent today under its own guid', () =>
+  test('a date with versions plays its play order in holiday slots, without the version of a photo sent today', () =>
     withRollback(async (c) => {
       await clock(c, { fake: null });
       const { rows: [{ d }] } = await c.query(`select to_char(public.frame_day(now()), 'MM-DD') d`);
@@ -128,9 +128,68 @@ describe('frame_slot_pick', () => {
       const at = (k) => new Date((Number(now.slot) + k) * 60000 + 5000).toISOString();
       const seq = [];
       for (let k = 0; k < 4; k++) seq.push((await pick(c, at(k))).guid);
-      assert.deepEqual(seq, ['v3', 'today', 'v1', 'v3']);
+      assert.deepEqual(seq, ['v3', 'v1', 'v3', 'v1']);
       assert.equal((await pick(c, at(0))).holiday, name);
     }));
+});
+
+// Jared, 2026-12-30: a photo that was live does not come round again the same day.
+describe('a photo live today rests until the next photo day', () => {
+  const stroke = (on, ago = 0) => [`insert into frame_strokes (attachment_guid, author, tool, color, size, points, created_at)
+    values ($1, gen_random_uuid(), 'marker', '#ff0000', 0.01, '[]'::jsonb, now() - make_interval(secs => $2))`, [on, ago]];
+  const reaction = (on) => [`insert into frame_reactions (attachment_guid, kind, x, y, author) values ($1, 'heart', 0.5, 0.5, gen_random_uuid())`, [on]];
+  const tapback = (on) => [`insert into frame_messages (guid, sent_at, kind, reaction, post_guid, claimed_by)
+    values ('t', now(), 'reaction', 'loved', $1, 'test')`, [on]];
+  // Every photo the next nine slots show.
+  const shown = async (c) => new Set((await c.query(
+    `select (select p.guid from frame_slot_pick(now()) p) g
+     union select (frame_slot_pick(now() + make_interval(secs => k * 60))).guid from generate_series(1, 8) k`)).rows.map((r) => r.g));
+  const rested = async (c, at = '0 seconds') =>
+    (await c.query('select frame_rested(now() + $1::interval) r', [at])).rows[0].r.sort();
+  async function library(c) {
+    await clock(c, { slot: 60, fake: null });
+    await c.query('delete from frame_strokes');
+    await c.query('delete from frame_reactions');
+    await c.query('delete from frame_messages');
+    await c.query('delete from frame_holiday_media');
+    for (const g of ['a', 'b', 'c', 'd']) await photo(c, g);
+  }
+
+  for (const [name, make] of Object.entries({ drawn: stroke, reacted: reaction, tapped: tapback }))
+    test(`one ${name} on in the library's rotation`, () => withRollback(async (c) => {
+      await library(c);
+      await c.query(...make('b'));
+      assert.deepEqual(await rested(c), ['b']);
+      const seen = await shown(c);
+      assert.ok(!seen.has('b') && seen.size > 1, [...seen].join());
+      assert.deepEqual(await rested(c, '1 day'), [], 'it is back the next day');
+    }));
+
+  test('one sent today, and one drawn on an earlier day plays', () => withRollback(async (c) => {
+    await library(c);
+    await photo(c, 'new', 5);
+    await c.query(...stroke('b', 86400));
+    assert.deepEqual(await rested(c), ['new']);
+    assert.ok(!(await shown(c)).has('new'));
+  }));
+
+  test('a version drawn on rests its photo, with every version of it', () => withRollback(async (c) => {
+    await library(c);
+    const { rows: [{ d }] } = await c.query(`select to_char(public.frame_day(now()), 'MM-DD') d`);
+    const name = d === '12-25' ? 'Christmas' : d;
+    for (const [g, src] of [['va', 'a'], ['vb', 'b'], ['vb2', 'b'], ['vc', 'c']])
+      await c.query(`insert into frame_holiday_media (guid, source_guid, holiday, style, storage_path, portrait_path, status)
+                     values ($1, $2, $3, 'realistic', 'y.jpg', 'y.jpg', 'ready')`, [g, src, name]);
+    await c.query(...stroke('vb'));
+    assert.deepEqual(await rested(c), ['b']);
+    assert.deepEqual([...await shown(c)].sort(), ['va', 'vc']);
+  }));
+
+  test('with every photo resting they all play, rather than none', () => withRollback(async (c) => {
+    await library(c);
+    for (const g of ['a', 'b', 'c', 'd']) await c.query(...stroke(g));
+    assert.ok((await shown(c)).size > 1);
+  }));
 });
 
 describe('frame_slot_tick', () => {
