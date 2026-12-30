@@ -62,6 +62,10 @@ await client.query(`
   -- service creates it, so where this image lacks it a stand-in records each broadcast in a
   -- realtime.messages with the columns the real one has, which tests read to see what was sent (00297).
   create schema if not exists realtime;
+  -- Who is subscribed to what, which the Realtime service also creates: frame_listening reads it (00427).
+  create table if not exists realtime.subscription (
+    subscription_id uuid not null default gen_random_uuid(), entity regclass not null, claims jsonb not null default '{}',
+    created_at timestamp not null default now());
   do $$ begin
     if to_regprocedure('realtime.send(jsonb, text, text, boolean)') is null then
       create table if not exists realtime.messages (
