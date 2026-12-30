@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Make every Supabase realtime client reconnect: the service is switched off for 5 s and on again. For listeners that
+# say SUBSCRIBED and hear nothing (README § A channel that hears nothing is recycled). No data is touched; every
+# client is off for some seconds. Prints who holds a subscription before and after. Reconnecting needs
+# SUPABASE_ACCESS_TOKEN in the environment (Fly has it); --look needs only the CLI's login.
+#   bin/reconnect-realtime [--look]      --look only prints who is subscribed
+set -euo pipefail
+cd "$(dirname "$0")/.."
+REF=felyggqjjhltwokdfhop
+who() {
+  supabase db query --remote --read-only "select coalesce(claims->'app_metadata'->>'frame', claims->'app_metadata'->>'svc', claims_role::text) who,
+    count(*) subscriptions, min(created_at) oldest from realtime.subscription group by 1 order by 1"
+}
+who
+[ "${1:-}" = --look ] && exit 0
+TOKEN=${SUPABASE_ACCESS_TOKEN:-}
+[ -n "$TOKEN" ] || { echo "no SUPABASE_ACCESS_TOKEN" >&2; exit 1; }
+suspend() {
+  curl -sS -m 20 -o /dev/null -w '%{http_code}' -X PATCH "https://api.supabase.com/v1/projects/$REF/config/realtime" \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "{\"suspend\":$1}"
+}
+on() {
+  for _ in 1 2 3 4 5 6; do case "$(suspend false)" in 2*) echo "realtime on"; return ;; esac; sleep 3; done
+  echo "REALTIME IS STILL OFF: run this again" >&2; exit 1
+}
+trap on EXIT
+case "$(suspend true)" in 2*) echo "realtime off" ;; *) echo "could not switch it off" >&2; exit 1 ;; esac
+sleep 5
+trap - EXIT
+on
+sleep 40
+who

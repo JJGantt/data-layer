@@ -171,7 +171,10 @@ start, closes the rows its host claimed in the last hour and never answered as f
 nothing, and a deaf Mac behind a healthy Pi leaves no unclaimed row to find. So each agent's sweep also
 lists the rows inserted since its channel subscribed and compares them with the ids it actually received
 (`sweepUnheard`); any it never got is reported as `channel deaf while SUBSCRIBED` and the channel is torn
-down and rejoined.
+down and rejoined. The known cause: when Supabase restarts its Realtime server every socket drops, and a channel that
+rejoins while the new server is starting is answered SUBSCRIBED and then has its subscription deleted. So a channel
+back after a drop is joined once more 60 s later (`RENEW_MS`). `realtime.subscription` holds what the server really has:
+`bin/reconnect-realtime --look` lists it, and without `--look` makes every client of every kind reconnect.
 
 - **Pi**: inside data-http, so it costs one realtime socket and no extra process; data-http measures
   about 75MB resident with it on, and about 160MB once the thermostat's Matter controller is up (it

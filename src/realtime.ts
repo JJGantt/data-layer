@@ -44,7 +44,7 @@ export function taker(table: string, handle: (row: any) => Promise<void>, deferM
  *  `accept` leaves a row alone, unclaimed, when this machine is not the one that can answer it (a
  *  handoff for the Pi's browser, heard by the Mac). */
 export function onInserts(table: string, handle: (row: any) => Promise<void>, deferMs: number | ((row: any) => number) = 0,
-  accept: (row: any) => boolean = () => true): void {
+  accept: (row: any) => boolean = () => true, renewMs = RENEW_MS): void {
   // Ids this process received, by when, so the sweep can tell a deaf channel from a quiet table.
   const heard = new Map<string, number>();
   let subscribedAt = 0;
@@ -64,9 +64,11 @@ export function onInserts(table: string, handle: (row: any) => Promise<void>, de
     }
   };
   let backoff = 1000;
+  let dropped = false;                 // the last channel was lost, not replaced on purpose
   const connect = () => {
     const sb = getClient();
     let replaced = false;
+    let renew: ReturnType<typeof setTimeout> | undefined;
     const ch = sb.channel(`inserts-${table}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table },
         (p: any) => { take(p.new).catch((e) => console.error(`[${table}] handler failed`, e.message)); })
@@ -74,10 +76,17 @@ export function onInserts(table: string, handle: (row: any) => Promise<void>, de
         if (status === 'SUBSCRIBED') {
           backoff = 1000; subscribedAt = Date.now(); console.log(`[${table}] subscribed`);
           catchUp().catch((e) => console.error(`[${table}] catch-up after subscribing failed:`, e.message));
+          clearTimeout(renew);
+          if (dropped) renew = setTimeout(() => {
+            console.log(`[${table}] joining again ${renewMs / 1000}s after a drop`);
+            recycle?.();
+          }, renewMs);
           return;
         }
         if (!replaced && (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED')) {
           replaced = true;  // removeChannel reports CLOSED too; reconnect once per channel
+          dropped = true;
+          clearTimeout(renew);
           if (subscribedAt) gapFrom = Date.now();
           subscribedAt = 0;
           sb.removeChannel(ch);
@@ -85,7 +94,7 @@ export function onInserts(table: string, handle: (row: any) => Promise<void>, de
           backoff = Math.min(backoff * 2, 60_000);
         }
       });
-    recycle = () => { if (!replaced) { replaced = true; gapFrom = 0; subscribedAt = 0; sb.removeChannel(ch); setTimeout(connect, 1000); } };
+    recycle = () => { if (!replaced) { replaced = true; dropped = false; clearTimeout(renew); gapFrom = 0; subscribedAt = 0; sb.removeChannel(ch); setTimeout(connect, 1000); } };
   };
   connect();
   // A Mac wake fires this overdue timer before the network is back, so one failed sweep is a warning;
@@ -132,6 +141,10 @@ export async function sweepUnheard(table: string, heard: Map<string, number>, si
 export function catchUpFrom(gapFrom: number, now: number): number {
   return Math.max(gapFrom - CATCHUP_MARGIN_MS, now - CATCHUP_MAX_MS);
 }
+// When Supabase restarts its Realtime server every socket drops at once, and a channel that rejoins while the new
+// server is still starting is told SUBSCRIBED and then has its subscription deleted: nothing says so and nothing more
+// arrives. So a channel that comes back after a drop is joined once more, this long after, when the server is up.
+const RENEW_MS = 60_000;
 const CATCHUP_MARGIN_MS = 2_000;
 const CATCHUP_MAX_MS = 30_000;
 
