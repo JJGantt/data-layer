@@ -221,3 +221,32 @@ describe('frame_hold_until', () => {
     }
   }));
 });
+
+describe('frame_media_removed_let_go: a photo the devices drop lets its hold go', () => {
+  const held = async (c) => {
+    await clock(c);
+    await photo(c, 'old', { ago: 7200, claimedAgo: 7200 });
+    await photo(c, 'a');
+    assert.equal((await display(c)).guid, 'a');
+  };
+  const mark = async (c, guid, status) => {
+    await c.query('update frame_media set status = $2 where attachment_guid = $1', [guid, status]);
+    await c.query('set constraints all immediate');       // the trigger waits for the commit
+  };
+
+  for (const status of ['removed', 'excluded']) {
+    test(`${status} while held: the row is released to a photo still shown`, () => withRollback(async (c) => {
+      await held(c);
+      await mark(c, 'a', status);
+      const d = await display(c);
+      assert.deepEqual([d.kind, d.guid], ['release', 'old']);
+    }));
+
+    test(`${status} on a photo not held leaves the hold`, () => withRollback(async (c) => {
+      await held(c);
+      await mark(c, 'old', status);
+      const d = await display(c);
+      assert.deepEqual([d.kind, d.guid], ['arrival', 'a']);
+    }));
+  }
+});

@@ -1,13 +1,5 @@
 # TODO
 
-- **A photo judged not for the frames should end its hold: waits for Jared's go-ahead** (a schema change). A photo is held
-  on every frame from its arrival (`frame_display`), and `faces/tag.py` can mark it `excluded` about half a minute later.
-  `frame_media_removed_let_go` (00385) lets a hold go only for `removed`, so every frame leaves the photo and then stays on
-  one picture until the hold's end (two hours on 2026-12-31), and a frame that restarts meanwhile opens on another. The
-  migration is 00385's trigger on `frame_media` dropped and made again with
-  `when (old.status = 'ready' and new.status in ('removed', 'excluded'))`; the function stays as it is. Until then a hold
-  is let go by hand with the service key: `rpc/frame_let_go` with `{"pictures": ["<guid>"]}`. `tag.py` cannot call it
-  itself: on the rented Mac it has only its own limited login, which the function refuses.
 - **`frame_photo_marks` made fast: waits for Jared's go-ahead** (a schema change). The mirror station's page asks it for its
   six photos on every change: about 0.9 s and 1.1 million buffer reads, because for each photo and stroke it searches all of
   `frame_holiday_media` again. It grows with drawings and special-day pictures, and past 8 s PostgREST cancels it (HTTP 500,
