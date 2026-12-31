@@ -1,5 +1,17 @@
 # TODO
 
+- **`frame_photo_marks` made fast: waits for Jared's go-ahead** (a schema change). The mirror station's page asks it for its
+  six photos on every change: about 0.9 s and 1.1 million buffer reads, because for each photo and stroke it searches all of
+  `frame_holiday_media` again. It grows with drawings and special-day pictures, and past 8 s PostgREST cancels it (HTTP 500,
+  `57014`). Written as below it takes about 7 ms; compared on the live data 2026-12-31, the newest 40 photos give the same
+  227 rows either way. The migration is `00426`'s function with the `drawing` part's
+  `from p cross join c join frame_strokes s on …` replaced by:
+
+      from p cross join c
+      join (select q.guid, q.guid as drawn_on from p q
+            union select q.guid, v.guid from p q join frame_holiday_media v on v.source_guid = q.guid) d on d.guid = p.guid
+      join frame_strokes s on s.attachment_guid = d.drawn_on
+
 - **Database memory: watch whether swap fills again.** The machine has 2 GB of memory and 1 GB of swap. A full swap
   is the suspected, unproven cause of a 54 s freeze (health WATCHLIST, "Supabase freezes for most of a minute"). It
   was restarted at 22:18 ET on 2026-12-28 (`bin/restart-db.sh`, a minute down): swap went from 99% full to empty and
