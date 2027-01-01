@@ -195,6 +195,17 @@ export function statusText(s: HomeStatus, at?: string): string {
   return `Where he was ${when} is unknown (${s.why}); treat it as home, and say in your reply that the pantry brand was assumed.`;
 }
 
+/** What Walmart delivered lately that no listed product stands for: the newest purchase of each, newest first. */
+export async function boughtUnlisted(items: PantryItem[], days = UNLISTED_DAYS): Promise<{ item_id: string; name: string; bought: string }[]> {
+  const since = new Date(Date.parse(today()) - days * 86400_000).toISOString().slice(0, 10);
+  const rows = await allRows<{ item_id: string; name: string; bought: string }>((from, to) =>
+    getClient().from('walmart_order_items').select('item_id,name,bought').gte('bought', since)
+      .order('bought', { ascending: false }).order('order_number').order('item_id').range(from, to));
+  const seen = new Set(items.filter(i => !i.retired_at && i.retailer === 'walmart').map(i => i.item_id));
+  return rows.filter(r => !seen.has(r.item_id) && seen.add(r.item_id));
+}
+const UNLISTED_DAYS = 45;
+
 const NOT_STOCK = 'THIS IS NOT WHAT HE HAS IN THE HOUSE. It is which product he means by a name, for its label; nothing marks one used up. ' +
   "Never tell him he has something because it is listed here: say when it was last bought, and ask if it matters. 'no purchase on record' means exactly that. " +
   'His food log does not show it either: a usual meal is copied from the last one, ingredients he has run out of included.';
@@ -202,8 +213,11 @@ const NOT_STOCK = 'THIS IS NOT WHAT HE HAS IN THE HOUSE. It is which product he 
 export async function getPantry(opts: { at?: string; include_retired?: boolean } = {}): Promise<string> {
   const [items, status] = await Promise.all([listPantry(!!opts.include_retired), homeStatus(opts.at)]);
   const head = statusText(status, opts.at);
-  if (!items.length) return `${head}\n\nThe pantry is empty.`;
-  return `${head}\n\n${NOT_STOCK}\n\n${items.filter(i => !i.retired_at).length} listed products:\n${items.map(itemLine).join('\n')}`;
+  const others = await boughtUnlisted(items);
+  const bought = others.length ? `\n\nDelivered by Walmart in the last ${UNLISTED_DAYS} days and not on the list (so no label here), with the day bought:\n` +
+    others.map(o => `  ${o.bought}  ${o.name} · walmart ${o.item_id}`).join('\n') : '';
+  if (!items.length) return `${head}\n\nThe pantry is empty.${bought}`;
+  return `${head}\n\n${NOT_STOCK}\n\n${items.filter(i => !i.retired_at).length} listed products:\n${items.map(itemLine).join('\n')}${bought}`;
 }
 
 // ── Writing ──
@@ -307,7 +321,7 @@ export async function setPantryItem(i: PantryInput): Promise<string> {
   return `${TELL}\nAdded:\n  ${itemLine(added).trim()}`;
 }
 
-/** An order was placed: date the listed products that were in it. Never moves a date back. */
+/** An order arrived: date the listed products that were in it. Never moves a date back. */
 export async function markBought(retailer: 'walmart' | 'amazon', itemIds: string[], day: string): Promise<void> {
   if (!itemIds.length) return;
   const listed = () => getClient().from('pantry_items').update({ last_bought: day })

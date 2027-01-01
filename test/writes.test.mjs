@@ -127,16 +127,10 @@ describe('the Walmart cart', () => {
     assert.deepEqual(await recordOrder({ order_number: '100' }), { recorded: false, cleared: false });
     assert.equal(db.tables.walmart_cart.length, 1);
   });
-  test('an order dates the listed products that were in the cart, and no others', async () => {
-    db.tables.pantry_items = [
-      { id: 1, retailer: 'walmart', item_id: '1', last_bought: null, retired_at: null },
-      { id: 2, retailer: 'walmart', item_id: '2', last_bought: '2026-12-30', retired_at: null },
-      { id: 3, retailer: 'walmart', item_id: '3', last_bought: '2026-10-01', retired_at: null },
-      { id: 4, retailer: 'walmart', item_id: '1', last_bought: null, retired_at: '2026-11-01T00:00:00Z' },
-      { id: 5, retailer: 'amazon', item_id: '1', last_bought: null, retired_at: null },
-    ];
+  test('an order dates nothing in the pantry: what was ordered may not arrive', async () => {
+    db.tables.pantry_items = [{ id: 1, retailer: 'walmart', item_id: '1', last_bought: null, retired_at: null }];
     await recordOrder({ order_number: '100', order_date: '2026-12-17' });
-    assert.deepEqual(db.tables.pantry_items.map((r) => r.last_bought), ['2026-12-17', '2026-12-30', '2026-10-01', null, null]);
+    assert.equal(db.tables.pantry_items[0].last_bought, null);
   });
   test('an order whose cart could not be emptied is finished by the next delivery of the mail', async () => {
     db.refuse = (m, t) => (m === 'DELETE' && t === 'walmart_cart' ? 'down' : null);

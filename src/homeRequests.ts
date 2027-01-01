@@ -1,6 +1,6 @@
 // Requests only a machine at home can answer (migration 00138): the owner's YouTube account, a
 // video's details or transcript when YouTube's bot check refuses the asking machine (Fly), the Roomba, the thermostat, the HomePods and edits to their queue (musicQueueEdit.ts), and
-// the image model behind the hub's /image-edit page (imageEdit.ts). `ask` is the caller's side, from any
+// the image model behind the hub's /image-edit page (imageEdit.ts), and a delivered Walmart order's page (walmartOrder.ts). `ask` is the caller's side, from any
 // machine; `start` is the answering side: data-http on the Pi (HOME_AGENT=1), and the Mac's home agent
 // (homeAgent.ts) as the fallback, which claims only what the Pi has not. Realtime both ways, like tv_commands.
 import { randomUUID } from 'crypto';
@@ -15,6 +15,7 @@ import * as musicApp from './musicApp.js';
 import * as musicQueueEdit from './musicQueueEdit.js';
 import * as thermostat from './thermostat.js';
 import * as imageEdit from './imageEdit.js';
+import * as walmartOrder from './walmartOrder.js';
 import { ValidationError } from './helpers.js';
 
 // A deep history or the full subscription list is several YouTube round trips from the Pi.
@@ -229,6 +230,10 @@ async function answer(row: any, mac = false): Promise<void> {
       result = { ok: true, text: await thermostat.thermostat(op as thermostat.Op, row.args || {}) };
     } else if (row.kind === 'image_edit') {
       result = { ok: true, text: await imageEdit.local(row.args || {}) };
+    } else if (row.kind === 'walmart_order') {
+      result = { ok: true, text: await walmartOrder.receive(String(row.args?.order_number || '')) };
+      // The browser works, so any order an earlier failure left unread can be read now.
+      walmartOrder.catchUp().catch((e) => console.error(`[walmart_order] looking for unread orders failed: ${e.message || e}`));
     } else throw new Error(`unknown kind ${row.kind}`);
   } catch (e: any) {
     result = { ok: false, error: String(e.message || e) };
@@ -252,6 +257,9 @@ async function answer(row: any, mac = false): Promise<void> {
  *  is signed in to on the Pi is on the free plan, whose Codex has no image tool (imageEdit.ts). The Pi leaves them unclaimed and the Mac
  *  takes them at once, with no wait for a primary that will never claim them. */
 const MAC_ONLY = new Set(['music_app', 'image_edit']);
+/** Kinds only the Pi can answer: its automation browser is the only scripted one signed in to Walmart. With the Pi
+ *  down the row is reported as never claimed, and the Pi reads the order when it is back (walmartOrder.catchUp). */
+const PI_ONLY = new Set(['walmart_order']);
 /** A row only the Mac answers: a Mac-only kind, or one sent to the Mac because the Pi could not do it. */
 export const forMac = (row: any): boolean => MAC_ONLY.has(row.kind) || row.args?.on === 'mac';
 
@@ -259,9 +267,10 @@ export const forMac = (row: any): boolean => MAC_ONLY.has(row.kind) || row.args?
  *  at once and the rest only after `deferMs`, as the Pi's fallback. */
 export function start(deferMs = 0, mac = false) {
   closeOrphans().catch((e) => console.error(`[home_requests] checking for requests left unanswered by a restart failed: ${e.message || e}`));
-  if (mac) return onInserts('home_requests', (row) => answer(row, true), (row) => (forMac(row) ? 0 : deferMs));
+  if (mac) return onInserts('home_requests', (row) => answer(row, true), (row) => (forMac(row) ? 0 : deferMs), (row) => !PI_ONLY.has(row.kind));
   // The primary connects to the thermostat now, so the first command does not wait for the Matter stack
   // to start (about 7s on the Pi). The Mac, a fallback that is often away from home, connects on demand.
   thermostat.warm();
+  walmartOrder.catchUp().catch((e) => console.error(`[walmart_order] looking for unread orders failed: ${e.message || e}`));
   return onInserts('home_requests', answer, deferMs, (row) => !forMac(row));
 }

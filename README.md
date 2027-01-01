@@ -648,12 +648,32 @@ reaches him in that session's reply.
 
 **A row is not stock.** Nothing marks a product used up, so `get_pantry` says that being listed does not
 mean he has it, and every row prints its dates: last bought (`last_bought`, or "no purchase on record"),
-listed (`added_at`) and last edited. A Walmart order dates its rows by itself: the confirmation mail shows
-only three of its items, so `shopping.recordOrder` takes them from the recorded cart just before emptying it
-(`pantry.markBought`, by `retailer` + `item_id`). What it misses stays undated or keeps its older date: an item he adds to the cart himself after the last
-`record_walmart_cart`, another package size (a different item id), and anything from Amazon, whose checkout
-nothing here sees. `set_pantry_item` takes `last_bought` for those, from a product page, an order page or his word.
+listed (`added_at`) and last edited. A Walmart delivery dates its rows by itself (below). Anything from Amazon stays undated or keeps
+its older date, since nothing here sees an Amazon checkout: `set_pantry_item` takes `last_bought` for those, from a product page, an
+order page or his word.
 The food log is no evidence of stock either: "my usual" copies the last entry, ingredients he has run out of included.
+
+### What a Walmart order delivered
+
+`src/walmartOrder.ts`. Walmart's "Delivered" mail names one item, so gmail-watcher hands it over only as the signal to look
+(`POST /data/walmart/delivered`, or `walmartOrder.delivered` directly on the Mac). That asks for a `home_requests` row, kind
+`walmart_order`, and the Pi answers it: it opens `walmart.com/orders/<number without the dash>` in a tab of its own in the automation
+browser (CDP :9223, signed in to Walmart), reads the order out of the page's `__NEXT_DATA__` and closes the tab, about 7 seconds.
+
+- **What counts as bought**: in a delivery whose status is `DELIVERED`, the items of the `REGULAR` and `WEIGHT_ADJUSTED` categories, and for
+  `SUBSTITUTED` only each substitution's `fulfilledItems` (the substitution itself is the product that did not come). `UNAVAILABLE` and
+  `CANCELED` count for nothing; a category with any other name is left out and reported. Nothing is dated at checkout, because what
+  was ordered is not what arrives.
+- **Where it goes**: `walmart_order_items` holds every item; listed products (same `retailer` + `item_id`) get the order's date as
+  `last_bought`, never moved back. `get_pantry` ends with what came in the last 45 days that no listed row stands for (another
+  package size, a substitute, a food nobody listed). It never adds or switches a row: which kind of food a product is, and what he calls it, is a
+  judgement, and a product he took off the list on purpose can be in any order.
+- **When it fails** (signed out, a human check, a changed page) the error names the page it was shown. The order keeps an empty
+  `page_read_at` and is read, and reported as late, when data-http next starts or after the next order's read; so is an order five days old whose
+  "Delivered" mail never came. After fixing the cause, read one by hand on the Pi:
+  `cd ~/data-layer && node -e "import('./dist/walmartOrder.js').then(m => m.receive('2000159-13500967')).then(console.log)"`.
+- **Only the Pi can read the page**, since no scripted browser on the Mac or Fly is signed in to Walmart. With the Pi down the row is reported as never
+  claimed and the order waits for the Pi.
 
 ## A recipe ingredient is a nutrition ingredient
 

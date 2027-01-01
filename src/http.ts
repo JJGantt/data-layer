@@ -21,6 +21,7 @@ import * as shopping from './shopping.js';
 import { ValidationError } from './helpers.js';
 import * as tvHome from './tvHome.js';
 import * as homeRequests from './homeRequests.js';
+import * as walmartOrder from './walmartOrder.js';
 import * as handoffAgent from './handoffAgent.js';
 
 const PORT = Number(process.env.DATA_HTTP_PORT || 27186);
@@ -99,6 +100,10 @@ const server = http.createServer(async (req, res) => {
       if (!body.order_number) return json(res, { error: 'order_number required' }, 400);
       const result = await shopping.recordOrder(body);
       return json(res, result);
+    }
+    // The watcher's other Walmart mail, "Delivered": what came is then read off the order page (walmartOrder.ts).
+    if (path === '/data/walmart/delivered' && method === 'POST') {
+      return json(res, await walmartOrder.delivered(await parseBody(req)));
     }
 
     // ── Lists ──
