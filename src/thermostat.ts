@@ -38,8 +38,9 @@ const FAN_CODE: Record<Fan, number> = { auto: 0, on: 3 };
 const TH = 0x0201, HUM = 0x0405, FAN = 0x0202;
 const A = { local: 0, cool: 17, heat: 18, minHeat: 21, maxHeat: 22, minCool: 23, maxCool: 24, deadband: 25, mode: 28, running: 41 } as const;
 
-/** °F to the device's unit, hundredths of a degree Celsius. */
-export const toCenti = (f: number) => Math.round(((f - 32) * 5 / 9) * 100);
+/** °F to the device's unit, hundredths of a degree Celsius, at the half degree it will store: a raw value
+ *  compared with a stored one would break the dead band by rounding alone. */
+export const toCenti = (f: number) => Math.round(((f - 32) * 5 / 9) * 2) * 50;
 /** Hundredths of a °C to whole °F, the way the thermostat's own screen shows it. */
 export const toF = (centi: number) => Math.round(centi / 100 * 9 / 5 + 32);
 
@@ -85,11 +86,28 @@ export function plan(s: State, a: Args): { heat?: number; cool?: number } {
   if (heat !== undefined) out.heat = check(heat, s.minHeat, s.maxHeat, 'heat');
   if (cool !== undefined) out.cool = check(cool, s.minCool, s.maxCool, 'cool');
   const h = out.heat ?? s.heat, c = out.cool ?? s.cool;
-  // The device keeps cool at least `deadband` above heat by moving the OTHER setpoint itself; when he
-  // named both, say so rather than let it quietly change one.
-  if (out.heat !== undefined && out.cool !== undefined && c - h < s.deadband * 10)
-    throw new ValidationError(`cool must be at least ${(s.deadband / 10 * 9 / 5).toFixed(1)}°F above heat`);
+  // The device holds cool at least `deadband` above heat and can refuse a setpoint that breaks it. Both
+  // named: say so. One named: the other moves just clear of it.
+  const gap = s.deadband * 10;
+  if (c - h < gap) {
+    if (out.heat !== undefined && out.cool !== undefined)
+      throw new ValidationError(`cool must be at least ${(s.deadband / 10 * 9 / 5).toFixed(1)}°F above heat`);
+    if (out.cool !== undefined) out.heat = Math.max(s.minHeat, c - gap);
+    else out.cool = Math.min(s.maxCool, h + gap);
+  }
   return out;
+}
+
+/** The writes for a plan, in the order that keeps the pair valid in between: raising heat means cool goes first. */
+export function writes(p: { heat?: number; cool?: number }, before: State): Array<['heat' | 'cool', number]> {
+  const order: Array<'heat' | 'cool'> = p.heat !== undefined && p.heat > before.heat ? ['cool', 'heat'] : ['heat', 'cool'];
+  return order.filter((k) => p[k] !== undefined).map((k) => [k, p[k]!]);
+}
+
+/** The error for a change the device did not take: its own status, and the state it was in. */
+export function refused(e: any, before: State, statusName?: string): Error {
+  const code = typeof e?.code === 'number' ? ` [status ${statusName ?? 'unknown'} 0x${e.code.toString(16)}]` : '';
+  return new Error(`${e?.message || e}${code}; before it: mode ${MODE_NAME[before.mode] ?? before.mode}, heat ${before.heat}, cool ${before.cool}, dead band ${before.deadband * 10} (hundredths of °C)`, { cause: e });
 }
 
 // ---- the device ----
@@ -167,7 +185,8 @@ async function write(cluster: 'thermostat' | 'fan', attr: string, value: number)
   const ep = node.getDeviceById(cluster === 'fan' ? 2 : 1);
   const client = ep?.getClusterClient(cluster === 'fan' ? clusters.FanControl.Cluster : clusters.Thermostat.Cluster);
   if (!client) throw new Error(`the thermostat has no ${cluster} cluster`);
-  await client.attributes[attr].set(value);
+  try { await client.attributes[attr].set(value); }
+  catch (e: any) { e.message = `${e.message}, writing ${attr} = ${value}`; throw e; }
 }
 
 /** How a route reaches the device: the local Matter one (this machine is an administrator) or the
@@ -185,11 +204,17 @@ const matter: Route = {
   mode: (m) => write('thermostat', 'systemMode', MODE_CODE[m]),
   fan: (f) => write('fan', 'fanMode', FAN_CODE[f]),
   async setpoints(p, before) {
-    // Write in the order that keeps the pair valid in between: raising heat means cool goes first.
-    const order: Array<'heat' | 'cool'> = p.heat !== undefined && p.heat > before.heat ? ['cool', 'heat'] : ['heat', 'cool'];
-    for (const k of order) if (p[k] !== undefined) await write('thermostat', k === 'heat' ? 'occupiedHeatingSetpoint' : 'occupiedCoolingSetpoint', p[k]!);
+    for (const [k, v] of writes(p, before)) await write('thermostat', k === 'heat' ? 'occupiedHeatingSetpoint' : 'occupiedCoolingSetpoint', v);
   },
 };
+
+/** A change, whose failure is reported with the device's status and the state it was made from. */
+async function change(before: State, f: () => Promise<void>): Promise<void> {
+  try { await f(); } catch (e: any) {
+    const { Status } = await import('@matter/main/types');
+    throw refused(e, before, Status[e?.code]);
+  }
+}
 
 async function run(route: Route, op: Op, a: Args): Promise<string> {
   const before = await route.read();
@@ -197,7 +222,7 @@ async function run(route: Route, op: Op, a: Args): Promise<string> {
   if (op === 'mode') {
     const m = a.mode as Mode;
     if (!MODES.includes(m)) throw new ValidationError(`mode must be one of ${MODES.join(', ')}`);
-    await route.mode(m);
+    await change(before, () => route.mode(m));
     const after = await route.read();
     if (after.mode !== MODE_CODE[m]) throw new Error(`the thermostat still reports ${MODE_NAME[after.mode] ?? after.mode} after being set to ${m}`);
     return describe(after);
@@ -205,17 +230,19 @@ async function run(route: Route, op: Op, a: Args): Promise<string> {
   if (op === 'fan') {
     const f = a.fan as Fan;
     if (!FANS.includes(f)) throw new ValidationError(`fan must be one of ${FANS.join(', ')}`);
-    await route.fan(f);
+    await change(before, () => route.fan(f));
     const after = await route.read();
     if (after.fan !== FAN_CODE[f]) throw new Error(`the fan still reports mode ${after.fan} after being set to ${f}`);
     return describe(after);
   }
   const p = plan(before, a);
-  await route.setpoints(p, before);
+  await change(before, () => route.setpoints(p, before));
   const after = await route.read();
   for (const k of ['heat', 'cool'] as const) if (p[k] !== undefined && toF(after[k]) !== toF(p[k]!))
     throw new Error(`the ${k} setpoint reads ${toF(after[k])}°F after being set to ${toF(p[k]!)}°F`);
-  return describe(after);
+  const named = a.temp === undefined ? (['heat', 'cool'] as const).filter((k) => a[k] !== undefined) : [before.mode === 4 ? 'heat' : 'cool'];
+  const moved = (['heat', 'cool'] as const).filter((k) => p[k] !== undefined && !named.includes(k));
+  return describe(after) + moved.map((k) => `\nThe ${k} setpoint moved to ${toF(after[k])}°F: cool must stay above heat.`).join('');
 }
 
 /** Over local Matter, from a machine on the home network (homeRequests.ts runs it on the Pi or the Mac). */

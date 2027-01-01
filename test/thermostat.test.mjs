@@ -2,7 +2,7 @@
 // cloud route's reading of the device's own ModeC message as the state the Matter route reads.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { plan, toCenti, toF, fromModeC, describe, matterVars } from '../dist/thermostat.js';
+import { plan, writes, refused, toCenti, toF, fromModeC, describe, matterVars } from '../dist/thermostat.js';
 
 // As the MTS300 reports itself: limits 5-34 °C heat, 6-35 °C cool, dead band 1.0 °C (10 = 0.1 °C units).
 const base = { running: {}, local: 2400, humidity: 5800, fan: 0, heat: 1800, cool: 2450,
@@ -32,6 +32,31 @@ test('heat and cool are written as given, inside the device limits', () => {
 test('both setpoints named closer than the dead band are refused', () => {
   assert.throws(() => plan({ ...base, mode: 1 }, { heat: 72, cool: 72 }), /at least 1.8°F above heat/);
   assert.ok(plan({ ...base, mode: 1 }, { heat: 72, cool: 74 }));
+});
+
+test('one setpoint that crosses the other moves the other out of its way, in an order the device accepts', () => {
+  // A device that refuses any write leaving cool less than the dead band above heat, and keeps half degrees.
+  const apply = (s, a) => {
+    const d = { ...s };
+    for (const [k, v] of writes(plan(s, a), s)) {
+      const next = { ...d, [k]: v };
+      assert.ok(next.cool - next.heat >= 100, `refused ${k} ${v} with heat ${d.heat}, cool ${d.cool}`);
+      d[k] = Math.round(v / 50) * 50;
+    }
+    return [toF(d.heat), toF(d.cool)];
+  };
+  const s = { ...base, mode: 0, heat: 2350, cool: 2450 };   // heat 74, cool 76
+  assert.deepEqual(apply(s, { cool: 73 }), [72, 73]);
+  assert.deepEqual(apply({ ...s, mode: 3 }, { temp: 73 }), [72, 73]);
+  assert.deepEqual(apply({ ...s, mode: 4 }, { temp: 78 }), [78, 80]);
+  assert.deepEqual(plan(s, { cool: 76 }), { cool: toCenti(76) });   // no conflict: the other is left alone
+  for (let f = 43; f <= 95; f++) assert.equal(apply(s, { cool: f })[1], f);
+  for (let f = 41; f <= 93; f++) assert.equal(apply(s, { heat: f })[0], f);
+});
+
+test('a refused write reports the device status and the state it was made from', () => {
+  const e = refused(Object.assign(new Error('Error setting attribute 1/513/17'), { code: 0x87 }), { ...base, mode: 0 }, 'ConstraintError');
+  assert.match(e.message, /1\/513\/17 \[status ConstraintError 0x87\]; before it: mode off, heat 1800, cool 2450, dead band 100/);
 });
 
 test('a ModeC reading from the cloud is the same state the Matter route reads', () => {

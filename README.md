@@ -389,8 +389,10 @@ lists them (the meross app holds two, the Pi and the Mac one each).
 - Every write is read back. A setpoint counts as taken when it reads back as the same whole °F, because
   the device stores half degrees Celsius (76°F is kept as 24.5°C).
 - `temp` means the setpoint of the mode it is in; in auto or off the caller must say `heat` or `cool`.
-  Naming both closer than the dead band (1°C) is refused; the device itself moves the other setpoint
-  when only one is set.
+  Naming both closer than the dead band (1°C) is refused. When only one is named and it crosses the other,
+  `plan` moves the other just clear of it and the answer says so: the device can refuse the write (seen with
+  mode off, heat 74°F, cool set to 73°F).
+- A refused write is reported with the device's status, the value written and the mode and setpoints before it.
 
 To add an administrator (a replacement Pi, Apple Home), no meross app is needed: on a machine that is
 already one, `bin/thermostat share` opens a 15-minute window and prints a manual and a QR pairing code;
