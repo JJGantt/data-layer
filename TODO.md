@@ -1,5 +1,9 @@
 # TODO
 
+- **Butter in the copied egg plates: Jared's to answer.** He said on 2027-01-01 that he has had no butter for over a month; it was
+  last bought 2026-08-07. 21 "Eggs and bagel plate" entries from 2026-11-24 to 2026-12-21 still carry 3 g of it (21.7 cal each),
+  each copied from the one before. Asked: take it out of those, and from which date? Change none until he says. Until
+  then the next "my usual" copies it again.
 - **`frame_photo_marks` made fast: waits for Jared's go-ahead** (a schema change). The mirror station's page asks it for its
   six photos on every change: about 0.9 s and 1.1 million buffer reads, because for each photo and stroke it searches all of
   `frame_holiday_media` again. It grows with drawings and special-day pictures, and past 8 s PostgREST cancels it (HTTP 500,
