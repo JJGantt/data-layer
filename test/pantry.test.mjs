@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { servingsFor, labelIngredient, acceptedUnits, itemLine, classify, pantryPatch, HOME_RADIUS_M } from '../dist/pantry.js';
+import { servingsFor, labelIngredient, acceptedUnits, itemLine, datesText, classify, pantryPatch, HOME_RADIUS_M } from '../dist/pantry.js';
 import { pickFixAt } from '../dist/location.js';
 
 const yumYum = { id: 1, product: "Terry Ho's Reduced Calorie Yum Yum Sauce", serving_amount: 2, serving_unit: 'tbsp', serving_g: 30,
@@ -33,7 +33,7 @@ test('each item states the units it accepts, and those are exactly the ones that
     assert.equal(claimsGrams, servingsFor(item, 1, 'g') != null, `${item.product}: '${text}' offers grams only when grams convert`);
   }
   assert.match(acceptedUnits(milk), /NOT grams/);
-  assert.match(itemLine({ ...milk, retailer: null, notes: null, retired_at: null }), /amounts in: .*NOT grams/);
+  assert.match(itemLine({ ...milk, retailer: null, notes: null, retired_at: null, last_bought: null, added_at: '2026-11-26T00:57:45Z', updated_at: '2026-11-26T00:57:45Z' }), /amounts in: .*NOT grams/);
   assert.throws(() => labelIngredient(milk, 321, 'g'), /accepts a volume .*NOT grams/);
 });
 
@@ -72,6 +72,20 @@ test('the fix for a past moment is the last one before it, preferring a nearby G
   assert.equal(pickFixAt([coarse, after], at), coarse, 'coarse is still better than nothing before');
   assert.equal(pickFixAt([after], at), after, 'nothing before: the first after');
   assert.equal(pickFixAt([], at), null);
+});
+
+test('a row says when it was last bought and listed, in his days, and says so when no purchase is known', () => {
+  const row = { last_bought: null, added_at: '2026-11-26T00:57:45Z', updated_at: '2026-11-26T02:54:00Z' };
+  assert.equal(datesText(row, '2027-01-01'), 'no purchase on record, listed 2026-11-25');
+  assert.equal(datesText({ ...row, last_bought: '2026-12-17', updated_at: '2026-12-20T15:00:00Z' }, '2027-01-01'),
+    'last bought 2026-12-17 (15 days ago), listed 2026-11-25, edited 2026-12-20');
+  assert.match(datesText({ ...row, last_bought: '2027-01-01' }, '2027-01-01'), /\(today\)/);
+});
+
+test('a last-bought date is a real day that has happened', () => {
+  assert.deepEqual(pantryPatch({ last_bought: '2026-12-17' }, false), { last_bought: '2026-12-17' });
+  assert.deepEqual(pantryPatch({ last_bought: '' }, false), { last_bought: null });
+  for (const bad of ['2026-02-30', 'Dec 17', '2999-01-01']) assert.throws(() => pantryPatch({ last_bought: bad }, false), /last_bought/, bad);
 });
 
 test('a new pantry row needs its whole label; an edit only what it changes', () => {

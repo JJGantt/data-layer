@@ -1,4 +1,6 @@
-// The pantry: the specific products he keeps at home, with their label nutrition (00195).
+// The pantry: the specific products he buys for home, with their label nutrition (00195). It is NOT stock:
+// nothing marks a product used up, so every row prints when it was last bought and when it was listed,
+// and get_pantry says outright that being listed does not mean he has it.
 //
 // What it is for: "yum yum sauce" said at home means the bottle on his shelf, so the logger passes that
 // row's `pantry_id` on the ingredient and the server fills the macros from the label scaled to the
@@ -14,7 +16,7 @@
 
 import { allRows } from './paging.js';
 import { strictClient as getClient } from './client.js';
-import { ValidationError } from './helpers.js';
+import { ValidationError, today } from './helpers.js';
 import { distance, fixAt, nyInstant } from './location.js';
 import { isFiniteNumber, round10, PRODUCE_TYPES, type ProduceType } from './ingredients.js';
 
@@ -26,6 +28,7 @@ export interface PantryItem {
   calories: number; protein_g: number; carbs_g: number; fat_g: number;
   produce_type: ProduceType | null;
   retailer: string | null; item_id: string | null; notes: string | null;
+  last_bought: string | null;
   added_at: string; updated_at: string; retired_at: string | null; replaced_by: number | null;
 }
 
@@ -154,10 +157,23 @@ function servingText(i: Pick<PantryItem, 'serving_amount' | 'serving_unit' | 'se
   return `${Number(i.serving_amount)}${i.serving_unit ? ` ${i.serving_unit}` : ''}${g}`;
 }
 
+const nyDay = (ts: string): string => new Date(ts).toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+
+/** The row's dates: last bought (or that no purchase is on record), when it was listed, and when last edited. */
+export function datesText(i: Pick<PantryItem, 'last_bought' | 'added_at' | 'updated_at'>, asOf: string): string {
+  const age = (d: string) => {
+    const n = Math.round((Date.parse(asOf) - Date.parse(d)) / 86400_000);
+    return n <= 0 ? 'today' : n === 1 ? '1 day ago' : `${n} days ago`;
+  };
+  const listed = nyDay(i.added_at), edited = nyDay(i.updated_at);
+  return `${i.last_bought ? `last bought ${i.last_bought} (${age(i.last_bought)})` : 'no purchase on record'}, listed ${listed}` +
+    `${edited !== listed ? `, edited ${edited}` : ''}`;
+}
+
 export function itemLine(i: PantryItem): string {
   const src = i.retailer ? ` · ${i.retailer}${i.item_id ? ` ${i.item_id}` : ''}` : '';
-  const retired = i.retired_at ? ` · RETIRED ${i.retired_at.slice(0, 10)}${i.replaced_by ? ` → #${i.replaced_by}` : ''}` : '';
-  return `  #${i.id}  ${i.names.join(' / ')} — ${i.product} · per ${servingText(i)}: ${Number(i.calories)} cal, ` +
+  const retired = i.retired_at ? ` · RETIRED ${nyDay(i.retired_at)}${i.replaced_by ? ` → #${i.replaced_by}` : ''}` : '';
+  return `  #${i.id}  ${i.names.join(' / ')} — ${i.product} · ${datesText(i, today())} · per ${servingText(i)}: ${Number(i.calories)} cal, ` +
     `${Number(i.protein_g)}P/${Number(i.carbs_g)}C/${Number(i.fat_g)}F${i.produce_type ? ` · ${i.produce_type}` : ''}` +
     ` · amounts in: ${acceptedUnits(i)}${src}` +
     `${i.notes ? ` · ${i.notes}` : ''}${retired}`;
@@ -179,11 +195,15 @@ export function statusText(s: HomeStatus, at?: string): string {
   return `Where he was ${when} is unknown (${s.why}); treat it as home, and say in your reply that the pantry brand was assumed.`;
 }
 
+const NOT_STOCK = 'THIS IS NOT WHAT HE HAS IN THE HOUSE. It is which product he means by a name, for its label; nothing marks one used up. ' +
+  "Never tell him he has something because it is listed here: say when it was last bought, and ask if it matters. 'no purchase on record' means exactly that. " +
+  'His food log does not show it either: a usual meal is copied from the last one, ingredients he has run out of included.';
+
 export async function getPantry(opts: { at?: string; include_retired?: boolean } = {}): Promise<string> {
   const [items, status] = await Promise.all([listPantry(!!opts.include_retired), homeStatus(opts.at)]);
   const head = statusText(status, opts.at);
   if (!items.length) return `${head}\n\nThe pantry is empty.`;
-  return `${head}\n\n${items.filter(i => !i.retired_at).length} current items:\n${items.map(itemLine).join('\n')}`;
+  return `${head}\n\n${NOT_STOCK}\n\n${items.filter(i => !i.retired_at).length} listed products:\n${items.map(itemLine).join('\n')}`;
 }
 
 // ── Writing ──
@@ -195,6 +215,7 @@ export interface PantryInput {
   calories?: number; protein_g?: number; carbs_g?: number; fat_g?: number;
   produce_type?: string | null;
   retailer?: string | null; item_id?: string | null; notes?: string | null;
+  last_bought?: string | null;
   replaces?: number;
 }
 
@@ -238,6 +259,13 @@ export function pantryPatch(i: PantryInput, full: boolean): Record<string, unkno
     p.retailer = i.retailer || null;
   }
   if (i.item_id !== undefined) p.item_id = i.item_id ? String(i.item_id) : null;
+  if (i.last_bought !== undefined) {
+    const d = i.last_bought || null;
+    if (d && (!/^\d{4}-\d{2}-\d{2}$/.test(d) || Number.isNaN(Date.parse(d)) || new Date(d).toISOString().slice(0, 10) !== d || d > today())) {
+      throw new ValidationError("last_bought must be a real date, 'YYYY-MM-DD', not in the future.");
+    }
+    p.last_bought = d;
+  }
   if (i.notes !== undefined) p.notes = i.notes ? String(i.notes).trim() : null;
   if (full) {
     const missing = ['names', 'product', 'serving_amount', 'serving_unit', 'calories', 'protein_g', 'carbs_g', 'fat_g'].filter(k => p[k] === undefined);
@@ -277,6 +305,15 @@ export async function setPantryItem(i: PantryInput): Promise<string> {
     return `${TELL}\nReplaced:\n  was ${itemLine(old).trim()}\n  now ${itemLine(added).trim()}`;
   }
   return `${TELL}\nAdded:\n  ${itemLine(added).trim()}`;
+}
+
+/** An order was placed: date the listed products that were in it. Never moves a date back. */
+export async function markBought(retailer: 'walmart' | 'amazon', itemIds: string[], day: string): Promise<void> {
+  if (!itemIds.length) return;
+  const listed = () => getClient().from('pantry_items').update({ last_bought: day })
+    .eq('retailer', retailer).in('item_id', itemIds).is('retired_at', null);
+  await listed().is('last_bought', null);
+  await listed().lt('last_bought', day);
 }
 
 export async function removePantryItem(id: number): Promise<string> {

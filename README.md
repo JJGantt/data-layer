@@ -65,7 +65,7 @@ both call, which is why the MCP and the API can never disagree about what a writ
 | `health.ts` | profile, height, weight |
 | `recipes.ts` | saved recipes — see below |
 | `ingredients.ts` | the ingredient itself: validation, produce rules, rollup, scaling |
-| `pantry.ts` | the products he keeps at home, with label nutrition (`get_pantry`, `set_pantry_item`, `remove_pantry_item`; table `pantry_items`) — see below |
+| `pantry.ts` | the products he buys for home, with label nutrition and last-bought date (not stock) (`get_pantry`, `set_pantry_item`, `remove_pantry_item`; table `pantry_items`) — see below |
 | `reviews.ts` | as named |
 | `surf.ts` | the forecast read (`get_surf`) and a surf alarm's conditions (`set_surf_alarm`, table `surf_alarms`). It only stores them: the hub decides and owns the alarm — status-hub `docs/ALARMS.md` |
 | `location.ts` | where the user is and was (`get_location`): now = the freshest and the most precise recent fixes from the phone/watch history (`location_points`) and command fixes (`locations`); `at` or `from`/`to` = a timeline of stays and the fixes between them |
@@ -623,7 +623,7 @@ replay would skip and so silently score at nothing. `lists.checkCompletedAt` dec
 
 ## The pantry: his own products, at home only
 
-`pantry_items` is one row per product he keeps: `names` (what he calls it, "yum yum sauce"), the brand
+`pantry_items` is one row per product he buys for home: `names` (what he calls it, "yum yum sauce"), the brand
 `product`, and the label's nutrition per serving (`serving_amount serving_unit`, `serving_g` when the label
 prints a weight). A food-writing tool (log, stage, both edits, `save_recipe`) takes an ingredient as
 `pantry_id` + amount + unit, and `applyPantry` replaces it with the label macros scaled to that portion:
@@ -645,6 +645,15 @@ by hand. There is one row per KIND of food, named generically ("bagels", not "ev
 never has to say which variety; a different variety or brand is a switch. A switch is `set_pantry_item` with `replaces`, which retires the old row (`retired_at`,
 `replaced_by`) instead of editing it. Every write answers `PANTRY CHANGED — tell Jared…`, so the change
 reaches him in that session's reply.
+
+**A row is not stock.** Nothing marks a product used up, so `get_pantry` says that being listed does not
+mean he has it, and every row prints its dates: last bought (`last_bought`, or "no purchase on record"),
+listed (`added_at`) and last edited. A Walmart order dates its rows by itself: the confirmation mail shows
+only three of its items, so `shopping.recordOrder` takes them from the recorded cart just before emptying it
+(`pantry.markBought`, by `retailer` + `item_id`). What it misses stays undated or keeps its older date: an item he adds to the cart himself after the last
+`record_walmart_cart`, another package size (a different item id), and anything from Amazon, whose checkout
+nothing here sees. `set_pantry_item` takes `last_bought` for those, from a product page, an order page or his word.
+The food log is no evidence of stock either: "my usual" copies the last entry, ingredients he has run out of included.
 
 ## A recipe ingredient is a nutrition ingredient
 

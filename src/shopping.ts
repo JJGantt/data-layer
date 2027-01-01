@@ -6,7 +6,8 @@
 
 import { allRows } from './paging.js';
 import { strictClient as getClient } from './client.js';
-import { now, ValidationError } from './helpers.js';
+import { now, today, ValidationError } from './helpers.js';
+import { markBought } from './pantry.js';
 
 export type ShoppingItem = {
   retailer: string; item_id: string; name: string;
@@ -165,7 +166,11 @@ export async function recordOrder(o: {
 
   // The order is stored uncleared, the cart emptied, and only then marked cleared: a redelivery after a
   // failed clear finds it still uncleared and finishes the job.
+  // The recorded cart is the only list of what was ordered (the mail shows three thumbnails), so the
+  // pantry's last-bought dates are taken from it before it goes.
   const cleared = async () => {
+    const { data: ordered } = await c.from('walmart_cart').select('item_id');
+    await markBought('walmart', (ordered || []).map((r) => r.item_id), o.order_date ?? today());
     await setCart([], { source: 'order-confirmation', unit_count: 0 });
     await c.from('walmart_orders').update({ cart_cleared: true }).eq('order_number', order_number);
   };
