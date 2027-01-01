@@ -8,8 +8,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 REF=felyggqjjhltwokdfhop
 who() {
-  supabase db query --remote --read-only "select coalesce(claims->'app_metadata'->>'frame', claims->'app_metadata'->>'svc', claims_role::text) who,
-    count(*) subscriptions, min(created_at) oldest from realtime.subscription group by 1 order by 1"
+  local q="select who, string_agg(entity || ' ' || n, ', ' order by entity) tables, sum(n) subscriptions, min(oldest) oldest
+    from (select coalesce(claims->'app_metadata'->>'frame', claims->'app_metadata'->>'svc', claims_role::text) who,
+      entity::text entity, count(*) n, min(created_at) oldest from realtime.subscription group by 1, 2) t group by 1 order by 1"
+  # The CLI on the Mac and the Pi has --linked; the newest release, which the Fly session machine installs, may have only --remote.
+  if [[ "$(supabase db query --help 2>&1)" == *--linked* ]]; then supabase db query --linked "$q"
+  else supabase db query --remote --read-only "$q"; fi
 }
 who
 [ "${1:-}" = --look ] && exit 0
