@@ -448,6 +448,16 @@ lit. A fallback that steps in reports it as an error. With no timer running, not
 read back and compared. Its credentials are govee-mcp's (`GOVEE_IOT_JSON` on Fly, `~/.config/govee/iot.json` on the Pi and the
 Mac). The section packets are in that file's header. The public Govee API can set sections too, unconfirmed and with a daily limit.
 
+**When the lamp stops answering** the machine driving it says so as an error and lets go, and the next one tries. `before`
+stays in the row until the lamp is really back, so it is put back whenever it answers again: each machine tries after 30 s,
+then at doubling gaps up to 10 minutes. A lamp that by then no longer looks as a timer leaves it (off, white, a scene, or a
+colour with blue in it) is left alone.
+
+An answer can take two seconds. At most three changes wait for one at a time, and a countdown changes the lamp every 2 s at
+most. On 2027-01-01, 26 s into a 46 s timer that changed it every second with resends stacking up, the lamp stopped answering
+on MQTT, then ignored commands on the LAN, left the Wi-Fi, and came back by itself about four minutes after it stopped. The
+pace is a precaution; that it was the cause is not shown (five minutes at that pace without the resends ran to the end).
+
 Cases: `test/timerLamp.test.mjs`; finding the lamp in `govee_devices`, `test/goveeLamp.test.mjs`.
 
 ## JaredBot switch

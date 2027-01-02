@@ -7,7 +7,7 @@
  * in it, so a machine that takes over can still put the lamp back.
  */
 import { getClient } from './client.js';
-import { GoveeLamp, SECTIONS, type Before, type Rgb } from './goveeLamp.js';
+import { GoveeLamp, SECTIONS, showsTimer, type Before, type Rgb } from './goveeLamp.js';
 
 export const LIGHT = 'floor_lamp';
 /** How long it flashes: the hub ends a timer about ten seconds after its moment, which ends the flash sooner. */
@@ -17,6 +17,12 @@ export const STALE_MS = 25_000;
 const BACKSTOP_MS = 10 * 60_000;
 const RENEW_MS = 60_000;
 const SLOW_MS = 10_000;
+/** The lamp stopped answering on every route while being sent one change a second with resends on top (#3089), so a
+ *  countdown changes it at most this often and never with more than MAX_WAITING changes unanswered. */
+const PAINT_MS = 2_000;
+const MAX_WAITING = 3;   // a flash a second, answered two seconds later
+/** Between tries to put back a lamp that did not answer, doubling up to the last. */
+const RETRY_MS = [30_000, 10 * 60_000];
 
 export type Timer = { id: string; key: string; when: number; total: number };
 export type State = { holder: string | null; before: Before | null; yielded: string | null; ageMs: number };
@@ -63,6 +69,8 @@ export class TimerLamp {
   private stirred = false;                     // the timers changed while nothing was idling
   private heard = new Map<string, number>();   // when this machine first saw each timer
   private gaveUp = new Set<string>();
+  private retryAt = 0;                         // when to try again to put back a lamp that did not answer
+  private retryMs = RETRY_MS[0];
   constructor(private store: Store, private lamp: Lamp, private holder: string, private deferMs = 0) {}
 
   known(id: string): boolean { return this.timers.some((t) => t.id === id); }
@@ -105,12 +113,13 @@ export class TimerLamp {
     const now = Date.now(), t = pick(this.timers, now);
     const s = await this.store.state();
     if (!t && !s.before) return Infinity;
+    if (!t && now < this.retryAt) return this.retryAt - now;
     if (s.holder && s.holder !== this.holder && s.ageMs < STALE_MS) return STALE_MS - s.ageMs + this.deferMs;
     if (t && (s.yielded === t.key || this.gaveUp.has(t.key))) return t.when + RING_MS - now;
     const waited = t ? now - (this.heard.get(t.key) ?? now) : this.deferMs;
     if (waited < this.deferMs) return this.deferMs - waited;
     if (!(await this.store.take())) return 1000;
-    if (this.deferMs) console.error(`[timer-lamp] ${t ? `timer ${t.id}` : 'putting the lamp back'}: nobody ahead of ${this.holder} is doing it, doing it here`);
+    if (this.deferMs && !this.retryAt) console.error(`[timer-lamp] ${t ? `timer ${t.id}` : 'putting the lamp back'}: nobody ahead of ${this.holder} is doing it, doing it here`);
     await this.show(s.before, t);
     return 0;
   }
@@ -123,6 +132,11 @@ export class TimerLamp {
     let current = first, beat = Date.now(), lit = false, checked = '', last = '';
     try {
       await lamp.open();
+      if (!first && before && !showsTimer(await lamp.status())) {
+        console.log('[timer-lamp] the lamp is no longer as the timer left it: leaving it');
+        this.retryAt = 0;
+        return await store.save({ holder: null, before: null });
+      }
       if (!before) { before = await lamp.status(); await store.save({ before }); }
       for (;;) {
         const now = Date.now(), t = pick(this.timers, now);
@@ -146,28 +160,32 @@ export class TimerLamp {
         if (!lit) {
           await lamp.start(frame);
           lit = true;
+          last = JSON.stringify(frame);
           const took = Date.now() - (this.heard.get(t.key) ?? now) - this.deferMs;
           console.log(`[timer-lamp] showing timer ${t.id}, ${Math.round(left / 1000)}s left, lit ${took}ms after it was heard`);
           if (took > SLOW_MS) console.warn(`[timer-lamp] the lamp took ${took}ms to show timer ${t.id}`);
-        } else if (JSON.stringify(frame) !== last) {
+        } else if (JSON.stringify(frame) !== last && painting.size < MAX_WAITING) {
           const p: Promise<void> = lamp.paint(frame).catch((e) => { failed = e; }).finally(() => painting.delete(p));
           painting.add(p);
+          last = JSON.stringify(frame);
         }
-        last = JSON.stringify(frame);
         // 256 steps over the whole timer is finer than the eye sees, and a long one then sends little.
-        const next = left > 0 ? Math.min(left, Math.max(1000, t.total / 256), BEAT_MS) : 1000 - (-left % 1000);
+        const next = left > 0 ? Math.min(left, Math.max(PAINT_MS, t.total / 256), BEAT_MS) : 1000 - (-left % 1000);
         await this.idle(next - (Date.now() - now));
       }
       await Promise.all(painting);          // a resend must not land on the lamp after it is put back
       await lamp.restore(before);
       await store.save({ holder: null, before: null });
+      this.retryAt = 0; this.retryMs = RETRY_MS[0];
       console.log('[timer-lamp] the lamp is back as it was');
     } catch (e: any) {
-      console.error(`[timer-lamp] ${current ? `timer ${current.id}` : 'putting the lamp back'} on ${this.holder}: ${e.message}`);
+      const again = !current && this.retryAt > 0, what = `[timer-lamp] ${current ? `timer ${current.id}` : 'putting the lamp back'} on ${this.holder}: ${e.message}`;
+      if (again) console.log(what); else console.error(what);      // the first failure is the report; the tries after it are the handling
       const running = pick(this.timers, Date.now());
       if (running) this.gaveUp.add(running.key);
-      // With a timer still running, another machine may do better and needs `before`. With none, this was the last try.
-      await store.save(running ? { holder: null } : { holder: null, before: null });
+      else { this.retryAt = Date.now() + this.retryMs; this.retryMs = Math.min(this.retryMs * 2, RETRY_MS[1]); }
+      // `before` stays until the lamp is really back: another machine, or a later try, needs it.
+      await store.save({ holder: null });
     } finally { lamp.close(); }
   }
 }

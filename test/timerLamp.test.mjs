@@ -3,13 +3,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { TimerLamp, frameAt, colorAt, flashAt, pick, toTimer, RING_MS, STALE_MS } from '../dist/timerLamp.js';
-import { GoveeLamp, packet, colorPackets, parseStatus, difference } from '../dist/goveeLamp.js';
+import { GoveeLamp, showsTimer, packet, colorPackets, parseStatus, difference } from '../dist/goveeLamp.js';
 
 const hex = (b64) => Buffer.from(b64, 'base64').toString('hex');
 const dark = [0, 0, 0];
 const STATUS = { state: { onOff: 0, brightness: 50, colorTemInKelvin: 0, color: { r: 0, g: 0, b: 255 }, result: 1 }, op: { command: [
   'qgUVAAAAAAAAAAAAAAAAAAAAALo=', 'qqUBZAAA/2QAAP9kAAD/AAAAAJU=', 'qqUCZAAA/2QAAP9kAAD/AAAAAJY=', 'qqUDZAAA/2QAAP80ZGRkAAAAAFw='] } };
 const BEFORE = parseStatus(STATUS);
+const LEFT = { ...BEFORE, on: true, brightness: 100, sections: Array(8).fill([100, 255, 0, 0]) };   // as a timer leaves it
 
 test('the lit part drains, green to yellow to red', () => {
   assert.deepEqual(frameAt(1), Array(8).fill([0, 255, 0]));
@@ -68,6 +69,14 @@ test('turning the lamp off or colouring it is him taking it; another lamp, or it
   assert.equal(lamp.taken, true);
 });
 
+test('a lamp as a timer leaves it is told from one he has set since', () => {
+  for (const f of [frameAt(1), frameAt(0.3), flashAt(0), flashAt(1000)]) assert.ok(showsTimer({ ...LEFT, sections: f.map((c) => [100, ...c]) }));
+  assert.ok(!showsTimer({ ...LEFT, on: false }));
+  assert.ok(!showsTimer({ ...LEFT, kelvin: 3000 }));
+  assert.ok(!showsTimer({ ...LEFT, mode: [4] }));
+  assert.ok(!showsTimer({ ...BEFORE, on: true }));
+});
+
 // --- who drives it ---
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 function world(timers, row = {}) {
@@ -79,7 +88,7 @@ function world(timers, row = {}) {
     save: async (f) => { if (w.row.holder === me) Object.assign(w.row, f); },
   });
   w.lamp = { taken: false, open: async () => { w.did.push('open'); }, close: () => { w.did.push('close'); },
-    status: async () => { w.did.push('status'); return BEFORE; }, start: async (f) => { w.did.push('start'); w.frames.push(f); },
+    status: async () => { w.did.push('status'); return w.now ?? BEFORE; }, start: async (f) => { w.did.push('start'); w.frames.push(f); },
     paint: async (f) => { w.frames.push(f); }, restore: async (b) => { w.did.push('restore'); w.restored = b; } };
   return w;
 }
@@ -131,7 +140,7 @@ test('when he changes the lamp it is his: not painted, not put back, by this mac
   const w = world([timer(5000)]), e = new TimerLamp(w.store('fly'), w.lamp, 'fly'), pi = new TimerLamp(w.store('pi'), w.lamp, 'pi');
   await quiet(t, async () => {
     await e.reload(); e.run(); await wait(50);
-    w.lamp.taken = true; await wait(1100);
+    w.lamp.taken = true; await wait(2100);
     await pi.reload(); assert.ok(await pi.step() > 1000);
   });
   assert.deepEqual(w.did, ['open', 'status', 'start', 'close']);
@@ -156,8 +165,9 @@ test('a fallback waits its turn, leaves a live holder alone, and says when it st
 });
 test('a machine back after its timer ended still puts the lamp back', async (t) => {
   const w = world([], { holder: 'fly', before: BEFORE, ageMs: 3000 }), e = new TimerLamp(w.store('fly'), w.lamp, 'fly');
+  w.now = LEFT;
   await quiet(t, () => e.step());
-  assert.deepEqual(w.did, ['open', 'restore', 'close']);
+  assert.deepEqual(w.did, ['open', 'status', 'restore', 'close']);
   assert.equal(w.row.before, null);
 });
 test('a lamp that does not answer is reported and left for the next machine, which still has its earlier state', async (t) => {
@@ -166,6 +176,36 @@ test('a lamp that does not answer is reported and left for the next machine, whi
   const errors = await quiet(t, async () => { await e.reload(); await e.step(); assert.ok(await e.step() > 1000); });
   assert.match(errors[0], /timer a on fly: the lamp did not answer/);
   assert.deepEqual([w.row.holder, w.row.before], [null, BEFORE]);
+});
+test('a lamp that stopped answering is put back when it answers again, and its state is never lost', async (t) => {
+  const w = world([], { before: BEFORE }), e = new TimerLamp(w.store('fly'), w.lamp, 'fly');
+  w.now = LEFT;
+  const restore = w.lamp.restore;
+  w.lamp.restore = async () => { throw new Error('the lamp did not answer'); };
+  const errors = await quiet(t, async () => {
+    await e.step();
+    assert.deepEqual([w.row.holder, w.row.before], [null, BEFORE]);
+    const later = await e.step();
+    assert.ok(later > 20_000 && later <= 30_000);       // not hammered
+    e.retryAt = 1; await e.step();                       // still not: tried, and not reported twice
+    w.lamp.restore = restore;
+    e.retryAt = 1; await e.step();
+  });
+  assert.equal(errors.length, 1);
+  assert.deepEqual([w.restored, w.row.before], [BEFORE, null]);
+});
+test('a lamp he has changed since is not put back', async (t) => {
+  const w = world([], { before: BEFORE }), e = new TimerLamp(w.store('fly'), w.lamp, 'fly');
+  await quiet(t, () => e.step());                        // it reads off, which a timer never leaves it
+  assert.deepEqual(w.did, ['open', 'status', 'close']);
+  assert.equal(w.row.before, null);
+});
+test('a lamp that never answers has three changes waiting on it, never a pile', async (t) => {
+  const w = world([timer(200)]), e = new TimerLamp(w.store('fly'), w.lamp, 'fly');
+  let most = 0, open = 0;
+  w.lamp.paint = () => { most = Math.max(most, ++open); return new Promise(() => {}); };
+  await quiet(t, async () => { await e.reload(); e.run(); await wait(5500); });
+  assert.equal(most, 3);
 });
 test('two timers: the second is shown once the first is over', async (t) => {
   const w = world([timer(2000, 'a'), timer(7000, 'b')]), e = new TimerLamp(w.store('fly'), w.lamp, 'fly');

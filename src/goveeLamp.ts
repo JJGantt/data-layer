@@ -71,6 +71,10 @@ export function difference(want: Before, got: Before): string | null {
   return parts.length ? parts.join('; ') : null;
 }
 
+/** Whether the lamp is as a timer leaves it (lit in plain colour with no blue in it, which is all a timer paints). */
+export const showsTimer = (s: Before): boolean =>
+  s.on && !s.kelvin && s.mode[0] === COLOR_MODE && s.sections.every(([, , , blue]) => blue === 0);
+
 export class GoveeLamp {
   /** He changed the lamp while it was ours: turned it off, or gave it a colour. */
   taken = false;
