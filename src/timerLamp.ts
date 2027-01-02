@@ -2,7 +2,7 @@
  * A running timer, on the floor lamp (README § Timers on the floor lamp): the lit part drains as the time passes, green
  * through yellow to red, flashes red when the timer goes off, and the lamp goes back to how it was.
  *
- * Runs on Fly (timerLampMain.ts), and as the fallback in data-http on the Pi and the home agent on the Mac. One machine
+ * Runs in data-http on the Pi, and as the fallback in the home agent on the Mac and then on Fly (timerLampMain.ts). One machine
  * drives the lamp at a time, by the `timer_lamp` row: it takes the row, beats on it, and keeps the lamp's earlier state
  * in it, so a machine that takes over can still put the lamp back.
  */
@@ -213,9 +213,9 @@ function supabaseStore(holder: string): Store {
 }
 
 /** Follow the timers for the life of the process. `deferMs` is how long a fallback leaves a new timer to the machines
- *  ahead of it. */
-export function start(holder: string, deferMs = 0): void {
-  const engine = new TimerLamp(supabaseStore(holder), new GoveeLamp(LIGHT), holder, deferMs);
+ *  ahead of it; `atHome`, that the lamp can be reached straight over the home network. */
+export function start(holder: string, deferMs = 0, atHome = false): void {
+  const engine = new TimerLamp(supabaseStore(holder), new GoveeLamp(LIGHT, atHome), holder, deferMs);
   const reload = () => engine.reload().catch((e) => { console.error(`[timer-lamp] ${e.message}`); return [] as Timer[]; });
   const sb = getClient();
   let backoff = 1000, recycle = () => {};

@@ -27,5 +27,5 @@ tvHome.start(defer);
 homeRequests.start(defer, true);   // and the Music app requests, which only this Mac answers
 jaredbotSwitch.start();
 lobby.start();   // the lobby door's iMessage path, which only this Mac can send (lobby.ts)
-timerLamp.start('mac', 10_000);   // timers on the floor lamp, behind Fly and the Pi
+timerLamp.start('mac', 5000, true);   // timers on the floor lamp, behind the Pi
 console.log(`[home-agent] fallback for the Pi, claiming after ${defer / 1000}s`);

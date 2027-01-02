@@ -10,7 +10,7 @@ Three entry points over the same modules:
 | `dist/mcp.js` | the MCP tools | the voice worker's own copy, and any session not yet on the shared server, over stdio |
 | `dist/mcpHttp.js` | the same MCP tools, ONE process shared by every session on the machine, over HTTP on `127.0.0.1:27196` (below) | launchd `com.jaredgantt.data-mcp` on the Mac |
 | `dist/http.js` | JSON API on `127.0.0.1:27186` (`DATA_HTTP_HOST` to widen; bearer `DATA_HTTP_TOKEN` on every request, JSON bodies only), and with `HOME_AGENT=1` the Pi's home-network jobs (below) | `data-http.service` on the Pi; its one caller is gmail-watcher's Walmart handler |
-| `dist/timerLampMain.js` | timers on the floor lamp, the first of three machines (§ Timers on the floor lamp) | Fly `jared-voice-worker`, beside the worker (voice-pipeline `fly-worker/entrypoint.sh`) |
+| `dist/timerLampMain.js` | timers on the floor lamp, the last of three machines (§ Timers on the floor lamp) | Fly `jared-voice-worker`, beside the worker (voice-pipeline `fly-worker/entrypoint.sh`) |
 | `dist/homeAgent.js` | the Mac's fallback for those home-network jobs | launchd `com.jaredgantt.home-agent` on the Mac (`launchd/`) |
 
 Both run from `dist/`; `pull-repos` rebuilds after pulling, so a change made on one machine reaches
@@ -95,7 +95,7 @@ both call, which is why the MCP and the API can never disagree about what a writ
 | `appleMusic.ts` | his Apple Music account (`apple_music`): library, playlists, recent plays, the HomePod play log, catalog search, artists' top songs and albums, recommendations, and adding songs, albums, favorites and playlists; needs the `APPLE_MUSIC_*` variables (§ Apple Music) |
 | `homeRequests.ts` | reads only a machine at home can answer (table `home_requests`): any machine asks, the Pi answers, the Mac if the Pi does not |
 | `tvHome.ts` | the bedroom TV's home-network end (the Pi, the Mac as fallback): power over Wake-on-LAN and adb, remote keys over adb, and a wake before `open` / `launch` / `input` |
-| `timerLamp.ts` | a running timer shown on the floor lamp (table `timer_lamp`); `goveeLamp.ts` is the lamp itself, by sections, over Govee's MQTT. § Timers on the floor lamp |
+| `timerLamp.ts` | a running timer shown on the floor lamp (table `timer_lamp`); `goveeLamp.ts` is the lamp itself, by sections, and `goveeLan.ts` the way to it over the home network. § Timers on the floor lamp |
 | `realtime.ts` | `onInserts`, the reconnecting INSERT subscription the home jobs run on, with the fallback's deferred claim |
 | `texts.ts` | his texts without the MacBook (`texts`, tables `texts` and `text_sends`). § Texts through Supabase |
 | `helpers.ts` | ids, validation, and the clock — read it before using `now()` |
@@ -432,20 +432,23 @@ ends the timer or a Stop does (12 s at most), and then the lamp goes back to exa
 
 - **Cancelled**: back at once. **Moved**: the time left out of the time from when it was set to its new moment.
 - **Two timers**: the one that goes off first; then the other.
-- **He changes the lamp during a timer** (off, or a colour, by voice or the app's own commands over MQTT): it is his. That
-  timer is not shown again and the lamp is not put back (`timer_lamp.yielded`). A change of brightness alone does not count,
-  and a change made in the Govee app over Bluetooth is not heard, so the next section change paints over it.
+- **He changes the lamp during a timer** (off, or a colour, by any route): it is his. That timer is not shown again and the
+  lamp is not put back (`timer_lamp.yielded`). The Pi and the Mac read the lamp before each change; Fly only hears what
+  passes over MQTT. A change of brightness alone does not count.
 
-**Fly, then the Pi, then the Mac.** The lamp is reached through Govee's cloud MQTT, so no machine needs to be at home. Fly
-runs it as its own process, the Pi inside data-http (5 s behind), the Mac in the home agent (10 s behind). Each holds the
+**The Pi, then the Mac, then Fly.** The Pi (inside data-http) and the Mac (in the home agent, 5 s behind) send commands
+straight to the lamp over the home network; Fly (its own process, 10 s behind) has no route into the house and goes through
+Govee's MQTT, as the other two do when the lamp does not answer them directly, reported as an error. Each holds the
 timers in memory from realtime on `list_items`, with a ten-minute backstop read that reports a deaf channel. One drives the
 lamp, by the `timer_lamp` row (migration 00438): it takes the row, beats on it every 10 s while a timer runs, and
 writes the lamp's earlier state (`before`) in it first. A holder silent for 25 s is replaced, and whoever finishes puts the
 lamp back from `before`, so a deploy or a crash in the middle neither stops the timer's display for good nor leaves the lamp
 lit. A fallback that steps in reports it as an error. With no timer running, nothing beats and no MQTT connection is open.
 
-**The lamp** (`src/goveeLamp.ts`, an H6072): every command is acknowledged and resent up to three times, and the restore is
-read back and compared. Its credentials are govee-mcp's (`GOVEE_IOT_JSON` on Fly, `~/.config/govee/iot.json` on the Pi and the
+**The lamp** (`src/goveeLamp.ts`, an H6072). Over the home network (`src/goveeLan.ts`) it answers in about 70 ms, where an MQTT
+answer takes about 2 s. That API never acknowledges a command and cannot read the sections, so each command is checked with a
+reading of the lamp, and the sections are read over MQTT, before the first change and after the last. Over MQTT every command
+is acknowledged and resent up to three times. The restore is read back and compared. Its credentials are govee-mcp's (`GOVEE_IOT_JSON` on Fly, `~/.config/govee/iot.json` on the Pi and the
 Mac). The section packets are in that file's header. The public Govee API can set sections too, unconfirmed and with a daily limit.
 
 **When the lamp stops answering** the machine driving it says so as an error and lets go, and the next one tries. `before`
@@ -453,12 +456,13 @@ stays in the row until the lamp is really back, so it is put back whenever it an
 then at doubling gaps up to 10 minutes. A lamp that by then no longer looks as a timer leaves it (off, white, a scene, or a
 colour with blue in it) is left alone.
 
-An answer can take two seconds. At most three changes wait for one at a time, and a countdown changes the lamp every 2 s at
+An MQTT answer can take two seconds. At most three changes wait for one at a time, and a countdown changes the lamp every 2 s at
 most. On 2027-01-01, 26 s into a 46 s timer that changed it every second with resends stacking up, the lamp stopped answering
 on MQTT, then ignored commands on the LAN, left the Wi-Fi, and came back by itself about four minutes after it stopped. The
 pace is a precaution; that it was the cause is not shown (five minutes at that pace without the resends ran to the end).
 
-Cases: `test/timerLamp.test.mjs`; finding the lamp in `govee_devices`, `test/goveeLamp.test.mjs`.
+Cases: `test/timerLamp.test.mjs`; finding the lamp in `govee_devices`, `test/goveeLamp.test.mjs`;
+the home network route against a stand-in lamp, `test/goveeLan.test.mjs`.
 
 ## JaredBot switch
 
