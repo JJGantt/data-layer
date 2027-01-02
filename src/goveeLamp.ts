@@ -82,10 +82,16 @@ export class GoveeLamp {
 
   constructor(private light: string) {}
 
+  /** The lamp's own id and MQTT topic, from the light inventory. */
+  async find(): Promise<void> {
+    const { data, error } = await getClient().from('govee_devices').select('device_id, iot_topic').eq('key', this.light).single();
+    if (error) throw new Error(`could not look up ${this.light}: ${error.message}`);
+    if (!data.iot_topic) throw new Error(`no MQTT topic for ${this.light}: iot_topic is empty`);
+    this.target = { device: data.device_id, topic: data.iot_topic };
+  }
+
   async open(): Promise<void> {
-    const { data, error } = await getClient().from('govee_devices').select('device, iot_topic').eq('key', this.light).single();
-    if (error || !data?.iot_topic) throw new Error(`no MQTT topic for ${this.light}: ${error?.message ?? 'iot_topic is empty'}`);
-    this.target = { device: data.device, topic: data.iot_topic };
+    await this.find();
     this.creds = JSON.parse(process.env.GOVEE_IOT_JSON || readFileSync(join(homedir(), '.config/govee/iot.json'), 'utf8'));
     this.taken = this.on = false;
     this.client = await mqtt.connectAsync(`mqtts://${this.creds.endpoint}:8883`, {

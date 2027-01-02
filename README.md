@@ -448,7 +448,7 @@ lit. A fallback that steps in reports it as an error. With no timer running, not
 read back and compared. Its credentials are govee-mcp's (`GOVEE_IOT_JSON` on Fly, `~/.config/govee/iot.json` on the Pi and the
 Mac). The section packets are in that file's header. The public Govee API can set sections too, unconfirmed and with a daily limit.
 
-Cases: `test/timerLamp.test.mjs`.
+Cases: `test/timerLamp.test.mjs`; finding the lamp in `govee_devices`, `test/goveeLamp.test.mjs`.
 
 ## JaredBot switch
 
