@@ -20,6 +20,7 @@ import * as reviews from './reviews.js';
 import * as shopping from './shopping.js';
 import { ValidationError } from './helpers.js';
 import * as tvHome from './tvHome.js';
+import * as timerLamp from './timerLamp.js';
 import * as homeRequests from './homeRequests.js';
 import * as walmartOrder from './walmartOrder.js';
 import * as handoffAgent from './handoffAgent.js';
@@ -313,9 +314,9 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-// The home-network jobs (tvHome.ts, homeRequests.ts); set only in the Pi's unit. The Mac runs them as the
+// The home-network jobs (tvHome.ts, homeRequests.ts), and timers on the floor lamp behind Fly (timerLamp.ts); set only in the Pi's unit. The Mac runs them as the
 // fallback from homeAgent.ts instead.
-if (process.env.HOME_AGENT === '1') { tvHome.start(); homeRequests.start(); }
+if (process.env.HOME_AGENT === '1') { tvHome.start(); homeRequests.start(); timerLamp.start('pi', 5000); }
 // Handoffs on the Pi's automation browser (handoffAgent.ts). The browser is the Pi's, the machine that
 // sets HOME_AGENT, so that is where they are answered; HANDOFF_TARGETS overrides it.
 const handoffTargets = process.env.HANDOFF_TARGETS ?? (process.env.HOME_AGENT === '1' ? 'pi-browser' : '');

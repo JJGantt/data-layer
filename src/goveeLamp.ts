@@ -1,0 +1,164 @@
+/**
+ * One Govee lamp with sections, over the Govee app's own MQTT channel (govee-mcp README § Overview): works from any
+ * machine, and the lamp acknowledges every command. The credentials are govee-mcp's: GOVEE_IOT_JSON on Fly, else
+ * ~/.config/govee/iot.json.
+ *
+ * Sections are set with the lamp's BLE packets, sent inside `ptReal`: 20 bytes, the last the XOR of the rest.
+ *   33 05 15 01 R G B 00 00 00 00 00 <mask lo> <mask hi>   colour of the sections in the mask
+ *   33 05 15 02 <percent> <mask lo> <mask hi>              their brightness
+ * A `status` read answers with the same state as `aa` packets: `aa a5 <n>` holds three sections of
+ * [brightness, R, G, B] each, and `aa 05 <mode> …` the mode, 0x15 being plain colour.
+ */
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import mqtt from 'mqtt';
+import { getClient } from './client.js';
+
+export type Rgb = [number, number, number];
+export type Before = {
+  on: boolean; brightness: number; kelvin: number; color: { r: number; g: number; b: number };
+  mode: number[];                       // the `aa 05` packet's bytes after the 05
+  sections: [number, number, number, number][];
+};
+
+/** The H6072 has eight; its status packets have room for nine and the ninth is not a section. */
+export const SECTIONS = 8;
+const COLOR_MODE = 0x15;
+const ACK_MS = 3_000;
+
+export function packet(...bytes: number[]): string {
+  const b = [...bytes, ...Array(19 - bytes.length).fill(0)];
+  return Buffer.from([...b, b.reduce((x, v) => x ^ v, 0)]).toString('base64');
+}
+
+/** One packet per distinct value, naming every section that has it. */
+function grouped<T>(values: T[], make: (v: T, mask: number) => string): string[] {
+  const masks = new Map<string, [T, number]>();
+  values.forEach((v, i) => {
+    const k = JSON.stringify(v);
+    masks.set(k, [v, (masks.get(k)?.[1] ?? 0) | (1 << i)]);
+  });
+  return [...masks.values()].map(([v, m]) => make(v, m));
+}
+export const colorPackets = (frame: Rgb[]) =>
+  grouped(frame, (c, m) => packet(0x33, 5, COLOR_MODE, 1, ...c, 0, 0, 0, 0, 0, m & 255, m >> 8));
+export const brightnessPackets = (percents: number[]) =>
+  grouped(percents, (p, m) => packet(0x33, 5, COLOR_MODE, 2, p, m & 255, m >> 8));
+
+export function parseStatus(reply: any): Before {
+  const packets = (reply.op?.command ?? []).map((c: string) => [...Buffer.from(c, 'base64')]);
+  const sections: Before['sections'] = [];
+  let mode: number[] = [];
+  for (const p of packets as number[][]) {
+    if (p[0] !== 0xaa) continue;
+    if (p[1] === 5) mode = p.slice(2, 19);
+    if (p[1] === 0xa5) for (let k = 0; k < 3; k++) sections[(p[2] - 1) * 3 + k] = p.slice(3 + 4 * k, 7 + 4 * k) as any;
+  }
+  const s = reply.state;
+  if (!s || sections.filter(Boolean).length < SECTIONS) throw new Error(`the lamp's status has no sections: ${JSON.stringify(reply).slice(0, 400)}`);
+  return { on: s.onOff === 1, brightness: s.brightness, kelvin: s.colorTemInKelvin || 0, color: s.color, mode, sections: sections.slice(0, SECTIONS) };
+}
+
+/** What `want` is missing in `got`, or null when the lamp is back as it was. Sections count only in colour mode. */
+export function difference(want: Before, got: Before): string | null {
+  const parts: string[] = [];
+  if (want.on !== got.on) parts.push(`on ${got.on}, was ${want.on}`);
+  if (want.brightness !== got.brightness) parts.push(`brightness ${got.brightness}, was ${want.brightness}`);
+  if (want.kelvin !== got.kelvin) parts.push(`kelvin ${got.kelvin}, was ${want.kelvin}`);
+  if (want.mode[0] !== got.mode[0]) parts.push(`mode ${got.mode[0]}, was ${want.mode[0]}`);
+  else if (want.mode[0] === COLOR_MODE && !want.kelvin && JSON.stringify(want.sections) !== JSON.stringify(got.sections)) parts.push('section colours differ');
+  return parts.length ? parts.join('; ') : null;
+}
+
+export class GoveeLamp {
+  /** He changed the lamp while it was ours: turned it off, or gave it a colour. */
+  taken = false;
+  private client: mqtt.MqttClient | null = null;
+  private creds: any;
+  private target = { device: '', topic: '' };
+  private waiting: { cmd: string; done: (reply: any) => void }[] = [];
+  private on = false;
+
+  constructor(private light: string) {}
+
+  async open(): Promise<void> {
+    const { data, error } = await getClient().from('govee_devices').select('device, iot_topic').eq('key', this.light).single();
+    if (error || !data?.iot_topic) throw new Error(`no MQTT topic for ${this.light}: ${error?.message ?? 'iot_topic is empty'}`);
+    this.target = { device: data.device, topic: data.iot_topic };
+    this.creds = JSON.parse(process.env.GOVEE_IOT_JSON || readFileSync(join(homedir(), '.config/govee/iot.json'), 'utf8'));
+    this.taken = this.on = false;
+    this.client = await mqtt.connectAsync(`mqtts://${this.creds.endpoint}:8883`, {
+      clientId: `AP/${this.creds.account_id}/${Math.random().toString(16).slice(2, 18)}`,
+      cert: this.creds.cert_pem, key: this.creds.key_pem, protocolVersion: 4, connectTimeout: 10_000, reconnectPeriod: 2_000,
+    });
+    // A dropped connection is retried by the client; a lamp that stays unreachable fails its next command.
+    this.client.on('error', (e) => console.warn(`[timer-lamp] MQTT: ${e.message}`));
+    this.client.on('message', (_t, buf) => this.hear(buf.toString()));
+    await this.client.subscribeAsync(this.creds.account_topic);
+  }
+
+  close(): void { this.client?.end(true); this.client = null; }
+
+  /** Every lamp's replies, to anyone's commands, come to the one account topic. A reply carries the newest transaction
+   *  the lamp was sent, whoever sent it, so replies are matched by command. `turn` is answered with a `status`. */
+  hear(raw: string): void {
+    let m: any;
+    try { m = JSON.parse(raw); } catch { return; }
+    if (m.device !== this.target.device) return;
+    if (m.cmd === 'colorwc' && !this.waiting.some((w) => w.cmd === 'colorwc')) this.taken = true;
+    if (m.cmd === 'status' && m.state) {
+      if (m.state.onOff === 0 && this.on) this.taken = true;
+      this.on = m.state.onOff === 1;
+    }
+    const i = this.waiting.findIndex((w) => w.cmd === m.cmd || (w.cmd === 'turn' && m.cmd === 'status'));
+    if (i >= 0) this.waiting.splice(i, 1)[0].done(m);
+  }
+
+  private send(cmd: string, data?: unknown): Promise<any> {
+    return new Promise((resolve, reject) => {
+      if (!this.client) return reject(new Error('the lamp connection is closed'));
+      const w = { cmd, done: (m: any) => { clearTimeout(t); m.state?.result === 0 ? reject(new Error(`the lamp refused ${cmd}`)) : resolve(m); } };
+      const t = setTimeout(() => { this.waiting.splice(this.waiting.indexOf(w), 1); reject(new Error(`the lamp did not answer ${cmd} within ${ACK_MS / 1000}s`)); }, ACK_MS);
+      this.waiting.push(w);
+      this.client.publish(this.target.topic, JSON.stringify({ msg: {
+        cmd, ...(data ? { data } : {}), cmdVersion: cmd === 'status' ? 2 : 0, transaction: `v_${Date.now()}000000`,
+        type: cmd === 'status' ? 0 : 1, accountTopic: this.creds.account_topic } }));
+    });
+  }
+
+  /** Every command here sets an absolute value, so one that got no answer is safe to send again. */
+  private async sure(cmd: string, data?: unknown): Promise<any> {
+    for (let n = 1; ; n++) {
+      try { return await this.send(cmd, data); }
+      catch (e: any) { if (n === 3) throw e; console.log(`[timer-lamp] ${e.message}; sending it again`); }
+    }
+  }
+
+  async status(): Promise<Before> { return parseStatus(await this.sure('status')); }
+  async paint(frame: Rgb[]): Promise<void> { await this.sure('ptReal', { command: colorPackets(frame) }); }
+
+  /** On, at full brightness, showing `frame`. */
+  async start(frame: Rgb[]): Promise<void> {
+    await this.sure('turn', { val: 1 });
+    await this.sure('ptReal', { command: [...colorPackets(frame), ...brightnessPackets(Array(SECTIONS).fill(100))] });
+    await this.sure('brightness', { val: 100 });
+  }
+
+  /** Back to how it was, read back from the lamp. */
+  async restore(b: Before): Promise<void> {
+    let wrong: string | null = null;
+    for (let n = 0; n < 2; n++) {
+      this.on = false;                                // its going off now is ours
+      if (b.kelvin) await this.sure('colorwc', { color: b.color, colorTemInKelvin: b.kelvin });
+      else if (b.mode[0] === COLOR_MODE) await this.sure('ptReal', { command: [
+        ...colorPackets(b.sections.map(([, r, g, bl]) => [r, g, bl])), ...brightnessPackets(b.sections.map(([p]) => p))] });
+      else await this.sure('ptReal', { command: [packet(0x33, 5, ...b.mode)] });   // a scene or music mode, by its own packet
+      await this.sure('brightness', { val: b.brightness });
+      await this.sure('turn', { val: b.on ? 1 : 0 });
+      wrong = difference(b, await this.status());
+      if (!wrong) return;
+    }
+    throw new Error(`the lamp did not go back to how it was: ${wrong}`);
+  }
+}

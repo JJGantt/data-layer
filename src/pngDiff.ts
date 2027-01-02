@@ -58,18 +58,29 @@ export function decodePng(png: Buffer): Pixels | null {
  * count; a blinking caret or a small animation counts only as the handful of pixels it is.
  */
 export function diffFraction(a: Buffer, b: Buffer, threshold = 48): number {
+  return diffAround(a, b, null, threshold).all;
+}
+
+/** Half the side of the square `near` is measured in, as a fraction of the screenshot's width. */
+const NEAR = 0.025;
+
+/** `diffFraction`, and the same measured only in the square around `at` (fractions of the screenshot): something
+ *  that came up over the spot a tap is aimed at changes little of the screen and all of that spot. */
+export function diffAround(a: Buffer, b: Buffer, at: { x: number; y: number } | null, threshold = 48): { all: number; near: number } {
   const pa = decodePng(a), pb = decodePng(b);
-  if (!pa || !pb || pa.width !== pb.width || pa.height !== pb.height) return 1;
-  let changed = 0, seen = 0;
+  if (!pa || !pb || pa.width !== pb.width || pa.height !== pb.height) return { all: 1, near: 1 };
+  const r = pa.width * NEAR, cx = at ? at.x * pa.width : 0, cy = at ? at.y * pa.height : 0;
+  let changed = 0, seen = 0, nearChanged = 0, nearSeen = 0;
   for (let y = 0; y < pa.height; y += 2) {
     for (let x = 0; x < pa.width; x += 2) {
       const ia = (y * pa.width + x) * pa.channels, ib = (y * pb.width + x) * pb.channels;
       const d = Math.abs(pa.data[ia] - pb.data[ib]) + Math.abs(pa.data[ia + 1] - pb.data[ib + 1]) + Math.abs(pa.data[ia + 2] - pb.data[ib + 2]);
-      if (d > threshold) changed++;
-      seen++;
+      const near = !!at && Math.abs(x - cx) <= r && Math.abs(y - cy) <= r;
+      if (d > threshold) { changed++; if (near) nearChanged++; }
+      seen++; if (near) nearSeen++;
     }
   }
-  return seen ? changed / seen : 0;
+  return { all: seen ? changed / seen : 0, near: nearSeen ? nearChanged / nearSeen : 0 };
 }
 
 const CRC = (() => {

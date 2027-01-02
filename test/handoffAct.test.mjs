@@ -108,3 +108,26 @@ test('input goes ahead after a failed raise only when the app is in front anyway
   await assert.rejects(mustBeFront('Messages', 'no answer in 10 s', async () => 'Terminal'), /could not bring Messages.*Terminal is there.*nothing was done/);
   await assert.rejects(mustBeFront('Messages', 'x', async () => null), /nothing was done/);
 });
+
+test('a tap aimed on the watch is dropped when something came up over its spot, and lands elsewhere on that screen', async () => {
+  const W = 200, paint = (dialog) => {
+    const data = Buffer.alloc(W * W * 3, 240);
+    if (dialog) for (let y = 90; y < 110; y++) data.fill(20, (y * W + 90) * 3, (y * W + 110) * 3);
+    return encodePng({ width: W, height: W, channels: 3, data });
+  };
+  const old = screens.get('pi-browser');
+  let dialog = false;
+  screens.set('pi-browser', { ...old, shot: async () => ({ png: paint(dialog), width: W, height: W, rect: { x: 0, y: 0, w: W, h: W }, focus: null }) });
+  try {
+    await send({ kind: 'refresh' });
+    const seq = h().seq;
+    dialog = true;
+    assert.match((await send({ kind: 'tap', seq, full: false, x: 0.5, y: 0.5 })).error, /screen changed/);
+    assert.deepEqual(did, []);
+    assert.equal(h().taps, 0);
+    assert.ok(h().seq > seq);   // he is sent the screen as it is now
+    await send({ kind: 'tap', seq, full: false, x: 0.1, y: 0.1 });
+    await send({ kind: 'tap', seq, full: true, x: 0.5, y: 0.5 });   // the phone's rule is the whole screen alone
+    assert.deepEqual(did, ['tap 0.1', 'tap 0.5']);
+  } finally { screens.set('pi-browser', old); }
+});

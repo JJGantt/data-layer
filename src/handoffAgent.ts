@@ -23,7 +23,7 @@ import { getClient } from './client.js';
 import { onInserts } from './realtime.js';
 import { uuid } from './helpers.js';
 import { BUCKET, putFailure } from './images.js';
-import { cropPng, diffFraction } from './pngDiff.js';
+import { cropPng, diffAround } from './pngDiff.js';
 import { activityMessage, agentWorker, failureIsError, MAC_LOCKED, screenLocked, AGENT_BEAT_MS, ASK_EXPIRE_MS, ASK_EXPIRED_ERROR, askExpired, bannerText, beatFailureLevel, endedMessage, HisInput, inUseRefusal, NO_SUCH_TAB, updateLive } from './handoff.js';
 import { followUp } from './desk.js';
 import { inOrder, Shots } from './handoffShots.js';
@@ -633,6 +633,9 @@ async function expireAsk(handoff: string): Promise<void> {
  * The tolerance lets a blinking caret or a small animation through and stops anything larger.
  */
 const CHANGED = Number(process.env.HANDOFF_CHANGED_FRACTION || 0.05);
+/** How much of the square around a tap made on the cropped picture (the watch) may have changed. He places a target
+ *  there and presses a button later, long enough for a dialog far smaller than CHANGED to come up over the spot. */
+const CHANGED_NEAR = 0.1;
 const sameRect = (a: Rect, b: Rect) => ['x', 'y', 'w', 'h'].every((k) => Math.abs((a as any)[k] - (b as any)[k]) <= 2);
 
 // ---- the work ---------------------------------------------------------------------------------------
@@ -1107,10 +1110,13 @@ async function perform(a: any): Promise<void> {
     try {
       const now = await screen.shot(h);
       const moved = !sameRect(before.full, now.rect);
-      const diff = moved ? 1 : diffFraction(before.png, now.png);
-      if (moved || diff > CHANGED) {
+      const aimed = a.kind === 'tap' && !a.full
+        ? { x: (before.rect.x + a.x * before.rect.w - before.full.x) / before.full.w, y: (before.rect.y + a.y * before.rect.h - before.full.y) / before.full.h }
+        : null;
+      const diff = moved ? { all: 1, near: 1 } : diffAround(before.png, now.png, aimed);
+      if (moved || diff.all > CHANGED || diff.near > CHANGED_NEAR) {
         // Not an error: the screen moving under him is ordinary. He gets the screen as it is now.
-        console.log(`[handoff] ${h.id} ${a.kind} dropped: the screen changed (${moved ? 'window moved' : `${Math.round(diff * 100)}% of it`})`);
+        console.log(`[handoff] ${h.id} ${a.kind} dropped: the screen changed (${moved ? 'window moved' : `${Math.round(diff.all * 100)}% of it${aimed ? `, ${Math.round(diff.near * 100)}% around the tap` : ''}`})`);
         await finish({ error: 'the screen changed since that screenshot; nothing was done' });
         await publish(h);
         return;

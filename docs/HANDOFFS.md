@@ -174,7 +174,9 @@ session says so up front, and the `note` says where the code is.
 agent captures the screen again first; if the window moved or resized, or more than
 `HANDOFF_CHANGED_FRACTION` (5%) of its pixels changed (`src/pngDiff.ts`), nothing is done, the action
 is marked `the screen changed`, and he is sent the screen as it is now. The tolerance passes a blinking
-caret or a small animation; a scrolled, navigated or covered page is stopped. On the Mac the window is
+caret or a small animation; a scrolled, navigated or covered page is stopped. A tap from the watch (one without `full`) is
+also dropped when more than 10% of the small square around its spot changed (`diffAround`, `CHANGED_NEAR`): he places a
+target there and presses Click later, long enough for a dialog far under 5% of the screen to cover the spot. On the Mac the window is
 brought to the front before every action, since another app may have come forward since the screenshot; when
 that fails and another app is in front, the action fails rather than going to it.
 

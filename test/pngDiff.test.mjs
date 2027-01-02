@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
-import { cropPng, decodePng, diffFraction } from '../dist/pngDiff.js';
+import { cropPng, decodePng, diffAround, diffFraction } from '../dist/pngDiff.js';
 
 function crc32(buf) {
   let c, crc = 0xffffffff;
@@ -71,4 +71,13 @@ test('a crop is the pixels inside the fractions given, as a PNG that decodes', (
   const at = (p, x, y) => [...p.data.subarray((y * p.width + x) * 4, (y * p.width + x) * 4 + 4)];
   assert.deepEqual(at(c, 0, 0), at(src, 20, 30));
   assert.deepEqual(at(c, 9, 9), at(src, 29, 39));
+});
+
+test('a small dialog is little of the screen but all of the spot it covers', () => {
+  const plain = () => [240, 240, 240];
+  const dialog = (x, y) => (x >= 90 && x < 110 && y >= 90 && y < 110 ? [20, 20, 20] : plain());
+  const over = diffAround(png(200, 200, plain), png(200, 200, dialog), { x: 0.5, y: 0.5 });
+  assert.ok(over.all < 0.05);
+  assert.equal(over.near, 1);
+  assert.equal(diffAround(png(200, 200, plain), png(200, 200, dialog), { x: 0.1, y: 0.1 }).near, 0);
 });
