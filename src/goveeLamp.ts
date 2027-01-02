@@ -28,6 +28,7 @@ export type Before = {
 export const SECTIONS = 8;
 const COLOR_MODE = 0x15;
 const ACK_MS = 3_000;
+const TAKE_MS = 1_200;                    // it shows a change in its readings 0.1 to 1 s after taking it
 
 export function packet(...bytes: number[]): string {
   const b = [...bytes, ...Array(19 - bytes.length).fill(0)];
@@ -77,7 +78,7 @@ export function difference(want: Before, got: Before): string | null {
 export const showsTimer = (s: Before): boolean =>
   s.on && !s.kelvin && s.mode[0] === COLOR_MODE && s.sections.every(([, , , blue]) => blue === 0);
 
-const looks = (s: LanStatus): string => JSON.stringify([s.color, s.colorTemInKelvin]);
+const looks = ({ color: { r, g, b }, colorTemInKelvin: k }: Pick<LanStatus, 'color' | 'colorTemInKelvin'>): string => [r, g, b, k].join();
 
 export class GoveeLamp {
   /** He changed the lamp while it was ours: turned it off, or gave it a colour. */
@@ -89,7 +90,9 @@ export class GoveeLamp {
   private on = false;
 
   private lan: GoveeLan | null = null;
-  private seen = '';                           // the lamp's whole-lamp colour once lit, which sections do not change
+  /** Whole-lamp colours the lamp can report while it is ours: the one it had when lit, which painting sections leaves, and
+   *  every colour painted, since an MQTT status read, by anyone, makes it report the first section's. */
+  private ours = new Set<string>();
 
   /** `atHome`: this machine is on the lamp's own network, so commands go straight to it. */
   constructor(private light: string, private atHome = false) {}
@@ -106,7 +109,7 @@ export class GoveeLamp {
     await this.find();
     this.creds = JSON.parse(process.env.GOVEE_IOT_JSON || readFileSync(join(homedir(), '.config/govee/iot.json'), 'utf8'));
     this.taken = this.on = false;
-    this.seen = '';
+    this.ours.clear();
     const lan = this.atHome ? GoveeLan.find(this.target.device).catch((e) => { this.leaveLan(e); return undefined; }) : undefined;
     this.client = await mqtt.connectAsync(`mqtts://${this.creds.endpoint}:8883`, {
       clientId: `AP/${this.creds.account_id}/${Math.random().toString(16).slice(2, 18)}`,
@@ -161,13 +164,16 @@ export class GoveeLamp {
   async status(): Promise<Before> { return parseStatus(await this.sure('status')); }
 
   /** Commands in order. Over the home network each is checked against a reading of the lamp; when it does not answer there,
-   *  the rest of this show goes by MQTT. MQTT answers can take two seconds, so those are sent together. */
+   *  the rest of this show goes by MQTT. MQTT answers can take two seconds, so those are sent together, except `turn` off:
+   *  setting the brightness turns the lamp on, and the lamp does not keep to the order sent, so off waits for the others. */
   private async apply(...cmds: [string, any][]): Promise<void> {
     if (this.lan) {
       try { for (const [cmd, data] of cmds) await this.direct(this.lan, cmd, data); return; }
       catch (e: any) { this.leaveLan(e); }
     }
-    await Promise.all(cmds.map(([cmd, data]) => this.sure(cmd, data)));
+    const off = (c: [string, any]) => c[0] === 'turn' && c[1].val === 0;
+    await Promise.all(cmds.filter((c) => !off(c)).map(([cmd, data]) => this.sure(cmd, data)));
+    for (const [cmd, data] of cmds.filter(off)) await this.sure(cmd, data);
   }
 
   private leaveLan(e: Error): void {
@@ -177,11 +183,13 @@ export class GoveeLamp {
 
   private async direct(lan: GoveeLan, cmd: string, data: any): Promise<void> {
     const value = data.val;
-    for (let n = 1; n <= 4; n++) {
+    for (let n = 0; n < 3; n++) {
       await lan.send(cmd, value === undefined ? data : { value });
-      const s = await lan.status();
-      if (s && (cmd !== 'turn' || s.onOff === value) && (cmd !== 'brightness' || s.brightness === value)) return;
-      await new Promise((r) => setTimeout(r, 100));       // it can take a quarter of a second to come on
+      for (const until = Date.now() + TAKE_MS; Date.now() < until;) {
+        const s = await lan.status();
+        if (s && (cmd !== 'turn' || s.onOff === value) && (cmd !== 'brightness' || s.brightness === value)) return;
+        await new Promise((r) => setTimeout(r, 100));
+      }
     }
     throw new Error(`the lamp did not take ${cmd}`);
   }
@@ -192,20 +200,24 @@ export class GoveeLamp {
       try {
         const s = await this.lan.status() ?? await this.lan.status();
         if (!s) throw new Error('the lamp did not answer');
-        if (s.onOff === 0 || (this.seen && looks(s) !== this.seen)) { this.taken = true; return; }
+        if (s.onOff === 0 || !this.ours.has(looks(s))) { this.taken = true; return; }
+        this.own(frame);
         return await this.lan.send('ptReal', { command: colorPackets(frame) });
       } catch (e: any) { this.leaveLan(e); }
     }
     await this.sure('ptReal', { command: colorPackets(frame) });
   }
 
+  private own(frame: Rgb[]): void { for (const [r, g, b] of frame) this.ours.add(looks({ color: { r, g, b }, colorTemInKelvin: 0 })); }
+
   /** On, at full brightness, showing `frame`. */
   async start(frame: Rgb[]): Promise<void> {
     await this.apply(['turn', { val: 1 }],
       ['ptReal', { command: [...colorPackets(frame), ...brightnessPackets(Array(SECTIONS).fill(100))] }],
       ['brightness', { val: 100 }]);
+    this.own(frame);
     const s = await this.lan?.status();
-    this.seen = s ? looks(s) : '';
+    if (s) this.ours.add(looks(s));
   }
 
   /** Back to how it was, read back from the lamp, sections included. */

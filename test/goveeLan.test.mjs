@@ -7,7 +7,7 @@ import { GoveeLamp } from '../dist/goveeLamp.js';
 import { frameAt } from '../dist/timerLamp.js';
 
 const ports = { command: 47103, answer: 47102 };
-const lamp = { onOff: 0, brightness: 50, color: { r: 0, g: 0, b: 255 }, colorTemInKelvin: 0, got: [], deaf: false, lose: 0, scans: 0 };
+const lamp = { onOff: 0, brightness: 50, color: { r: 0, g: 0, b: 255 }, colorTemInKelvin: 0, got: [], deaf: false, lose: 0, slow: 0, scans: 0 };
 const sock = createSocket('udp4');
 sock.on('message', (buf) => {
   const { cmd, data } = JSON.parse(buf).msg;
@@ -17,8 +17,10 @@ sock.on('message', (buf) => {
   if (cmd === 'devStatus') return say('devStatus', { onOff: lamp.onOff, brightness: lamp.brightness, color: lamp.color, colorTemInKelvin: lamp.colorTemInKelvin });
   if (lamp.lose-- > 0) return;
   lamp.got.push(cmd);
-  if (cmd === 'turn') lamp.onOff = data.value;
-  if (cmd === 'brightness') lamp.brightness = data.value;
+  setTimeout(() => {
+    if (cmd === 'turn') lamp.onOff = data.value;
+    if (cmd === 'brightness') Object.assign(lamp, { brightness: data.value, onOff: 1 });
+  }, lamp.slow);
 });
 await new Promise((r) => sock.bind(ports.command, '127.0.0.1', r));
 after(() => sock.close());
@@ -55,6 +57,30 @@ test('off, or another colour, by any route is him taking it, and it is not paint
     assert.equal(l.taken, true);
     assert.deepEqual(lamp.got, []);
   }
+});
+test('the colour it reports after someone reads its status, its own first section\'s, is not him taking it', async () => {
+  const l = lanLamp();
+  await l.start(frameAt(1));
+  await l.paint(frameAt(0.5));
+  const [r, g, b] = frameAt(0.5)[0];
+  lamp.color = { r, g, b };
+  await l.paint(frameAt(0.4));
+  assert.equal(l.taken, false);
+});
+test('a lamp slow to show a change is waited for, not given up on', async (t) => {
+  const errors = quiet(t), mqtt = [], l = lanLamp(mqtt);
+  lamp.slow = 900;
+  await l.start(frameAt(1));
+  lamp.slow = 0;
+  assert.deepEqual([lamp.onOff, lamp.brightness, mqtt, errors], [1, 100, [], []]);
+});
+test('through Govee, off is sent only once the brightness is answered, since brightness turns the lamp on', async () => {
+  const l = new GoveeLamp('floor_lamp'), before = { on: false, brightness: 50, kelvin: 0, color: {}, mode: [0x15], sections: Array(8).fill([100, 0, 0, 255]) };
+  let on = true;
+  l.sure = async (cmd, data) => { if (cmd === 'brightness') { await new Promise((r) => setTimeout(r, 50)); on = true; } if (cmd === 'turn') on = data.val === 1; };
+  l.status = async () => ({ ...before, on });
+  await l.restore(before);
+  assert.equal(on, false);
 });
 test('when it stops answering at home, the show goes on through Govee and says so once', async (t) => {
   const errors = quiet(t), mqtt = [], l = lanLamp(mqtt);

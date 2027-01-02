@@ -448,7 +448,9 @@ lit. A fallback that steps in reports it as an error. With no timer running, not
 **The lamp** (`src/goveeLamp.ts`, an H6072). Over the home network (`src/goveeLan.ts`) it answers in about 70 ms, where an MQTT
 answer takes about 2 s. That API never acknowledges a command and cannot read the sections, so each command is checked with a
 reading of the lamp, and the sections are read over MQTT, before the first change and after the last. Over MQTT every command
-is acknowledged and resent up to three times. The restore is read back and compared. Its credentials are govee-mcp's (`GOVEE_IOT_JSON` on Fly, `~/.config/govee/iot.json` on the Pi and the
+is acknowledged and resent up to three times. The restore is read back and compared. Two things to know of
+it: setting the brightness turns it on, so off goes last, once the brightness is confirmed; and the whole-lamp colour it
+reports stays what it was while sections are painted, until anyone reads its status over MQTT, and is then the first section's. Its credentials are govee-mcp's (`GOVEE_IOT_JSON` on Fly, `~/.config/govee/iot.json` on the Pi and the
 Mac). The section packets are in that file's header. The public Govee API can set sections too, unconfirmed and with a daily limit.
 
 **When the lamp stops answering** the machine driving it says so as an error and lets go, and the next one tries. `before`
