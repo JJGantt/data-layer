@@ -144,11 +144,14 @@ export class GoveeLamp {
   async status(): Promise<Before> { return parseStatus(await this.sure('status')); }
   async paint(frame: Rgb[]): Promise<void> { await this.sure('ptReal', { command: colorPackets(frame) }); }
 
-  /** On, at full brightness, showing `frame`. */
+  /** On, at full brightness, showing `frame`. The lamp takes them in order, and an answer can take two seconds, so they
+   *  are sent together rather than one after another's answer. */
   async start(frame: Rgb[]): Promise<void> {
-    await this.sure('turn', { val: 1 });
-    await this.sure('ptReal', { command: [...colorPackets(frame), ...brightnessPackets(Array(SECTIONS).fill(100))] });
-    await this.sure('brightness', { val: 100 });
+    await Promise.all([
+      this.sure('turn', { val: 1 }),
+      this.sure('ptReal', { command: [...colorPackets(frame), ...brightnessPackets(Array(SECTIONS).fill(100))] }),
+      this.sure('brightness', { val: 100 }),
+    ]);
   }
 
   /** Back to how it was, read back from the lamp. */
@@ -156,12 +159,13 @@ export class GoveeLamp {
     let wrong: string | null = null;
     for (let n = 0; n < 2; n++) {
       this.on = false;                                // its going off now is ours
-      if (b.kelvin) await this.sure('colorwc', { color: b.color, colorTemInKelvin: b.kelvin });
-      else if (b.mode[0] === COLOR_MODE) await this.sure('ptReal', { command: [
-        ...colorPackets(b.sections.map(([, r, g, bl]) => [r, g, bl])), ...brightnessPackets(b.sections.map(([p]) => p))] });
-      else await this.sure('ptReal', { command: [packet(0x33, 5, ...b.mode)] });   // a scene or music mode, by its own packet
-      await this.sure('brightness', { val: b.brightness });
-      await this.sure('turn', { val: b.on ? 1 : 0 });
+      const sent: Promise<any>[] = [];
+      if (b.kelvin) sent.push(this.sure('colorwc', { color: b.color, colorTemInKelvin: b.kelvin }));
+      else if (b.mode[0] === COLOR_MODE) sent.push(this.sure('ptReal', { command: [
+        ...colorPackets(b.sections.map(([, r, g, bl]) => [r, g, bl])), ...brightnessPackets(b.sections.map(([p]) => p))] }));
+      else sent.push(this.sure('ptReal', { command: [packet(0x33, 5, ...b.mode)] }));   // a scene or music mode, by its own packet
+      sent.push(this.sure('brightness', { val: b.brightness }), this.sure('turn', { val: b.on ? 1 : 0 }));
+      await Promise.all(sent);
       wrong = difference(b, await this.status());
       if (!wrong) return;
     }

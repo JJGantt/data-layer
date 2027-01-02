@@ -109,6 +109,18 @@ test('it flashes at the moment until the hub ends the timer', async (t) => {
   });
   assert.equal(w.did.at(-2), 'restore');
 });
+test('a lamp slow to answer still flashes every second, and is put back only once it has answered', async (t) => {
+  const w = world([timer(300)]), e = new TimerLamp(w.store('fly'), w.lamp, 'fly');
+  let open = 0;
+  w.lamp.paint = async (f) => { w.frames.push(f); open++; await wait(2000); open--; };
+  w.lamp.restore = async () => { w.did.push('restore'); assert.equal(open, 0); };
+  await quiet(t, async () => {
+    await e.reload(); e.run(); await wait(3500);
+    assert.deepEqual(w.frames.slice(-4).map((f) => f[0][0]), [255, 0, 255, 0]);
+    w.timers = []; await e.reload(); await wait(2200);
+  });
+  assert.equal(w.did.at(-2), 'restore');
+});
 test('a timer cancelled unheard does not flash: the moment is checked first', async (t) => {
   const w = world([timer(200)]), e = new TimerLamp(w.store('fly'), w.lamp, 'fly');
   await quiet(t, async () => { await e.reload(); e.run(); await wait(50); w.timers = []; await wait(300); });

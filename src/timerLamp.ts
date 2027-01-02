@@ -117,6 +117,9 @@ export class TimerLamp {
 
   private async show(before: Before | null, first: Timer | null): Promise<void> {
     const { lamp, store } = this;
+    // Painted without waiting for the answer, which can take longer than a flash; one that never comes ends the show.
+    const painting = new Set<Promise<void>>();
+    let failed: Error | null = null;
     let current = first, beat = Date.now(), lit = false, checked = '', last = '';
     try {
       await lamp.open();
@@ -125,6 +128,7 @@ export class TimerLamp {
         const now = Date.now(), t = pick(this.timers, now);
         if (!t) break;
         current = t;
+        if (failed) throw failed;
         if (lamp.taken) {
           console.log(`[timer-lamp] he changed the lamp during timer ${t.id}: leaving it to him`);
           return await store.save({ holder: null, before: null, yielded: t.key });
@@ -145,12 +149,16 @@ export class TimerLamp {
           const took = Date.now() - (this.heard.get(t.key) ?? now) - this.deferMs;
           console.log(`[timer-lamp] showing timer ${t.id}, ${Math.round(left / 1000)}s left, lit ${took}ms after it was heard`);
           if (took > SLOW_MS) console.warn(`[timer-lamp] the lamp took ${took}ms to show timer ${t.id}`);
-        } else if (JSON.stringify(frame) !== last) await lamp.paint(frame);
+        } else if (JSON.stringify(frame) !== last) {
+          const p: Promise<void> = lamp.paint(frame).catch((e) => { failed = e; }).finally(() => painting.delete(p));
+          painting.add(p);
+        }
         last = JSON.stringify(frame);
         // 256 steps over the whole timer is finer than the eye sees, and a long one then sends little.
         const next = left > 0 ? Math.min(left, Math.max(1000, t.total / 256), BEAT_MS) : 1000 - (-left % 1000);
         await this.idle(next - (Date.now() - now));
       }
+      await Promise.all(painting);          // a resend must not land on the lamp after it is put back
       await lamp.restore(before);
       await store.save({ holder: null, before: null });
       console.log('[timer-lamp] the lamp is back as it was');
